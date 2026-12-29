@@ -2,6 +2,8 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+> **非官方社区插件声明**：本项目为独立开发的非官方工具，与 **Google** 无任何关联，亦未获得 Google 官方认可或赞助。Gemini 与 Gemini.app 均为 Google LLC 的商标。
+
 将本机闲置的 **Gemini 网页版**（`ego-browser`）与 **Gemini.app 任务模式**（macOS，`orca computer`）桥接为纯后台、零抢焦点的统一 **CLI / stdio MCP 服务** 与 **Orca 原生右侧栏插件**。
 
 ## 为什么做这个工具
@@ -47,7 +49,7 @@
   - 默认 **App 5 槽 + 网页版 5 槽**（Orca Settings 各可调 `1–10` 槽），支持文件锁租约与死进程自动回收。
   - 项目交接文件放在 `.gemini-bridge/<task_id>/{brief.md,result.md}`，自动幂等写入 `.git/info/exclude`（兼容 git worktree），不改 `.gitignore`、不脏 `git status`。
 - **分级权限与安全护栏**
-  - `ask`（请求批准）/ `safe_auto`（替我批准，默认）/ `full_access`（完全访问，高风险，仅限个人可信目录）。
+  - `ask`（请求批准，默认：全部确认卡需人工确认）/ `safe_auto`（替我批准，需手动开启：仅自动放行任务目录内读写与备份继续）/ `full_access`（完全访问，高风险、需手动开启，仅限个人可信目录）。
   - 主控 Agent 只能降权，不能提权。
   - `safe_auto` 严格按任务 `projectDir` 判断目录访问确认弹窗，不再自动放行父级关联目录。
   - 禁止将 `~/.orca/bots/`（含软链接绕行）作为 `target=app` 工作目录。
@@ -78,7 +80,9 @@ node scripts/install.mjs   # 创建 ~/.local/bin 软链，请确认 ~/.local/bin
 gemini-bridge doctor
 ```
 
-### 2. 接入外部 CLI（MCP + Skill）
+### 2. 接入外部独立 CLI（MCP + Skill）
+
+作为 Orca 插件安装时，Orca 会通过 `orca-plugin.json`（`contributes.mcpServers`）自动原生注册 `gemini-bridge` MCP；仅在 Orca 外部的独立 CLI 中使用时才需要运行 `setup-hosts.mjs`。
 
 ```bash
 node scripts/setup-hosts.mjs --agent all --dry-run
@@ -87,8 +91,8 @@ node scripts/setup-hosts.mjs --agent all
 
 脚本会创建 `0600` 权限 `.bak` 备份并原子更新：
 - **Antigravity**：`~/.gemini/config/mcp_config.json` 与 `~/.agents/skills/gemini-bridge`
-- **Codex CLI**：`~/.codex/config.toml` 及 Orca `codex-accounts/*/home/config.toml`（共用 `~/.agents/skills/gemini-bridge`）
-- **Claude Code**：`~/.claude.json`、`~/.claude/.claude.json`（若存在）及全部 Orca `claude-profiles/*/home/.claude.json` 与 `~/.claude/skills/gemini-bridge`
+- **Codex CLI**：`~/.codex/config.toml`（共用 `~/.agents/skills/gemini-bridge`）
+- **Claude Code**：`~/.claude.json`、`~/.claude/.claude.json`（若存在）与 `~/.claude/skills/gemini-bridge`
 
 ### 3. 安装 Orca 插件（可选）
 
@@ -132,7 +136,7 @@ gemini-bridge prune --dry-run --json
 - **普通聊天会话跳转**：Orca 宿主 API 支持终端聚焦与 Bot 支线会话聚焦；普通聊天会话仅打开所在工作区（「打开所在工作区」）。
 - **网页版登录态**：若提示 `needs_login`，在 `ego lite` 中重新登录 `https://gemini.google.com/app` 后重试。
 - **macOS 辅助功能权限**：若 `doctor` 提示 `orca computer` 不可用，请在「系统设置 → 隐私与安全性 → 辅助功能」中为 Orca 授权。
-- **权限提示**：除个人可信目录外，建议保持默认权限 `safe_auto` 或 `ask`。
+- **权限提示**：默认权限为 `ask`（全部人工确认）；仅当你明确接受自动点击确认卡的风险时，再按需手动切换为 `safe_auto` 或 `full_access`。
 
 ## 合规与安全声明
 

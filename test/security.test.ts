@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { resolveEffectivePermission } from '../src/core/config.ts'
+import { DEFAULT_CONFIG, loadConfig, resolveEffectivePermission } from '../src/core/config.ts'
+import { checkHostProfilesSync } from '../src/core/doctor.ts'
 import { evaluateConfirmationPolicy } from '../src/core/orchestrator.ts'
 import { checkDirectoryAllowed } from '../src/core/security.ts'
 import type { TaskRecord } from '../src/core/types.ts'
@@ -169,5 +170,81 @@ test('cli status --all --json flushes large stdout (>80 KiB) without pipe trunca
     const parsed = JSON.parse(res.stdout) as { tasks: TaskRecord[]; slots: unknown[] }
     assert.equal(parsed.tasks.length, 20)
     assert.ok(Array.isArray(parsed.slots))
+  })
+})
+
+test('defaults defaultPermission to ask and marks manifest as unofficial v0.1.1', () => {
+  assert.equal(DEFAULT_CONFIG.defaultPermission, 'ask')
+  withTempDir((tmp) => {
+    assert.equal(loadConfig(tmp).defaultPermission, 'ask')
+  })
+  const manifestPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../orca-plugin.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+    name: string
+    version: string
+    description: string
+    contributes: { settings: Array<{ key: string; default: unknown }> }
+  }
+  assert.equal(manifest.version, '0.1.1')
+  assert.match(manifest.name, /unofficial/i)
+  assert.match(manifest.description, /非官方|unofficial/i)
+  const permSetting = manifest.contributes.settings.find((s) => s.key === 'defaultPermission')
+  assert.equal(permSetting?.default, 'ask')
+})
+
+test('doctor and setup-hosts ignore Orca internal claude-profiles and codex-accounts', () => {
+  withTempDir((tmp) => {
+    const standaloneClaude = path.join(tmp, '.claude.json')
+    const standaloneCodex = path.join(tmp, '.codex', 'config.toml')
+    mkdirSync(path.dirname(standaloneCodex), { recursive: true })
+    writeFileSync(standaloneClaude, '{}', 'utf8')
+    writeFileSync(standaloneCodex, 'model = "o3"\n', 'utf8')
+
+    const orcaRoots = [
+      path.join(tmp, 'Library', 'Application Support', 'orca'),
+      path.join(tmp, '.config', 'orca'),
+      path.join(tmp, 'AppData', 'Roaming', 'orca'),
+    ]
+    const sentinels: Array<{ file: string; content: string }> = []
+    for (const root of orcaRoots) {
+      const claudeInternal = path.join(root, 'claude-profiles', 'p1', 'home', '.claude.json')
+      const codexInternal = path.join(root, 'codex-accounts', 'a1', 'home', 'config.toml')
+      mkdirSync(path.dirname(claudeInternal), { recursive: true })
+      mkdirSync(path.dirname(codexInternal), { recursive: true })
+      const claudeSentinel = '{"sentinel":"orca-claude-internal"}\n'
+      const codexSentinel = '# sentinel orca-codex-internal\n'
+      writeFileSync(claudeInternal, claudeSentinel, 'utf8')
+      writeFileSync(codexInternal, codexSentinel, 'utf8')
+      sentinels.push({ file: claudeInternal, content: claudeSentinel })
+      sentinels.push({ file: codexInternal, content: codexSentinel })
+    }
+
+    const setupScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/setup-hosts.mjs')
+    const res = spawnSync(process.execPath, [setupScript, '--agent', 'all'], {
+      env: {
+        ...process.env,
+        HOME: tmp,
+        XDG_CONFIG_HOME: path.join(tmp, '.config'),
+        APPDATA: path.join(tmp, 'AppData', 'Roaming'),
+      },
+      encoding: 'utf8',
+      timeout: 15000,
+    })
+    assert.equal(res.status, 0, `stderr=${res.stderr}\nstdout=${res.stdout}`)
+
+    const claudeParsed = JSON.parse(readFileSync(standaloneClaude, 'utf8')) as {
+      mcpServers?: Record<string, unknown>
+    }
+    assert.ok(claudeParsed.mcpServers && 'gemini-bridge' in claudeParsed.mcpServers)
+    assert.match(readFileSync(standaloneCodex, 'utf8'), /^\[mcp_servers\.gemini-bridge\]/m)
+
+    for (const { file, content } of sentinels) {
+      assert.equal(readFileSync(file, 'utf8'), content)
+      assert.equal(existsSync(`${file}.bak`), false)
+    }
+
+    const check = checkHostProfilesSync(tmp)
+    assert.equal(check.status, 'ok')
+    assert.match(check.detail, /Claude 1\/1 · Codex 1\/1/)
   })
 })

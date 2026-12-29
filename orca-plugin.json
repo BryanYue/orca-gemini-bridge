@@ -2,9 +2,9 @@
   "$schema": "https://raw.githubusercontent.com/stablyai/orca-plugins/main/schemas/orca-plugin.v2.schema.json",
   "manifestVersion": 2,
   "id": "gemini-bridge",
-  "name": "Gemini Bridge",
-  "version": "0.1.0",
-  "description": "将闲置的 Gemini.app（任务模式）与 Gemini 网页版通过后台无抢焦点驱动桥接为通用 CLI / stdio MCP，并在 Orca 侧边栏实时监控任务、槽位、资源占用与审批状态。",
+  "name": "Gemini Bridge (Unofficial)",
+  "version": "0.1.1",
+  "description": "非官方 / Unofficial（与 Google 无关）：将闲置的 Gemini.app（任务模式）与 Gemini 网页版通过后台无抢焦点驱动桥接为通用 CLI / stdio MCP，并在 Orca 侧边栏实时监控任务、槽位、资源占用与审批状态。",
   "author": {
     "name": "BryanYue",
     "url": "https://github.com/BryanYue"
@@ -71,15 +71,15 @@
       {
         "key": "defaultPermission",
         "title": "默认权限档位",
-        "description": "控制 Gemini.app 遇到确认卡时的放行策略。主控 Agent 只能降权，不能越权提权到完全访问。",
+        "description": "控制 Gemini.app 遇到确认卡时的放行策略。默认全部人工确认（ask）；自动放行（safe_auto / full_access）需用户手动开启。主控 Agent 只能降权，不能越权提权。",
         "type": "string",
         "enum": ["ask", "safe_auto", "full_access"],
         "enumLabels": [
-          "请求批准（全部人工确认）",
-          "替我批准（推荐：仅目录内读写与备份继续）",
-          "完全访问（高风险：自动放行标准确认卡，仅限个人可信目录）"
+          "请求批准（默认：全部人工确认）",
+          "替我批准（需手动开启：仅目录内读写与备份继续）",
+          "完全访问（高风险，需手动开启：自动放行标准确认卡，仅限个人可信目录）"
         ],
-        "default": "safe_auto"
+        "default": "ask"
       },
       {
         "key": "defaultModel",

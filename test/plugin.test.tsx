@@ -441,7 +441,7 @@ test('worker caps task previews so 25 long Chinese tasks stay well under 256 KiB
 test('worker activates with 5+5 default slots, answers requests, and updates status bar without refusals', async () => {
   const host = mockHost({
     settings: {
-      defaultPermission: 'safe_auto',
+      defaultPermission: 'ask',
       defaultModel: 'auto',
       defaultThinkingLevel: 'medium',
       modelMenuKeywords: '',
@@ -456,6 +456,7 @@ test('worker activates with 5+5 default slots, answers requests, and updates sta
   })
   const worker = await mountWorker(workerMain, { host })
   const state = (await worker.request('bridge.refresh')) as BridgeStateView
+  assert.equal(state.config.defaultPermission, 'ask')
   assert.equal(state.config.maxAppSlots, 5)
   assert.equal(state.config.maxWebSlots, 5)
   assert.ok(host.callsOf('statusBar.update').length >= 1)

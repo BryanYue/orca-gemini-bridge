@@ -1446,7 +1446,7 @@ export default function Panel() {
                   ]}
                 />
                 <Text muted size="xs">
-                  打开 Orca 设置 → 插件 → Gemini Bridge 可调整模型档位、权限与并发上限。主控 Agent 只能降权，不能提权到完全访问；full_access 仅建议用于个人可信目录。
+                  打开 Orca 设置 → 插件 → Gemini Bridge 可调整模型档位、权限与并发上限。默认权限为请求批准（ask），自动放行（safe_auto / full_access）需手动开启；主控 Agent 只能降权，不能越权提权。
                 </Text>
               </Stack>
             </Card>

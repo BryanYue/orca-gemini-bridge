@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -40,29 +40,6 @@ function atomicWriteText(filePath, content) {
   const tmpPath = path.join(dir, `.${path.basename(filePath)}.tmp.${process.pid}.${Date.now()}`)
   writeFileSync(tmpPath, content, 'utf8')
   renameSync(tmpPath, filePath)
-}
-
-function discoverOrcaSubConfigs(rootDir, relFile) {
-  if (!existsSync(rootDir)) return []
-  const out = []
-  for (const entry of readdirSync(rootDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!entry.isDirectory()) continue
-    const candidate = path.join(rootDir, entry.name, relFile)
-    if (existsSync(candidate)) {
-      out.push({ id: entry.name, path: candidate })
-    }
-  }
-  return out
-}
-
-function getOrcaAppDataDir(home) {
-  if (process.platform === 'darwin') {
-    return path.join(home, 'Library', 'Application Support', 'orca')
-  }
-  if (process.platform === 'win32') {
-    return path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'orca')
-  }
-  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'orca')
 }
 
 function backupIfExists(filePath, dryRun) {
@@ -175,7 +152,6 @@ function syncSkill(destDir, label, { dryRun, uninstall }) {
 
 const { agent, dryRun, uninstall } = parseFlags(process.argv.slice(2))
 const home = os.homedir()
-const orcaAppDir = getOrcaAppDataDir(home)
 const targets = agent === 'all' ? ['antigravity', 'codex', 'claude'] : [agent]
 
 for (const t of targets) {
@@ -190,10 +166,6 @@ for (const t of targets) {
     if (existsSync(cfg) || agent !== 'all') {
       updateCodexToml(cfg, { dryRun, uninstall })
     }
-    for (const acc of discoverOrcaSubConfigs(path.join(orcaAppDir, 'codex-accounts'), path.join('home', 'config.toml'))) {
-      updateCodexToml(acc.path, { dryRun, uninstall })
-      console.log(`  ↳ Codex Account ${acc.id.slice(0, 8)}`)
-    }
     syncSkill(path.join(home, '.agents', 'skills', 'gemini-bridge'), 'Shared/AGY+Codex', { dryRun, uninstall })
   } else if (t === 'claude') {
     const cfg = path.join(home, '.claude.json')
@@ -203,9 +175,6 @@ for (const t of targets) {
     const dotClaudeCfg = path.join(home, '.claude', '.claude.json')
     if (existsSync(dotClaudeCfg)) {
       updateJsonMcp(dotClaudeCfg, 'Claude Code (CLAUDE_CONFIG_DIR=~/.claude)', { dryRun, uninstall })
-    }
-    for (const prof of discoverOrcaSubConfigs(path.join(orcaAppDir, 'claude-profiles'), path.join('home', '.claude.json'))) {
-      updateJsonMcp(prof.path, `Claude Profile ${prof.id.slice(0, 8)}`, { dryRun, uninstall })
     }
     syncSkill(path.join(home, '.claude', 'skills', 'gemini-bridge'), 'Claude Code', { dryRun, uninstall })
   } else {

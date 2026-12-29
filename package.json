@@ -1,8 +1,8 @@
 {
   "name": "orca-gemini-bridge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
-  "description": "Local background bridge for Gemini.app (Task mode) and Gemini Web with CLI, stdio MCP, and Orca plugin UI.",
+  "description": "Unofficial local background bridge for Gemini.app (Task mode) and Gemini Web with CLI, stdio MCP, and Orca plugin UI (not affiliated with Google).",
   "license": "MIT",
   "keywords": [
     "orca",

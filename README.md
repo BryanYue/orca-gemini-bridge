@@ -2,6 +2,8 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+> **Unofficial Community Plugin**: This project is an independent, unofficial tool and is **not** affiliated with, endorsed by, or sponsored by Google. "Gemini" and "Gemini.app" are trademarks of Google LLC.
+
 A local, background, focus-safe bridge that connects **Gemini Web** (via `ego-browser`) and **Gemini.app Task mode** (macOS, via `orca computer`) to a unified **CLI**, **stdio MCP server**, and **native Orca right-sidebar plugin**.
 
 ## Why This Exists
@@ -47,7 +49,7 @@ Coding Agents (Claude Code / Codex CLI / Antigravity / Terminal)
   - Default **5 App slots + 5 Web slots** (each configurable `1–10` in Orca Settings), backed by file locks, slot leases, and dead-lease reaping.
   - Stores local task handoff in `.gemini-bridge/<task_id>/{brief.md,result.md}` and idempotently adds `.gemini-bridge/` to `.git/info/exclude` (worktree-aware) without modifying `.gitignore` or dirtying `git status`.
 - **Guardrailed permissions**
-  - `ask` / `safe_auto` (default) / `full_access` (high risk, personal trusted directories only).
+  - `ask` (default — all confirmation prompts require manual approval) / `safe_auto` (opt-in: auto-approves workspace-scoped file reads/edits & backup continuation) / `full_access` (opt-in, high risk, personal trusted directories only).
   - Calling agents can downgrade permissions per task but can never elevate above your configured default.
   - In `safe_auto`, folder-access checks validate strictly against `task.projectDir` (never auto-allowing a parent connected folder).
   - Refuses `~/.orca/bots/` as a workspace directory (including via symlinks).
@@ -79,7 +81,9 @@ node scripts/install.mjs   # creates symlinks in ~/.local/bin (ensure it is in P
 gemini-bridge doctor
 ```
 
-### 2. Wire Coding Agents (MCP + Skill)
+### 2. Wire Standalone Coding Agents (MCP + Skill)
+
+When installed as an Orca plugin, Orca registers `gemini-bridge` MCP natively from `orca-plugin.json` (`contributes.mcpServers`). Use `setup-hosts.mjs` only for standalone CLIs outside Orca.
 
 Preview changes first:
 
@@ -95,8 +99,8 @@ node scripts/setup-hosts.mjs --agent all
 
 `setup-hosts.mjs` creates `0600` `.bak` backups and atomically updates:
 - **Antigravity**: `~/.gemini/config/mcp_config.json` + `~/.agents/skills/gemini-bridge`
-- **Codex CLI**: `~/.codex/config.toml` + any Orca `codex-accounts/*/home/config.toml` + `~/.agents/skills/gemini-bridge`
-- **Claude Code**: `~/.claude.json`, `~/.claude/.claude.json` (if present), any Orca `claude-profiles/*/home/.claude.json` + `~/.claude/skills/gemini-bridge`
+- **Codex CLI**: `~/.codex/config.toml` + `~/.agents/skills/gemini-bridge`
+- **Claude Code**: `~/.claude.json`, `~/.claude/.claude.json` (if present) + `~/.claude/skills/gemini-bridge`
 
 ### 3. Install Orca Plugin (Optional)
 
@@ -140,7 +144,7 @@ gemini-bridge prune --dry-run --json
 - **Chat-only caller jump**: Orca's Host API provides `terminal.focus` for terminal sessions and `orca bot chats open --focus` for Bot branch chats; ordinary chat sessions fall back to opening their workspace (`打开所在工作区`).
 - **Gemini Web sign-in**: If a task fails with `needs_login`, sign in once to `https://gemini.google.com/app` inside `ego lite` and retry.
 - **Gemini.app Accessibility**: If `doctor` reports `orca computer` unavailable on macOS, grant Accessibility permission to Orca in System Settings → Privacy & Security → Accessibility.
-- **Permission caution**: Keep `defaultPermission` on `safe_auto` (or `ask`) unless you explicitly accept the risk of `full_access` on personal trusted directories.
+- **Permission caution**: `defaultPermission` defaults to `ask` (all confirmation prompts require manual approval). Only opt in to `safe_auto` or `full_access` if you explicitly accept automated confirmation clicking on trusted directories.
 
 ## Security & Compliance Disclaimer
 

@@ -19,7 +19,7 @@ export const PERMISSION_LABELS: Record<PermissionLevel, string> = {
 export const MAX_SLOTS_PER_TARGET = 10
 
 export const DEFAULT_CONFIG: BridgeConfig = {
-  defaultPermission: 'safe_auto',
+  defaultPermission: 'ask',
   defaultModel: 'auto',
   defaultThinkingLevel: 'medium',
   modelMenuKeywords: '',

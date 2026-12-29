@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { loadConfig } from './config.ts'
@@ -241,38 +241,13 @@ function findEgoBrowser(): string | null {
   }
 }
 
-function getOrcaAppDataDir(home: string): string {
-  if (process.platform === 'darwin') {
-    return path.join(home, 'Library', 'Application Support', 'orca')
-  }
-  if (process.platform === 'win32') {
-    return path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'orca')
-  }
-  return path.join(process.env.XDG_CONFIG_HOME || path.join(home, '.config'), 'orca')
-}
-
-function checkHostProfilesSync(): DoctorCheckItem {
-  const home = os.homedir()
-  const orcaAppDir = getOrcaAppDataDir(home)
-
+export function checkHostProfilesSync(home = os.homedir()): DoctorCheckItem {
   const claudeTargets: string[] = []
   for (const cand of [
     path.join(home, '.claude.json'),
     path.join(home, '.claude', '.claude.json'),
   ]) {
     if (existsSync(cand)) claudeTargets.push(cand)
-  }
-  const claudeProfilesDir = path.join(orcaAppDir, 'claude-profiles')
-  if (existsSync(claudeProfilesDir)) {
-    try {
-      for (const entry of readdirSync(claudeProfilesDir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue
-        const p = path.join(claudeProfilesDir, entry.name, 'home', '.claude.json')
-        if (existsSync(p)) claudeTargets.push(p)
-      }
-    } catch {
-      // ignore unreadable dir
-    }
   }
 
   let claudeOk = 0
@@ -292,18 +267,6 @@ function checkHostProfilesSync(): DoctorCheckItem {
   const codexTargets: string[] = []
   const defaultCodex = path.join(home, '.codex', 'config.toml')
   if (existsSync(defaultCodex)) codexTargets.push(defaultCodex)
-  const codexAccountsDir = path.join(orcaAppDir, 'codex-accounts')
-  if (existsSync(codexAccountsDir)) {
-    try {
-      for (const entry of readdirSync(codexAccountsDir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue
-        const p = path.join(codexAccountsDir, entry.name, 'home', 'config.toml')
-        if (existsSync(p)) codexTargets.push(p)
-      }
-    } catch {
-      // ignore unreadable dir
-    }
-  }
 
   let codexOk = 0
   for (const file of codexTargets) {
@@ -322,9 +285,9 @@ function checkHostProfilesSync(): DoctorCheckItem {
   if (total === 0) {
     return {
       id: 'host_profiles',
-      label: '多账号 CLI MCP 同步',
+      label: '独立 CLI MCP 配置',
       status: 'ok',
-      detail: '未检测到本地 Claude/Codex 配置文件',
+      detail: '未检测到本地独立 Claude/Codex 配置文件（Orca 内由插件自动注册 MCP）',
       steps: [],
     }
   }
@@ -332,7 +295,7 @@ function checkHostProfilesSync(): DoctorCheckItem {
   if (okCount === total) {
     return {
       id: 'host_profiles',
-      label: '多账号 CLI MCP 同步',
+      label: '独立 CLI MCP 配置',
       status: 'ok',
       detail: `已同步：${detail}`,
       steps: [],
@@ -340,10 +303,10 @@ function checkHostProfilesSync(): DoctorCheckItem {
   }
   return {
     id: 'host_profiles',
-    label: '多账号 CLI MCP 同步',
+    label: '独立 CLI MCP 配置',
     status: 'warn',
     detail: `存在未同步配置：${detail}`,
-    steps: ['运行 node scripts/setup-hosts.mjs --agent all 同步全部多账号 Profile'],
+    steps: ['若需在 Orca 外部的独立 CLI 中使用，运行 node scripts/setup-hosts.mjs --agent all 同步本地配置（Orca 内由插件 manifest 自动注册 MCP）'],
   }
 }
 
