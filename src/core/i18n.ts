@@ -40,6 +40,7 @@ export interface UiStrings {
 
   // Approval banner
   approvalBannerTitle: (count: number) => string
+  approvalBannerEntry: (title: string, prompt: string) => string
   approvalBannerFallback: string
   approvalBannerTimeoutHint: (min: number) => string
   approvalBannerNoTimeoutHint: string
@@ -135,6 +136,7 @@ export interface UiStrings {
   telemetryKvLabel: string
   memMcpLabel: string
   memPollersLabel: string
+  memDetail: (mb: number, unitText: string) => string
   procCount: (n: number) => string
   instanceCount: (n: number) => string
   storageTasksVal: (count: number, size: string) => string
@@ -208,10 +210,14 @@ export interface UiStrings {
   workerJumpedTerminal: string
   workerJumpedBot: (repo: string) => string
   workerOpenedWorkspace: string
+  workerOpenedWorkspaceWithTitle: (title: string) => string
+  workerOpenWorkspaceFailed: (err: string) => string
   workerCannotJump: string
   workerNoResultPath: (id: string) => string
   workerResultMissing: (path: string) => string
+  workerResultMissingOrPruned: string
   workerOpenedInEditor: string
+  workerOpenedInEditorAt: (relPath: string) => string
   workerRevealedInFolder: string
   workerOpenFailed: (err: string) => string
   workerCopyFailed: string
@@ -246,6 +252,7 @@ const ZH_STRINGS: UiStrings = {
   tabEnv: '环境与资源',
 
   approvalBannerTitle: (n) => `有 ${n} 个任务等待你在 Gemini 中确认`,
+  approvalBannerEntry: (title, prompt) => `「${title}」· ${prompt}`,
   approvalBannerFallback: '请确认操作',
   approvalBannerTimeoutHint: (min) => `超过 ${min} 分钟未处理将自动中止并返回已有进度。`,
   approvalBannerNoTimeoutHint: '已关闭审批自动止损，任务将持续保留进度等你确认或手动停止。',
@@ -334,6 +341,7 @@ const ZH_STRINGS: UiStrings = {
   telemetryKvLabel: '内存与存储明细',
   memMcpLabel: 'MCP 常驻',
   memPollersLabel: '后台轮询',
+  memDetail: (mb, unitText) => `${mb} MB（${unitText}）`,
   procCount: (n) => `${n} 进程`,
   instanceCount: (n) => `${n} 实例`,
   storageTasksVal: (count, size) => `${count} 条 · ${size}`,
@@ -406,12 +414,16 @@ const ZH_STRINGS: UiStrings = {
   workerNoCaller: '该任务未记录主会话信息（可能是旧任务或外部 CLI 发起）',
   workerJumpedTerminal: '已切回发起任务的终端面板',
   workerJumpedBot: (repo) => `已跳回 ${repo} 对应会话`,
-  workerOpenedWorkspace: '已打开所在工作区',
-  workerCannotJump: '当前任务缺少可跳转的终端或工作区信息',
+  workerOpenedWorkspace: '已打开主会话所在工作区',
+  workerOpenedWorkspaceWithTitle: (title) => `已打开主会话所在工作区（会话：${title}）`,
+  workerOpenWorkspaceFailed: (err) => `打开工作区失败：${err}`,
+  workerCannotJump: '未找到可跳转的 Orca 终端或工作区（可能是外部终端会话）',
   workerNoResultPath: (id) => `未找到任务或结果路径：${id}`,
   workerResultMissing: (p) => `结果文件尚未生成：${p}`,
+  workerResultMissingOrPruned: 'result.md 尚未生成或已被清理',
   workerOpenedInEditor: '已在编辑器中打开结果文件',
-  workerRevealedInFolder: '已在文件管理器中定位结果文件',
+  workerOpenedInEditorAt: (relPath) => `已在 Orca 编辑器打开 ${relPath}`,
+  workerRevealedInFolder: '已在系统文件管理器中定位结果文件',
   workerOpenFailed: (err) => `打开结果文件失败：${err}`,
   workerCopyFailed: '复制失败，请手动选中结果路径',
   workerSettingUpdateFailed: (err) => `更新 Orca 设置失败：${err}`,
@@ -449,6 +461,7 @@ const EN_STRINGS: UiStrings = {
     n === 1
       ? '1 task waiting for your confirmation in Gemini'
       : `${n} tasks waiting for your confirmation in Gemini`,
+  approvalBannerEntry: (title, prompt) => `"${title}" · ${prompt}`,
   approvalBannerFallback: 'Please confirm this action',
   approvalBannerTimeoutHint: (min) =>
     `Auto-stops after ${min} min without approval and returns partial progress.`,
@@ -542,6 +555,7 @@ const EN_STRINGS: UiStrings = {
   telemetryKvLabel: 'Memory and storage breakdown',
   memMcpLabel: 'MCP Servers',
   memPollersLabel: 'Background Pollers',
+  memDetail: (mb, unitText) => `${mb} MB (${unitText})`,
   procCount: (n) => `${n} proc`,
   instanceCount: (n) => `${n} inst`,
   storageTasksVal: (count, size) => `${count} items · ${size}`,
@@ -618,10 +632,14 @@ const EN_STRINGS: UiStrings = {
   workerJumpedTerminal: 'Focused the dispatching terminal pane',
   workerJumpedBot: (repo) => `Switched to the ${repo} branch chat`,
   workerOpenedWorkspace: 'Opened caller workspace',
-  workerCannotJump: 'Task lacks terminal or workspace info to jump back to',
+  workerOpenedWorkspaceWithTitle: (title) => `Opened caller workspace (session: ${title})`,
+  workerOpenWorkspaceFailed: (err) => `Failed to open workspace: ${err}`,
+  workerCannotJump: 'No Orca terminal or workspace found to jump to (may be an external terminal session)',
   workerNoResultPath: (id) => `Task or result path not found: ${id}`,
   workerResultMissing: (p) => `Result file does not exist yet: ${p}`,
+  workerResultMissingOrPruned: 'result.md has not been generated yet or was pruned',
   workerOpenedInEditor: 'Opened result file in editor',
+  workerOpenedInEditorAt: (relPath) => `Opened ${relPath} in Orca editor`,
   workerRevealedInFolder: 'Revealed result file in file manager',
   workerOpenFailed: (err) => `Failed to open result file: ${err}`,
   workerCopyFailed: 'Copy failed; please select the result path manually',

@@ -734,13 +734,14 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   activeDisposables.push(
     orca.panels.handle('bridge.focusCaller', async ({ taskId }) => {
+      const s = t(loadConfig().language)
       const task = loadTask(taskId)
       if (!task) {
-        return { ok: false, error: `未找到任务：${taskId}` }
+        return { ok: false, error: s.workerTaskNotFound(taskId) }
       }
       const caller = task.caller
       if (!caller) {
-        return { ok: false, error: '该任务未记录主会话信息（可能是旧任务或外部 CLI 发起）' }
+        return { ok: false, error: s.workerNoCaller }
       }
 
       let targetTerminalId = caller.terminalId
@@ -761,7 +762,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         try {
           const res = await orca.host.call('terminal.focus', { terminalId: targetTerminalId })
           if (res.focused) {
-            return { ok: true, mode: 'terminal' as const, message: '已切回发起任务的终端面板' }
+            return { ok: true, mode: 'terminal' as const, message: s.workerJumpedTerminal }
           }
         } catch (err) {
           orca.log(`terminal.focus skipped: ${err instanceof Error ? err.message : String(err)}`)
@@ -780,7 +781,7 @@ export default function activate(orca: OrcaWorkerApi): void {
             return {
               ok: true,
               mode: 'bot_chat' as const,
-              message: `已跳回 ${caller.repo} 对应会话`,
+              message: s.workerJumpedBot(caller.repo),
             }
           }
           orca.log(`bot chats open skipped: ${opened.error ?? 'unknown'}`)
@@ -815,26 +816,30 @@ export default function activate(orca: OrcaWorkerApi): void {
             ok: true,
             mode: 'workspace' as const,
             message: caller.title
-              ? `已打开主会话所在工作区（会话：${caller.title}）`
-              : '已打开主会话所在工作区',
+              ? s.workerOpenedWorkspaceWithTitle(caller.title)
+              : s.workerOpenedWorkspace,
           }
         } catch (err) {
-          return { ok: false, error: `打开工作区失败：${err instanceof Error ? err.message : String(err)}` }
+          return {
+            ok: false,
+            error: s.workerOpenWorkspaceFailed(err instanceof Error ? err.message : String(err)),
+          }
         }
       }
 
-      return { ok: false, error: '未找到可跳转的 Orca 终端或工作区（可能是外部终端会话）' }
+      return { ok: false, error: s.workerCannotJump }
     }),
   )
 
   activeDisposables.push(
     orca.panels.handle('bridge.openResult', async ({ taskId }) => {
+      const s = t(loadConfig().language)
       const task = loadTask(taskId)
       if (!task) {
-        return { ok: false, error: `未找到任务：${taskId}` }
+        return { ok: false, error: s.workerTaskNotFound(taskId) }
       }
       if (!task.resultPath || !existsSync(task.resultPath)) {
-        return { ok: false, error: 'result.md 尚未生成或已被清理' }
+        return { ok: false, error: s.workerResultMissingOrPruned }
       }
       const normResult = normalizePathNoSlash(task.resultPath)
       try {
@@ -853,7 +858,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           const relPath = path.relative(best.path, normResult)
           await orca.host.call('workspace.open', { workspaceId: best.id })
           await orca.host.call('editor.open', { workspaceId: best.id, path: relPath })
-          return { ok: true, mode: 'editor' as const, message: `已在 Orca 编辑器打开 ${relPath}` }
+          return { ok: true, mode: 'editor' as const, message: s.workerOpenedInEditorAt(relPath) }
         }
       } catch (err) {
         orca.log(`editor.open fallback: ${err instanceof Error ? err.message : String(err)}`)
@@ -861,21 +866,22 @@ export default function activate(orca: OrcaWorkerApi): void {
 
       const revealed = await revealInFileManager(task.resultPath)
       if (revealed.ok) {
-        return { ok: true, mode: 'finder' as const, message: '已在系统文件管理器中定位结果文件' }
+        return { ok: true, mode: 'finder' as const, message: s.workerRevealedInFolder }
       }
-      return { ok: false, error: `打开结果文件失败：${revealed.error ?? '未知错误'}` }
+      return { ok: false, error: s.workerOpenFailed(revealed.error ?? s.unknownError) }
     }),
   )
 
   activeDisposables.push(
     orca.panels.handle('bridge.copyPath', async ({ taskId }) => {
+      const s = t(loadConfig().language)
       const task = loadTask(taskId)
       if (!task || !task.resultPath) {
-        return { ok: false, error: `未找到任务或结果路径：${taskId}` }
+        return { ok: false, error: s.workerNoResultPath(taskId) }
       }
       const copied = await copyTextToClipboard(task.resultPath)
       if (!copied) {
-        return { ok: false, path: task.resultPath, error: '复制失败，请手动选中结果路径' }
+        return { ok: false, path: task.resultPath, error: s.workerCopyFailed }
       }
       return { ok: true, path: task.resultPath }
     }),

@@ -1226,6 +1226,30 @@ test('panel supports English i18n toggle, hides release on active slots, keeps s
   assert.ok(initialJson.includes('Slots'))
   assert.ok(initialJson.includes('Environment'))
   assert.ok(initialJson.includes('中文'))
+  assert.ok(!initialJson.includes('「') && !initialJson.includes('」') && !initialJson.includes('（') && !initialJson.includes('）'))
+
+  // Approval banner & telemetry in EN must not leak full-width Chinese punctuation
+  const enApprovalState: BridgeStateView = {
+    ...currentState,
+    tasks: [
+      {
+        ...currentState.tasks[0],
+        status: 'needs_approval',
+        approvalPrompt: 'Allow write_file?',
+        approvalReason: 'Manual approval required',
+      },
+    ],
+  }
+  await view.post('bridge.stateChanged', enApprovalState)
+  const enApprovalJson = JSON.stringify(view.tree())
+  assert.ok(enApprovalJson.includes('Allow write_file?'))
+  assert.ok(!enApprovalJson.includes('「') && !enApprovalJson.includes('」'))
+  await view.select({ label: 'Gemini Bridge Views' }, 'safety')
+  const enSafetyJson = JSON.stringify(view.tree())
+  assert.ok(enSafetyJson.includes('90 MB (4 proc)'))
+  assert.ok(!enSafetyJson.includes('（') && !enSafetyJson.includes('）'))
+  await view.select({ label: 'Gemini Bridge Views' }, 'tasks')
+  await view.post('bridge.stateChanged', currentState)
 
   // Expanding Task Two replaces Task One's expanded result (single expanded result cap)
   await view.toggle({ label: 'Task One' })
@@ -1309,6 +1333,18 @@ test('worker refresh preserves CLI config.json and setPermission surfaces settin
     assert.equal(failRes.ok, false)
     assert.ok(failRes.error && failRes.error.includes('host refused write'))
     assert.equal(loadConfig(tmp).defaultPermission, 'safe_auto')
+
+    // English worker responses for focusCaller / openResult / copyPath must contain no CJK chars
+    saveConfig({ language: 'en' }, tmp)
+    const missingCaller = (await worker.request('bridge.focusCaller', { taskId: 'missing-id' })) as { ok: boolean; error?: string }
+    const missingResult = (await worker.request('bridge.openResult', { taskId: 'missing-id' })) as { ok: boolean; error?: string }
+    const missingCopy = (await worker.request('bridge.copyPath', { taskId: 'missing-id' })) as { ok: boolean; error?: string }
+    assert.equal(missingCaller.ok, false)
+    assert.equal(missingResult.ok, false)
+    assert.equal(missingCopy.ok, false)
+    assert.equal(/[\u4e00-\u9fff]/.test(missingCaller.error ?? ''), false)
+    assert.equal(/[\u4e00-\u9fff]/.test(missingResult.error ?? ''), false)
+    assert.equal(/[\u4e00-\u9fff]/.test(missingCopy.error ?? ''), false)
     await worker.deactivate()
   } finally {
     if (prevStateDir === undefined) delete process.env.GEMINI_BRIDGE_STATE_DIR

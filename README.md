@@ -64,7 +64,7 @@ Coding Agents (Claude Code / Codex CLI / Antigravity / Terminal)
 
 ## Requirements
 
-- **Node.js** `>= 20.0.0` (builds `dist/` via `npm run build` for Node 20/22 LTS; Node `>= 22.18` can also run `.ts` directly).
+- **Node.js** `>= 20.10.0` (builds `dist/` via `npm run build` for Node 20/22 LTS; Node `>= 22.18` can also run `.ts` directly).
 - **Gemini Web mode** (cross-platform): `ego-browser` (`ego lite`) signed in to `https://gemini.google.com/app`.
 - **Gemini.app Task mode** (macOS only, optional): macOS 15+ Apple Silicon, official `Gemini.app`, and **Orca** (`>= 1.4.276`) with Accessibility permission for `orca computer`. On Linux/Windows, `gemini-bridge doctor` gracefully reports App mode as skipped and keeps Web mode ready.
 

@@ -63,7 +63,7 @@
 
 ## 环境要求
 
-- **Node.js `>= 20.0.0`**：通过 `npm run build` 编译 `dist/` 兼容 Node 20/22 LTS；Node `>= 22.18` 亦可直接运行 `.ts`。
+- **Node.js `>= 20.10.0`**：通过 `npm run build` 编译 `dist/` 兼容 Node 20/22 LTS；Node `>= 22.18` 亦可直接运行 `.ts`。
 - **Gemini 网页版模式（跨平台）**：`ego-browser`（`ego lite`）并登录 `https://gemini.google.com/app`。
 - **Gemini.app 任务模式（仅 macOS，可选）**：macOS 15+ Apple Silicon、官方 `Gemini.app`、**Orca**（`>= 1.4.276`）并授权辅助功能。非 macOS 上 `doctor` 自动降级提示并保持网页版可用。
 

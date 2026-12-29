@@ -1,3 +1,4 @@
+import type { BridgeLanguage } from './i18n.ts'
 import type { GeminiModel, ThinkingLevel, WebMode, WorkType } from './model-tier.ts'
 import type {
   PermissionLevel,
@@ -155,25 +156,33 @@ export function evaluateConfirmationPolicy(
   kind: 'backup_continue' | 'folder_access' | 'tool_confirmation',
   toolName: string | null,
   allowedFolderName?: string | readonly string[] | null,
+  lang: BridgeLanguage = 'zh',
 ): PolicyDecision {
+  const isEn = lang === 'en'
   if (permission === 'ask') {
     return {
       allow: false,
-      reason: '当前权限为「请求批准」，已暂停等待人工确认',
+      reason: isEn
+        ? 'Permission is set to Ask; paused for manual approval'
+        : '当前权限为「请求批准」，已暂停等待人工确认',
     }
   }
 
   if (kind === 'backup_continue') {
     return {
       allow: true,
-      reason: `当前权限「${permission}」允许继续跳过备份上限提示`,
+      reason: isEn
+        ? `Permission "${permission}" allows skipping the backup-limit warning`
+        : `当前权限「${permission}」允许继续跳过备份上限提示`,
     }
   }
 
   if (permission === 'full_access') {
     return {
       allow: true,
-      reason: '当前权限为「完全访问」（已由用户显式开启），放行标准确认卡',
+      reason: isEn
+        ? 'Permission is set to Full Access (explicitly enabled); allowed standard confirmation card'
+        : '当前权限为「完全访问」（已由用户显式开启），放行标准确认卡',
     }
   }
 
@@ -192,12 +201,16 @@ export function evaluateConfirmationPolicy(
     if (requested && allowedSet.has(requested.toLowerCase())) {
       return {
         allow: true,
-        reason: `目标目录「${requested}」与当前任务目录一致，已按替我批准自动放行`,
+        reason: isEn
+          ? `Folder "${requested}" matches the current task directory; auto-approved under Safe Auto`
+          : `目标目录「${requested}」与当前任务目录一致，已按替我批准自动放行`,
       }
     }
     return {
       allow: false,
-      reason: `请求访问非任务目录「${requested || '未知'}」，已暂停等待人工确认`,
+      reason: isEn
+        ? `Requested access to non-task folder "${requested || 'unknown'}"; paused for manual approval`
+        : `请求访问非任务目录「${requested || '未知'}」，已暂停等待人工确认`,
     }
   }
 
@@ -205,24 +218,32 @@ export function evaluateConfirmationPolicy(
   if (!name) {
     return {
       allow: false,
-      reason: '无法识别工具名称，替我批准模式暂停等待人工确认',
+      reason: isEn
+        ? 'Unable to identify tool name; paused for manual approval under Safe Auto'
+        : '无法识别工具名称，替我批准模式暂停等待人工确认',
     }
   }
   if (DANGEROUS_TOOL_PATTERNS.some((re) => re.test(name))) {
     return {
       allow: false,
-      reason: `工具「${name}」涉及命令执行/联网或破坏性操作，已暂停等待人工确认`,
+      reason: isEn
+        ? `Tool "${name}" involves command execution, networking, or destructive operations; paused for manual approval`
+        : `工具「${name}」涉及命令执行/联网或破坏性操作，已暂停等待人工确认`,
     }
   }
   if (SAFE_AUTO_TOOL_PATTERNS.some((re) => re.test(name))) {
     return {
       allow: true,
-      reason: `工具「${name}」属于目录内读写/只读白名单`,
+      reason: isEn
+        ? `Tool "${name}" is in the read/edit tool allowlist`
+        : `工具「${name}」属于读写/只读工具白名单`,
     }
   }
   return {
     allow: false,
-    reason: `工具「${name}」不在只读/编辑白名单内，已暂停等待人工确认`,
+    reason: isEn
+      ? `Tool "${name}" is not in the read/edit tool allowlist; paused for manual approval`
+      : `工具「${name}」不在只读/编辑白名单内，已暂停等待人工确认`,
   }
 }
 
@@ -589,7 +610,9 @@ export class BridgeOrchestrator {
         resultPreview: '',
         overflowedFromApp,
         routedReason: overflowedFromApp
-          ? 'App 槽位满载，已溢出至 Gemini 网页版'
+          ? config.language === 'en'
+            ? 'App slots busy; overflowed to Gemini Web'
+            : 'App 槽位满载，已溢出至 Gemini 网页版'
           : route.reason,
       }
 
@@ -1386,8 +1409,14 @@ export class BridgeOrchestrator {
 
           if (pollRes.needsApproval) {
             const firstApproval = freshTask.status !== 'needs_approval'
-            const nextPrompt = pollRes.approvalPrompt ?? 'Gemini.app 正在等待操作确认'
-            const nextReason = pollRes.approvalReason ?? '需要人工审批'
+            const nextPrompt =
+              pollRes.approvalPrompt ??
+              (config.language === 'en'
+                ? 'Gemini.app is waiting for action confirmation'
+                : 'Gemini.app 正在等待操作确认')
+            const nextReason =
+              pollRes.approvalReason ??
+              (config.language === 'en' ? 'Manual approval required' : '需要人工审批')
             const promptChanged =
               !firstApproval && freshTask.approvalPrompt !== null && freshTask.approvalPrompt !== nextPrompt
             if (

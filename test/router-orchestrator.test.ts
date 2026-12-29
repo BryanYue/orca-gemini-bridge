@@ -1087,6 +1087,13 @@ test('releaseSlot refuses active tasks, pollOnce applies live permission & promp
     assert.equal(startResult.status, 'cancelled')
     assert.equal(loadTask(queuedTaskId, env.stateDir)?.status, 'cancelled')
     assert.equal(stopCalledAfterCancel, 2)
+
+    const enRoute = decideRoute(
+      { target: 'web', workType: 'review' },
+      { webEnabled: true, webAllowOverflow: true, language: 'en' },
+    )
+    assert.ok(enRoute.ok)
+    assert.doesNotMatch(enRoute.reason, /[\u4e00-\u9fff]/)
   } finally {
     env.cleanup()
   }

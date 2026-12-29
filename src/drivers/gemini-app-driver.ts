@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { loadConfig } from '../core/config.ts'
 import { withLock } from '../core/lock.ts'
 import { evaluateConfirmationPolicy } from '../core/orchestrator.ts'
 import type { PermissionLevel, SlotRecord } from '../core/types.ts'
@@ -726,6 +727,8 @@ export class GeminiAppDriver implements AppDriver {
     projectDir?: string | null,
   ): Promise<AppPollOutput> {
     return this.runExclusive(async () => {
+      const lang = loadConfig(this.stateDir).language
+      const isEn = lang === 'en'
       if (!slot.convTitle && !slot.currentTaskId) {
         const snap = await this.ensureSnapshot()
         if (!snap.ok) {
@@ -733,7 +736,7 @@ export class GeminiAppDriver implements AppDriver {
             reachable: false,
             busy: false,
             needsApproval: false,
-            error: snap.error ?? '无法连接 Gemini.app',
+            error: snap.error ?? (isEn ? 'Unable to connect to Gemini.app' : '无法连接 Gemini.app'),
           }
         }
         const confirmation = findDetectedConfirmation(snap.nodes)
@@ -743,7 +746,9 @@ export class GeminiAppDriver implements AppDriver {
             busy: true,
             needsApproval: true,
             approvalPrompt: confirmation.title,
-            approvalReason: '当前 App 槽位未绑定具体对话，无法确认弹窗归属，已转人工处理',
+            approvalReason: isEn
+              ? 'App slot is not bound to a specific conversation; cannot verify confirmation ownership, handed off for manual approval'
+              : '当前 App 槽位未绑定具体对话，无法确认弹窗归属，已转人工处理',
           }
         }
         return {
@@ -780,8 +785,12 @@ export class GeminiAppDriver implements AppDriver {
               busy: true,
               needsApproval: true,
               convTitle: slot.convTitle,
-              approvalPrompt: `对话「${slot.convTitle}」等待人工确认`,
-              approvalReason: '当前权限为「请求批准」，请在 Gemini.app 中确认操作',
+              approvalPrompt: isEn
+                ? `Conversation "${slot.convTitle}" is waiting for manual approval`
+                : `对话「${slot.convTitle}」等待人工确认`,
+              approvalReason: isEn
+                ? 'Permission is set to Ask; please confirm this action in Gemini.app'
+                : '当前权限为「请求批准」，请在 Gemini.app 中确认操作',
             }
           }
           return {
@@ -820,6 +829,7 @@ export class GeminiAppDriver implements AppDriver {
           confirmation.kind,
           confirmation.toolName,
           allowedFolderNames,
+          lang,
         )
         if (decision.allow) {
           const clickRes = await this.computer.click(APP_NAME, confirmation.button.index)

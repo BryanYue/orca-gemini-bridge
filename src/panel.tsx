@@ -1293,7 +1293,7 @@ export default function Panel() {
         >
           <Stack gap="xs">
             <Text size="xs">
-              {`「${approvalTasks[0].title}」· ${approvalTasks[0].approvalPrompt ?? s.approvalBannerFallback}`}
+              {s.approvalBannerEntry(approvalTasks[0].title, approvalTasks[0].approvalPrompt ?? s.approvalBannerFallback)}
             </Text>
             <Text muted size="xs">
               {state.config.approvalTimeoutMin > 0
@@ -1409,19 +1409,19 @@ export default function Panel() {
                         ? [
                             {
                               label: 'Gemini.app',
-                              value: `${state.telemetry.memory.geminiAppMb} MB（${s.procCount(state.telemetry.memory.geminiAppProcs)}）`,
+                              value: s.memDetail(state.telemetry.memory.geminiAppMb, s.procCount(state.telemetry.memory.geminiAppProcs)),
                             },
                             {
                               label: 'ego-browser',
-                              value: `${state.telemetry.memory.egoBrowserMb} MB（${s.procCount(state.telemetry.memory.egoBrowserProcs)}）`,
+                              value: s.memDetail(state.telemetry.memory.egoBrowserMb, s.procCount(state.telemetry.memory.egoBrowserProcs)),
                             },
                             {
                               label: s.memMcpLabel,
-                              value: `${state.telemetry.memory.mcpServersMb} MB（${s.instanceCount(state.telemetry.memory.mcpServerCount)}）`,
+                              value: s.memDetail(state.telemetry.memory.mcpServersMb, s.instanceCount(state.telemetry.memory.mcpServerCount)),
                             },
                             {
                               label: s.memPollersLabel,
-                              value: `${state.telemetry.memory.pollersMb} MB（${s.procCount(state.telemetry.memory.pollerCount)}）`,
+                              value: s.memDetail(state.telemetry.memory.pollersMb, s.procCount(state.telemetry.memory.pollerCount)),
                             },
                           ]
                         : []),

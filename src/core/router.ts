@@ -1,3 +1,4 @@
+import type { BridgeLanguage } from './i18n.ts'
 import type { WorkType } from './model-tier.ts'
 import type { BridgeConfig, TargetKind, TargetRequest, TaskMode } from './types.ts'
 
@@ -29,8 +30,9 @@ export interface RouteError {
 
 export function decideRoute(
   input: RouteInput,
-  config: Pick<BridgeConfig, 'webEnabled' | 'webAllowOverflow'>,
+  config: Pick<BridgeConfig, 'webEnabled' | 'webAllowOverflow'> & { language?: BridgeLanguage },
 ): RouteDecision | RouteError {
+  const isEn = config.language === 'en'
   const targetReq = input.target ?? 'auto'
   const hasDir = Boolean(input.projectDir && input.projectDir.trim().length > 0)
   const mode: TaskMode = input.mode ?? (hasDir ? 'workspace' : 'readonly_text')
@@ -40,14 +42,18 @@ export function decideRoute(
       return {
         ok: false,
         code: 'web_disabled',
-        reason: 'Gemini 网页版载体已在设置中禁用（webEnabled=false），无法执行 web_task',
+        reason: isEn
+          ? 'Gemini Web carrier is disabled in settings (webEnabled=false); cannot run web_task'
+          : 'Gemini 网页版载体已在设置中禁用（webEnabled=false），无法执行 web_task',
       }
     }
     return {
       ok: true,
       target: 'web',
       mode: 'web_task',
-      reason: '云端多步网页任务，路由至 Gemini 网页版「任务」模式（不接触本地文件）',
+      reason: isEn
+        ? 'Multi-step cloud web task routed to Gemini Web Task mode (no local file access)'
+        : '云端多步网页任务，路由至 Gemini 网页版「任务」模式（不接触本地文件）',
       allowWebFallback: false,
     }
   }
@@ -57,14 +63,18 @@ export function decideRoute(
       return {
         ok: false,
         code: 'missing_dir',
-        reason: '指定 target=app 时必须提供项目目录 dir',
+        reason: isEn
+          ? 'Project directory dir is required when target=app'
+          : '指定 target=app 时必须提供项目目录 dir',
       }
     }
     return {
       ok: true,
       target: 'app',
       mode,
-      reason: '显式指定 Gemini.app（任务模式）',
+      reason: isEn
+        ? 'Explicitly routed to Gemini.app (Task mode)'
+        : '显式指定 Gemini.app（任务模式）',
       allowWebFallback: Boolean(
         input.allowWebFallback && mode === 'readonly_text' && config.webEnabled && config.webAllowOverflow,
       ),
@@ -76,7 +86,9 @@ export function decideRoute(
       return {
         ok: false,
         code: 'web_disabled',
-        reason: 'Gemini 网页版载体已在设置中禁用（webEnabled=false）',
+        reason: isEn
+          ? 'Gemini Web carrier is disabled in settings (webEnabled=false)'
+          : 'Gemini 网页版载体已在设置中禁用（webEnabled=false）',
       }
     }
     if (input.mode === undefined && prefersWebTask(input.workType)) {
@@ -84,7 +96,9 @@ export function decideRoute(
         ok: true,
         target: 'web',
         mode: 'web_task',
-        reason: '显式指定 Gemini 网页版（code/review 默认走网页版「任务」模式，不接触本地文件）',
+        reason: isEn
+          ? 'Explicitly routed to Gemini Web (code/review defaults to Task mode; no local file access)'
+          : '显式指定 Gemini 网页版（code/review 默认走网页版「任务」模式，不接触本地文件）',
         allowWebFallback: false,
       }
     }
@@ -92,7 +106,9 @@ export function decideRoute(
       ok: true,
       target: 'web',
       mode: 'readonly_text',
-      reason: '显式指定 Gemini 网页版（纯文本咨询，不接触本地文件）',
+      reason: isEn
+        ? 'Explicitly routed to Gemini Web (text-only chat; no local file access)'
+        : '显式指定 Gemini 网页版（纯文本咨询，不接触本地文件）',
       allowWebFallback: false,
     }
   }
@@ -103,7 +119,9 @@ export function decideRoute(
       ok: true,
       target: 'app',
       mode: 'workspace',
-      reason: '包含项目目录且需要读写任务，自动路由至 Gemini.app（任务模式）',
+      reason: isEn
+        ? 'Includes project directory for read/write work; auto-routed to Gemini.app (Task mode)'
+        : '包含项目目录且需要读写任务，自动路由至 Gemini.app（任务模式）',
       allowWebFallback: Boolean(
         input.allowWebFallback && config.webEnabled && config.webAllowOverflow,
       ),
@@ -116,7 +134,9 @@ export function decideRoute(
         ok: true,
         target: 'web',
         mode: 'web_task',
-        reason: '未指定本地目录的 code/review 任务，自动路由至 Gemini 网页版「任务」模式',
+        reason: isEn
+          ? 'code/review task without local dir; auto-routed to Gemini Web Task mode'
+          : '未指定本地目录的 code/review 任务，自动路由至 Gemini 网页版「任务」模式',
         allowWebFallback: false,
       }
     }
@@ -124,9 +144,13 @@ export function decideRoute(
       ok: true,
       target: 'web',
       mode: 'readonly_text',
-      reason: hasDir
-        ? '只读纯文本评审/调研任务，自动路由至 Gemini 网页版'
-        : '未指定本地目录，自动路由至 Gemini 网页版',
+      reason: isEn
+        ? hasDir
+          ? 'Read-only text review/research task; auto-routed to Gemini Web'
+          : 'No local directory specified; auto-routed to Gemini Web'
+        : hasDir
+          ? '只读纯文本评审/调研任务，自动路由至 Gemini 网页版'
+          : '未指定本地目录，自动路由至 Gemini 网页版',
       allowWebFallback: false,
     }
   }
@@ -136,7 +160,9 @@ export function decideRoute(
       ok: true,
       target: 'app',
       mode,
-      reason: '网页版已禁用，回退至 Gemini.app',
+      reason: isEn
+        ? 'Gemini Web disabled; falling back to Gemini.app'
+        : '网页版已禁用，回退至 Gemini.app',
       allowWebFallback: false,
     }
   }
@@ -144,7 +170,9 @@ export function decideRoute(
   return {
     ok: false,
     code: 'web_disabled',
-    reason: '未提供项目目录且网页版载体已禁用，无法派发任务',
+    reason: isEn
+      ? 'No project directory provided and Gemini Web carrier is disabled'
+      : '未提供项目目录且网页版载体已禁用，无法派发任务',
   }
 }
 

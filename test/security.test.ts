@@ -341,4 +341,17 @@ test('manifest schema, capabilities, language default, MCP metadata, symlink gua
     assert.equal(preview.includes('\uFFFD'), false)
     assert.ok(preview.includes('内容已截断'))
   })
+
+  const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../package.json')
+  const lockPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../package-lock.json')
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { engines: { node: string } }
+  const lock = JSON.parse(readFileSync(lockPath, 'utf8')) as {
+    packages: { '': { engines: { node: string } } }
+  }
+  assert.equal(pkg.engines.node, '>=20.10.0')
+  assert.equal(lock.packages[''].engines.node, '>=20.10.0')
+
+  const enPolicy = evaluateConfirmationPolicy('ask', 'tool_confirmation', 'write_file', null, 'en')
+  assert.equal(enPolicy.allow, false)
+  assert.doesNotMatch(enPolicy.reason, /[\u4e00-\u9fff]/)
 })
