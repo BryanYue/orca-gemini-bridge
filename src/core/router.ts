@@ -1,0 +1,161 @@
+import type { WorkType } from './model-tier.ts'
+import type { BridgeConfig, TargetKind, TargetRequest, TaskMode } from './types.ts'
+
+export interface RouteInput {
+  target?: TargetRequest
+  projectDir?: string | null
+  mode?: TaskMode
+  workType?: WorkType | null
+  allowWebFallback?: boolean
+}
+
+function prefersWebTask(workType?: WorkType | null): boolean {
+  return workType === 'code' || workType === 'review'
+}
+
+export interface RouteDecision {
+  ok: true
+  target: TargetKind
+  mode: TaskMode
+  reason: string
+  allowWebFallback: boolean
+}
+
+export interface RouteError {
+  ok: false
+  code: 'missing_dir' | 'web_disabled'
+  reason: string
+}
+
+export function decideRoute(
+  input: RouteInput,
+  config: Pick<BridgeConfig, 'webEnabled' | 'webAllowOverflow'>,
+): RouteDecision | RouteError {
+  const targetReq = input.target ?? 'auto'
+  const hasDir = Boolean(input.projectDir && input.projectDir.trim().length > 0)
+  const mode: TaskMode = input.mode ?? (hasDir ? 'workspace' : 'readonly_text')
+
+  if (mode === 'web_task') {
+    if (!config.webEnabled) {
+      return {
+        ok: false,
+        code: 'web_disabled',
+        reason: 'Gemini 网页版载体已在设置中禁用（webEnabled=false），无法执行 web_task',
+      }
+    }
+    return {
+      ok: true,
+      target: 'web',
+      mode: 'web_task',
+      reason: '云端多步网页任务，路由至 Gemini 网页版「任务」模式（不接触本地文件）',
+      allowWebFallback: false,
+    }
+  }
+
+  if (targetReq === 'app') {
+    if (!hasDir) {
+      return {
+        ok: false,
+        code: 'missing_dir',
+        reason: '指定 target=app 时必须提供项目目录 dir',
+      }
+    }
+    return {
+      ok: true,
+      target: 'app',
+      mode,
+      reason: '显式指定 Gemini.app（任务模式）',
+      allowWebFallback: Boolean(
+        input.allowWebFallback && mode === 'readonly_text' && config.webEnabled && config.webAllowOverflow,
+      ),
+    }
+  }
+
+  if (targetReq === 'web') {
+    if (!config.webEnabled) {
+      return {
+        ok: false,
+        code: 'web_disabled',
+        reason: 'Gemini 网页版载体已在设置中禁用（webEnabled=false）',
+      }
+    }
+    if (input.mode === undefined && prefersWebTask(input.workType)) {
+      return {
+        ok: true,
+        target: 'web',
+        mode: 'web_task',
+        reason: '显式指定 Gemini 网页版（code/review 默认走网页版「任务」模式，不接触本地文件）',
+        allowWebFallback: false,
+      }
+    }
+    return {
+      ok: true,
+      target: 'web',
+      mode: 'readonly_text',
+      reason: '显式指定 Gemini 网页版（纯文本咨询，不接触本地文件）',
+      allowWebFallback: false,
+    }
+  }
+
+  // auto routing
+  if (hasDir && mode !== 'readonly_text') {
+    return {
+      ok: true,
+      target: 'app',
+      mode: 'workspace',
+      reason: '包含项目目录且需要读写任务，自动路由至 Gemini.app（任务模式）',
+      allowWebFallback: Boolean(
+        input.allowWebFallback && config.webEnabled && config.webAllowOverflow,
+      ),
+    }
+  }
+
+  if (config.webEnabled) {
+    if (!hasDir && input.mode === undefined && prefersWebTask(input.workType)) {
+      return {
+        ok: true,
+        target: 'web',
+        mode: 'web_task',
+        reason: '未指定本地目录的 code/review 任务，自动路由至 Gemini 网页版「任务」模式',
+        allowWebFallback: false,
+      }
+    }
+    return {
+      ok: true,
+      target: 'web',
+      mode: 'readonly_text',
+      reason: hasDir
+        ? '只读纯文本评审/调研任务，自动路由至 Gemini 网页版'
+        : '未指定本地目录，自动路由至 Gemini 网页版',
+      allowWebFallback: false,
+    }
+  }
+
+  if (hasDir) {
+    return {
+      ok: true,
+      target: 'app',
+      mode,
+      reason: '网页版已禁用，回退至 Gemini.app',
+      allowWebFallback: false,
+    }
+  }
+
+  return {
+    ok: false,
+    code: 'web_disabled',
+    reason: '未提供项目目录且网页版载体已禁用，无法派发任务',
+  }
+}
+
+export function canOverflowToWeb(
+  decision: Pick<RouteDecision, 'target' | 'mode' | 'allowWebFallback'>,
+  config: Pick<BridgeConfig, 'webEnabled' | 'webAllowOverflow'>,
+): boolean {
+  return Boolean(
+    decision.target === 'app' &&
+      config.webEnabled &&
+      config.webAllowOverflow &&
+      decision.allowWebFallback,
+  )
+}

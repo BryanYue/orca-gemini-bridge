@@ -1,0 +1,87 @@
+import type { GeminiModel, ThinkingLevel, WebMode } from '../core/model-tier.ts'
+import type { PermissionLevel, SlotRecord } from '../core/types.ts'
+
+export interface AppDispatchInput {
+  taskId: string
+  slot: SlotRecord
+  prompt: string
+  mountDir: string | null
+  model: string | null
+  isFollowup: boolean
+  permission: PermissionLevel
+}
+
+export interface AppDispatchOutput {
+  ok: boolean
+  convId?: string | null
+  convTitle?: string | null
+  maybeSent?: boolean
+  error?: string
+}
+
+export interface AppPollOutput {
+  reachable: boolean
+  busy: boolean
+  needsApproval: boolean
+  convTitle?: string | null
+  approvalPrompt?: string | null
+  approvalReason?: string | null
+  autoAllowedAction?: string | null
+  error?: string | null
+}
+
+export interface AppPrepareSlotOutput {
+  ok: boolean
+  convTitle?: string | null
+  convId?: string | null
+  error?: string
+}
+
+export interface AppDriver {
+  dispatch(input: AppDispatchInput): Promise<AppDispatchOutput>
+  poll(slot: SlotRecord, permission: PermissionLevel, projectDir?: string | null): Promise<AppPollOutput>
+  stopTask(slot: SlotRecord): Promise<boolean>
+  focusWindow(): Promise<{ ok: boolean; error?: string }>
+  prepareSlot?(slotIndex: number, mountDir: string): Promise<AppPrepareSlotOutput>
+}
+
+export interface WebDispatchInput {
+  taskId: string
+  slot: SlotRecord
+  prompt: string
+  resultPath: string
+  isFollowup: boolean
+  webMode?: WebMode
+  model?: GeminiModel | null
+  thinkingLevel?: ThinkingLevel | null
+  modelMenuKeywords?: string | null
+  egoServerName: string
+  timeoutSec: number
+}
+
+export interface WebDispatchOutput {
+  ok: boolean
+  taskSpaceName?: string
+  convUrl?: string | null
+  appliedModeLabel?: string | null
+  responseText?: string | null
+  done?: boolean
+  error?: string
+  needsLogin?: boolean
+}
+
+export interface WebPollOutput {
+  reachable: boolean
+  busy: boolean
+  done: boolean
+  responseText?: string | null
+  convUrl?: string | null
+  needsLogin?: boolean
+  error?: string | null
+}
+
+export interface WebDriver {
+  dispatch(input: WebDispatchInput): Promise<WebDispatchOutput>
+  poll(slot: SlotRecord, resultPath: string, egoServerName: string): Promise<WebPollOutput>
+  stopTask(slot: SlotRecord, egoServerName: string): Promise<boolean>
+}

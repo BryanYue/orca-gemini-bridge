@@ -1,0 +1,178 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca-plugins/main/schemas/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "gemini-bridge",
+  "name": "Gemini Bridge",
+  "version": "0.1.0",
+  "description": "将闲置的 Gemini.app（任务模式）与 Gemini 网页版通过后台无抢焦点驱动桥接为通用 CLI / stdio MCP，并在 Orca 侧边栏实时监控任务、槽位、资源占用与审批状态。",
+  "author": {
+    "name": "BryanYue",
+    "url": "https://github.com/BryanYue"
+  },
+  "repository": "https://github.com/BryanYue/orca-gemini-bridge",
+  "homepage": "https://github.com/BryanYue/orca-gemini-bridge",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.276"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    { "kind": "notifications:show" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "gemini-bridge-panel",
+        "title": "Gemini 任务",
+        "icon": "bot",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "gemini-bridge-status",
+        "text": "Gemini 空闲",
+        "icon": "bot",
+        "tone": "neutral",
+        "tooltip": "查看 Gemini 后台任务与审批状态",
+        "command": "gemini-bridge.openPanel"
+      }
+    ],
+    "commands": [
+      {
+        "id": "gemini-bridge.openPanel",
+        "title": "Gemini Bridge: 打开任务面板"
+      },
+      {
+        "id": "gemini-bridge.runDoctor",
+        "title": "Gemini Bridge: 运行环境自检"
+      },
+      {
+        "id": "gemini-bridge.focusGemini",
+        "title": "Gemini Bridge: 切到 Gemini.app 处理审批"
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "gemini-bridge",
+        "command": "gemini-bridge-mcp",
+        "args": []
+      }
+    ],
+    "settings": [
+      {
+        "key": "defaultPermission",
+        "title": "默认权限档位",
+        "description": "控制 Gemini.app 遇到确认卡时的放行策略。主控 Agent 只能降权，不能越权提权到完全访问。",
+        "type": "string",
+        "enum": ["ask", "safe_auto", "full_access"],
+        "enumLabels": [
+          "请求批准（全部人工确认）",
+          "替我批准（推荐：仅目录内读写与备份继续）",
+          "完全访问（高风险：自动放行标准确认卡，仅限个人可信目录）"
+        ],
+        "default": "safe_auto"
+      },
+      {
+        "key": "defaultModel",
+        "title": "默认模型",
+        "description": "通用语义档位（extract=Fast+中，implement=Fast+高，code=Pro+极高，review=Pro+极高；兼容 helium/carbon/neon 别名）。单次派发可传 work_type/model 覆盖。",
+        "type": "string",
+        "enum": ["auto", "fast", "thinking", "pro"],
+        "enumLabels": [
+          "自动（按 Gemini 默认）",
+          "Fast / Flash（日常/提取/单测）",
+          "Thinking（推理/综合）",
+          "Pro（深度分析/代码）"
+        ],
+        "default": "auto"
+      },
+      {
+        "key": "defaultThinkingLevel",
+        "title": "默认思考等级",
+        "description": "控制 Gemini 网页版思考等级（对应工作流 effort）。",
+        "type": "string",
+        "enum": ["low", "medium", "high", "xhigh"],
+        "enumLabels": [
+          "低（快速高效）",
+          "中（深度适中）",
+          "高（详尽分析）",
+          "极高（xhigh；网页版映射最高档高）"
+        ],
+        "default": "medium"
+      },
+      {
+        "key": "modelMenuKeywords",
+        "title": "网页模型菜单关键词映射（可选）",
+        "description": "当账号网页端显示自定义/预览模型名时覆盖匹配，例如 fast=Flash,thinking=Thinking,pro=Pro（留空使用内置候选）。",
+        "type": "string",
+        "placeholder": "例如: fast=Flash,pro=Pro",
+        "default": ""
+      },
+      {
+        "key": "maxAppSlots",
+        "title": "Gemini.app 并发槽位上限",
+        "description": "单账号同时复用的桌面任务对话槽位数（支持 1-10，默认 5；App 与 Web 合计默认 10 槽）。",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 10,
+        "default": 5
+      },
+      {
+        "key": "maxWebSlots",
+        "title": "Gemini 网页版并发槽位上限",
+        "description": "同时复用的 ego-browser 网页会话槽位数（支持 1-10，默认 5）。",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 10,
+        "default": 5
+      },
+      {
+        "key": "approvalTimeoutMin",
+        "title": "待审批超时止损（分钟）",
+        "description": "设为 0 关闭自动止损（持续保留进度等待人工确认或手动停止，等待审批期间不计入任务超时）；设为 1-240 分钟则超时自动中止。",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 240,
+        "default": 0
+      },
+      {
+        "key": "webEnabled",
+        "title": "启用 Gemini 网页版载体",
+        "description": "通过 ego-browser 后台驱动 gemini.google.com，用于纯文本调研、评审、代码与方案讨论。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "webAllowOverflow",
+        "title": "App 满载时纯文本任务溢出到网页版",
+        "description": "当 Gemini.app 槽位全忙且任务允许纯文本兜底时，自动转派至 Gemini 网页版。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "egoServerName",
+        "title": "ego-browser 实例名（可选）",
+        "description": "留空使用默认 ego-browser 实例；多账号分流时可填写对应实例名。",
+        "type": "string",
+        "placeholder": "留空使用默认 ego-browser 实例；多账号可填实例名",
+        "default": ""
+      },
+      {
+        "key": "systemNotifications",
+        "title": "启用系统通知提醒",
+        "description": "任务进入待审批、超时止损或异常失败时发送 Orca / macOS 桌面通知。",
+        "type": "boolean",
+        "default": true
+      }
+    ]
+  }
+}

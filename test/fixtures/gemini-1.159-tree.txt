@@ -1,0 +1,103 @@
+App=com.google.GeminiMacOS (pid 69315)
+Window: "Gemini - 新对话", App: Gemini.
+
+0 standard window Gemini - 新对话
+	1 split group
+		2 button 搜索
+		3 button 打开/关闭边栏
+		4 button Gemini, Secondary Actions: gemini_wordmark
+		5 button (selected) 发起新对话
+		6 scroll area, Secondary Actions: scroll up, scroll down
+			7 列表 边栏
+				8 outline row
+					9 cell
+						10 button 库
+				11 outline row
+					12 cell
+						13 button 图片
+				14 outline row
+					15 cell
+						16 button 已排定
+				17 outline row
+					18 cell
+						19 button 自定义
+				20 outline row
+					21 cell
+						22 button 视频
+				23 outline row
+					24 cell
+						25 button 笔记本, Value: 已展开
+						26 button 新建笔记本
+				27 outline row
+					28 cell
+						29 button Untitled notebook
+				30 outline row
+					31 cell
+						32 button 全部, Value: 已展开
+						33 button 按任务状态过滤对话，“全部”
+				34 outline row
+					35 cell
+						36 button Demo Task Alpha
+				37 outline row
+					38 cell
+						39 button 初次问候
+				40 outline row
+					41 cell
+						42 button Sample Video Outline
+				43 outline row
+					44 cell
+						45 button Interview Rubric Draft
+				46 outline row
+					47 cell
+						48 button API Pagination Notes
+				49 outline row
+					50 cell
+						51 button Plan Feature Checklist
+				52 outline row
+					53 cell
+						54 button CLI Flags Reference
+				55 outline row
+					56 cell
+						57 button Unit Test Coverage
+				58 outline row
+					59 cell
+						60 button Parser Refactor Plan
+				61 outline row
+					62 cell
+						63 button Docs Translation Review
+				64 outline row
+					65 cell
+						66 button 英文翻译优化
+				67 outline row
+					68 cell
+						69 button Architecture Notes
+				70 outline row
+					71 cell
+						72 button 初始化用户设定
+			73 scroll bar 0
+				74 value indicator 0
+				75 increment arrow button
+				76 decrement arrow button
+				77 increment page button
+				78 decrement page button
+		79 menu button 账号和设置
+		80 splitter, Value: 229.5
+		81 scroll area, Secondary Actions: scroll up, scroll down
+			103 text 有什么要我马上去办的任务？
+			83 scroll area, Value: 分配任务, Secondary Actions: scroll up, scroll down
+				84 text entry area (settable) 分配任务
+			85 button 附加
+			104 button 文件夹
+			86 button 共享屏幕
+			87 button Pro，选择模型, Secondary Actions: Pro
+			88 button 使用麦克风 (⌘D)
+			90 button 对话
+			91 button (selected) 任务
+	95 toolbar
+		96 button 打开迷你对话, Secondary Actions: increment, decrement, delete, cancel, 移到上一项, 移到下一项, 从工具栏移除
+		99 button Antigravity, Secondary Actions: increment, decrement, delete, cancel, 移到上一项, 从工具栏移除
+	100 close button
+	101 full screen button, Secondary Actions: zoom the window
+	102 minimize button
+
+The focused UI element is 84 text entry area (settable) 分配任务.

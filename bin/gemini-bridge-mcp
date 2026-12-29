@@ -1,0 +1,25 @@
+#!/usr/bin/env node
+import { existsSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const distEntry = path.resolve(__dirname, '../dist/cli/mcp-server.js')
+const srcEntry = path.resolve(__dirname, '../src/cli/mcp-server.ts')
+
+let mod
+if (existsSync(distEntry)) {
+  mod = await import(distEntry)
+} else {
+  const [major, minor] = process.versions.node.split('.').map(Number)
+  if (major > 22 || (major === 22 && minor >= 18)) {
+    mod = await import(srcEntry)
+  } else {
+    console.error(
+      'gemini-bridge-mcp: dist/cli/mcp-server.js is missing and Node < 22.18 cannot execute .ts directly. Run `npm run build` first.',
+    )
+    process.exit(1)
+  }
+}
+
+mod.startStdioServer()

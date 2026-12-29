@@ -1,0 +1,1537 @@
+import type { GeminiModel, ThinkingLevel, WebMode, WorkType } from './model-tier.ts'
+import type {
+  PermissionLevel,
+  SlotRecord,
+  TargetKind,
+  TargetRequest,
+  TaskCallerInfo,
+  TaskMode,
+  TaskRecord,
+} from './types.ts'
+import type { AppDriver, WebDriver } from '../drivers/driver.ts'
+import { existsSync, realpathSync } from 'node:fs'
+import path from 'node:path'
+import { atomicWriteFile, loadConfig, resolveEffectivePermission } from './config.ts'
+import {
+  buildAppFollowupPrompt,
+  buildAppInitialPrompt,
+  buildWebFollowupPrompt,
+  buildWebInitialPrompt,
+  checkResultDone,
+  extractTaskTitle,
+  generateTaskId,
+  prepareAppTaskFiles,
+  prepareWebTaskFiles,
+  readResultPreview,
+  readResultText,
+} from './handoff.ts'
+import { withLock } from './lock.ts'
+import { resolveModelAndThinking } from './model-tier.ts'
+import { canOverflowToWeb, decideRoute } from './router.ts'
+import { checkDirectoryAllowed } from './security.ts'
+import {
+  appendEvent,
+  ensureSlots,
+  loadDoctorCache,
+  loadSlots,
+  loadTask,
+  loadTasks,
+  reapDeadLeases,
+  saveSlots,
+  saveTask,
+} from './store.ts'
+
+export class BridgeError extends Error {
+  readonly code: string
+  readonly details: Record<string, unknown>
+
+  constructor(code: string, message: string, details: Record<string, unknown> = {}) {
+    super(message)
+    this.name = 'BridgeError'
+    this.code = code
+    this.details = details
+  }
+}
+
+export interface DispatchRequest {
+  briefText: string
+  projectDir?: string | null
+  target?: TargetRequest
+  mode?: TaskMode
+  workType?: WorkType | null
+  effort?: string | null
+  permissionCap?: PermissionLevel | null
+  model?: string | null
+  allowWebFallback?: boolean
+  timeoutMin?: number
+  caller?: TaskCallerInfo | null
+}
+
+export interface FollowupRequest {
+  taskId: string
+  text: string
+  workType?: WorkType | null
+  effort?: string | null
+  permissionCap?: PermissionLevel | null
+  model?: string | null
+  timeoutMin?: number
+}
+
+export interface OrchestratorDeps {
+  stateDir?: string
+  appDriver: AppDriver
+  webDriver: WebDriver
+  now?: () => number
+  sleep?: (ms: number) => Promise<void>
+}
+
+const FOLLOWUP_TEXT_MAX_CHARS = 500
+
+function normalizeDirNoSlash(dir: string): string {
+  const trimmed = dir.trim()
+  if (trimmed === '/') return trimmed
+  return trimmed.replace(/\/+$/, '')
+}
+
+function findMatchingConnectedFolder(
+  canonicalDir: string,
+  stateDir?: string,
+): string | null {
+  const folders = loadDoctorCache(stateDir)?.connectedFolders ?? []
+  const normDir = normalizeDirNoSlash(canonicalDir)
+  let best: string | null = null
+  for (const raw of folders) {
+    if (!raw || typeof raw !== 'string') continue
+    let resolved = path.resolve(raw)
+    try {
+      if (existsSync(resolved)) {
+        resolved = realpathSync.native(resolved)
+      }
+    } catch {
+      // Keep lexical path if realpath fails.
+    }
+    const normCf = normalizeDirNoSlash(resolved)
+    if (normDir === normCf || normDir.startsWith(`${normCf}/`)) {
+      if (!best || normCf.length > best.length) {
+        best = normCf
+      }
+    }
+  }
+  return best
+}
+
+function truncateFollowupText(text: string): string {
+  if (text.length <= FOLLOWUP_TEXT_MAX_CHARS) return text
+  return `${text.slice(0, FOLLOWUP_TEXT_MAX_CHARS)}…`
+}
+
+export function isPinnedAppSlotTitle(title: string | null): boolean {
+  return Boolean(title && /^Bridge Slot \d+$/.test(title.trim()))
+}
+
+export interface PolicyDecision {
+  allow: boolean
+  reason: string
+}
+
+const SAFE_AUTO_TOOL_PATTERNS: readonly RegExp[] = [
+  /read[_\s-]?file/i,
+  /list[_\s-]?dir/i,
+  /search|grep|find/i,
+  /view[_\s-]?file/i,
+  /write[_\s-]?file/i,
+  /edit[_\s-]?file|apply[_\s-]?patch|replace/i,
+  /backup/i,
+]
+
+const DANGEROUS_TOOL_PATTERNS: readonly RegExp[] = [
+  /shell|bash|zsh|terminal|exec|command|run[_\s-]?command|subprocess|process/i,
+  /curl|wget|http|fetch|network|ssh|scp|git\s+push|npm\s+install|pip\s+install/i,
+  /delete|rm\b|rmdir|unlink|sudo|chmod|chown|kill/i,
+]
+
+export function evaluateConfirmationPolicy(
+  permission: PermissionLevel,
+  kind: 'backup_continue' | 'folder_access' | 'tool_confirmation',
+  toolName: string | null,
+  allowedFolderName?: string | readonly string[] | null,
+): PolicyDecision {
+  if (permission === 'ask') {
+    return {
+      allow: false,
+      reason: '当前权限为「请求批准」，已暂停等待人工确认',
+    }
+  }
+
+  if (kind === 'backup_continue') {
+    return {
+      allow: true,
+      reason: `当前权限「${permission}」允许继续跳过备份上限提示`,
+    }
+  }
+
+  if (permission === 'full_access') {
+    return {
+      allow: true,
+      reason: '当前权限为「完全访问」（已由用户显式开启），放行标准确认卡',
+    }
+  }
+
+  if (kind === 'folder_access') {
+    const requested = (toolName ?? '').trim()
+    const rawAllowed = Array.isArray(allowedFolderName)
+      ? allowedFolderName
+      : allowedFolderName
+        ? [allowedFolderName]
+        : []
+    const allowedSet = new Set(
+      rawAllowed
+        .map((entry) => entry.trim().toLowerCase())
+        .filter((entry) => entry.length > 0),
+    )
+    if (requested && allowedSet.has(requested.toLowerCase())) {
+      return {
+        allow: true,
+        reason: `目标目录「${requested}」与当前任务目录一致，已按替我批准自动放行`,
+      }
+    }
+    return {
+      allow: false,
+      reason: `请求访问非任务目录「${requested || '未知'}」，已暂停等待人工确认`,
+    }
+  }
+
+  const name = (toolName ?? '').trim()
+  if (!name) {
+    return {
+      allow: false,
+      reason: '无法识别工具名称，替我批准模式暂停等待人工确认',
+    }
+  }
+  if (DANGEROUS_TOOL_PATTERNS.some((re) => re.test(name))) {
+    return {
+      allow: false,
+      reason: `工具「${name}」涉及命令执行/联网或破坏性操作，已暂停等待人工确认`,
+    }
+  }
+  if (SAFE_AUTO_TOOL_PATTERNS.some((re) => re.test(name))) {
+    return {
+      allow: true,
+      reason: `工具「${name}」属于目录内读写/只读白名单`,
+    }
+  }
+  return {
+    allow: false,
+    reason: `工具「${name}」不在只读/编辑白名单内，已暂停等待人工确认`,
+  }
+}
+
+export class BridgeOrchestrator {
+  readonly stateDir: string | undefined
+  readonly appDriver: AppDriver
+  readonly webDriver: WebDriver
+  readonly now: () => number
+  readonly sleep: (ms: number) => Promise<void>
+
+  constructor(deps: OrchestratorDeps) {
+    this.stateDir = deps.stateDir
+    this.appDriver = deps.appDriver
+    this.webDriver = deps.webDriver
+    this.now = deps.now ?? (() => Date.now())
+    this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+  }
+
+  private async acquireSlot(
+    target: TargetKind,
+    preferredSlotId?: string | null,
+    preferredMountDir?: string | null,
+    requirePreferredSlot = false,
+  ): Promise<SlotRecord | null> {
+    return withLock(
+      'slots',
+      () => {
+        reapDeadLeases(this.stateDir)
+        const config = loadConfig(this.stateDir)
+        const slots = ensureSlots(config, this.stateDir)
+
+        const isUsable = (slot: SlotRecord): boolean => {
+          if (slot.target !== target) return false
+          if (slot.status === 'busy' || slot.status === 'needs_approval' || slot.status === 'error') {
+            return false
+          }
+          return slot.status === 'idle' || (target === 'app' && slot.status === 'uninitialized')
+        }
+
+        let picked: SlotRecord | undefined
+        if (preferredSlotId) {
+          const exact = slots.find((s) => s.id === preferredSlotId && isUsable(s))
+          if (exact) picked = exact
+          if (!picked && requirePreferredSlot) return null
+        }
+        if (!picked && target === 'app' && preferredMountDir) {
+          picked = slots.find(
+            (s) =>
+              isUsable(s) &&
+              s.mountDir &&
+              (preferredMountDir === s.mountDir ||
+                preferredMountDir.startsWith(`${s.mountDir}/`)),
+          )
+        }
+        if (!picked) {
+          picked = slots.find((s) => isUsable(s) && s.status === 'idle')
+        }
+        if (!picked) {
+          picked = slots.find((s) => isUsable(s))
+        }
+        if (!picked) return null
+
+        picked.status = 'busy'
+        picked.leasePid = process.pid
+        picked.leaseStartedAt = this.now()
+        picked.lastError = null
+        picked.updatedAt = this.now()
+        saveSlots(slots, this.stateDir)
+        return { ...picked }
+      },
+      { stateDir: this.stateDir, label: `acquire-${target}` },
+    )
+  }
+
+  private async updateSlot(slotId: string, patch: Partial<SlotRecord>): Promise<void> {
+    await withLock(
+      'slots',
+      () => {
+        const slots = loadSlots(this.stateDir)
+        const slot = slots.find((s) => s.id === slotId)
+        if (!slot) return
+        Object.assign(slot, patch, { updatedAt: this.now() })
+        saveSlots(slots, this.stateDir)
+      },
+      { stateDir: this.stateDir, label: `update-${slotId}` },
+    )
+  }
+
+  private async releaseSlotInternal(
+    slotId: string,
+    markError?: string | null,
+    resetToIdle = true,
+    expectedTaskId?: string | null,
+  ): Promise<void> {
+    await withLock(
+      'slots',
+      () => {
+        const slots = loadSlots(this.stateDir)
+        const slot = slots.find((s) => s.id === slotId)
+        if (!slot) return
+        if (
+          expectedTaskId !== undefined &&
+          expectedTaskId !== null &&
+          slot.currentTaskId !== null &&
+          slot.currentTaskId !== expectedTaskId
+        ) {
+          return
+        }
+        slot.currentTaskId = null
+        slot.leasePid = null
+        slot.leaseStartedAt = null
+        if (markError) {
+          slot.status = 'error'
+          slot.lastError = markError
+        } else if (resetToIdle) {
+          slot.status = 'idle'
+          if (slot.target === 'app' && !isPinnedAppSlotTitle(slot.convTitle)) {
+            slot.convTitle = null
+            slot.convId = null
+            slot.mountDir = null
+          }
+          slot.lastError = null
+        }
+        slot.updatedAt = this.now()
+        saveSlots(slots, this.stateDir)
+      },
+      { stateDir: this.stateDir, label: `release-${slotId}` },
+    )
+  }
+
+  async releaseSlot(slotId: string): Promise<SlotRecord> {
+    return withLock(
+      'slots',
+      () => {
+        const slots = loadSlots(this.stateDir)
+        const slot = slots.find((s) => s.id === slotId)
+        if (!slot) {
+          throw new BridgeError('slot_not_found', `未找到槽位：${slotId}`)
+        }
+        slot.currentTaskId = null
+        slot.leasePid = null
+        slot.leaseStartedAt = null
+        slot.lastError = null
+        slot.status = 'idle'
+        if (slot.target === 'app' && !isPinnedAppSlotTitle(slot.convTitle)) {
+          slot.convTitle = null
+          slot.convId = null
+          slot.mountDir = null
+        }
+        slot.updatedAt = this.now()
+        saveSlots(slots, this.stateDir)
+        appendEvent(
+          { ts: this.now(), taskId: null, kind: 'slot_updated', message: `手动释放槽位 ${slotId}` },
+          this.stateDir,
+        )
+        return { ...slot }
+      },
+      { stateDir: this.stateDir, label: `manual-release-${slotId}` },
+    )
+  }
+
+  async prepareAppSlots(options: { count?: number; mountDir: string }): Promise<SlotRecord[]> {
+    const config = loadConfig(this.stateDir)
+    const sec = checkDirectoryAllowed(options.mountDir)
+    if (!sec.allowed || !sec.canonicalDir) {
+      throw new BridgeError(sec.code, sec.reason ?? '目录校验未通过')
+    }
+
+    const count = Math.min(config.maxAppSlots, Math.max(1, options.count ?? config.maxAppSlots))
+    const prepared: SlotRecord[] = []
+
+    await withLock(
+      'slots',
+      () => {
+        ensureSlots(config, this.stateDir)
+      },
+      { stateDir: this.stateDir },
+    )
+
+    for (let i = 1; i <= count; i++) {
+      const slotId = `app-${i}`
+      if (this.appDriver.prepareSlot) {
+        const res = await this.appDriver.prepareSlot(i, sec.canonicalDir)
+        if (!res.ok) {
+          await this.updateSlot(slotId, {
+            status: 'error',
+            lastError: res.error ?? '初始化槽位失败',
+          })
+          throw new BridgeError('prepare_slot_failed', res.error ?? `槽位 ${slotId} 初始化失败`)
+        }
+        await this.updateSlot(slotId, {
+          status: 'idle',
+          mountDir: sec.canonicalDir,
+          convTitle: res.convTitle ?? `Bridge Slot ${i}`,
+          convId: res.convId ?? null,
+          lastError: null,
+        })
+      } else {
+        await this.updateSlot(slotId, {
+          status: 'idle',
+          mountDir: sec.canonicalDir,
+          convTitle: `Bridge Slot ${i}`,
+          lastError: null,
+        })
+      }
+      const latest = loadSlots(this.stateDir).find((s) => s.id === slotId)
+      if (latest) prepared.push(latest)
+    }
+
+    return prepared
+  }
+
+  async startTask(req: DispatchRequest): Promise<TaskRecord> {
+    const briefText = (req.briefText ?? '').trim()
+    if (!briefText) {
+      throw new BridgeError('invalid_params', '任务内容不能为空')
+    }
+
+    const config = loadConfig(this.stateDir)
+    const route = decideRoute(
+      {
+        target: req.target,
+        projectDir: req.projectDir,
+        mode: req.mode,
+        workType: req.workType ?? null,
+        allowWebFallback: req.allowWebFallback,
+      },
+      config,
+    )
+    if (!route.ok) {
+      throw new BridgeError(route.code, route.reason)
+    }
+
+    let canonicalDir: string | null = null
+    if (route.target === 'app') {
+      const sec = checkDirectoryAllowed(req.projectDir ?? '')
+      if (!sec.allowed || !sec.canonicalDir) {
+        throw new BridgeError(sec.code, sec.reason ?? '目录校验未通过')
+      }
+      canonicalDir = sec.canonicalDir
+    }
+
+    const perm = resolveEffectivePermission(config.defaultPermission, req.permissionCap)
+    const resolvedTier = resolveModelAndThinking({
+      workType: req.workType ?? null,
+      model: req.model ?? null,
+      effort: req.effort ?? null,
+      defaultModel: config.defaultModel,
+      defaultThinkingLevel: config.defaultThinkingLevel,
+    })
+
+    let chosenTarget: TargetKind = route.target
+    let overflowedFromApp = false
+    let slot: SlotRecord | null = null
+
+    const deadline = this.now() + config.queueTimeoutSec * 1000
+    while (!slot) {
+      slot = await this.acquireSlot(chosenTarget, null, canonicalDir)
+      if (slot) break
+
+      if (chosenTarget === 'app' && canOverflowToWeb(route, config)) {
+        const webSlot = await this.acquireSlot('web')
+        if (webSlot) {
+          slot = webSlot
+          chosenTarget = 'web'
+          overflowedFromApp = true
+          break
+        }
+      }
+
+      if (this.now() >= deadline) {
+        throw new BridgeError(
+          'busy',
+          `槽位全忙且等待超过 ${config.queueTimeoutSec}s，请稍后再试或调大并发槽位`,
+          { target: chosenTarget },
+        )
+      }
+      await this.sleep(Math.min(500, Math.max(50, deadline - this.now())))
+    }
+
+    let savedTask: TaskRecord | null = null
+    try {
+      const taskId = generateTaskId(new Date(this.now()))
+      const title = extractTaskTitle(briefText)
+      const files =
+        chosenTarget === 'app' && canonicalDir && !overflowedFromApp
+          ? prepareAppTaskFiles(canonicalDir, taskId, briefText)
+          : prepareWebTaskFiles(taskId, briefText, this.stateDir)
+
+      const prefersOverflowWebTask =
+        overflowedFromApp &&
+        (resolvedTier.workType === 'code' || resolvedTier.workType === 'review') &&
+        req.mode !== 'readonly_text'
+      const resolvedWebMode: WebMode | null =
+        chosenTarget === 'web'
+          ? route.mode === 'web_task' || prefersOverflowWebTask
+            ? 'task'
+            : 'chat'
+          : null
+
+      const matchedConnectedFolder =
+        chosenTarget === 'app' && canonicalDir && !slot.mountDir
+          ? findMatchingConnectedFolder(canonicalDir, this.stateDir)
+          : null
+
+      const now = this.now()
+      const task: TaskRecord = {
+        id: taskId,
+        title,
+        target: chosenTarget,
+        mode:
+          chosenTarget === 'web'
+            ? resolvedWebMode === 'task'
+              ? 'web_task'
+              : 'readonly_text'
+            : route.mode,
+        webMode: resolvedWebMode,
+        status: 'queued',
+        projectDir: chosenTarget === 'app' ? canonicalDir : null,
+        mountDir:
+          chosenTarget === 'app' ? (slot.mountDir ?? matchedConnectedFolder ?? canonicalDir) : null,
+        slotId: slot.id,
+        convId: slot.convId,
+        convTitle: slot.convTitle,
+        taskSpaceName: slot.taskSpaceName,
+        briefPath: files.briefPath,
+        resultPath: files.resultPath,
+        model: resolvedTier.model,
+        thinkingLevel: resolvedTier.thinkingLevel,
+        workType: resolvedTier.workType,
+        appliedModeLabel: null,
+        caller: req.caller ?? null,
+        permissionRequested: req.permissionCap ?? null,
+        permissionEffective: perm.effective,
+        permissionClamped: perm.clamped,
+        createdAt: now,
+        updatedAt: now,
+        startedAt: null,
+        finishedAt: null,
+        approvalRequiredAt: null,
+        approvalPrompt: null,
+        approvalReason: perm.reason,
+        error: null,
+        reason: null,
+        maybeSent: false,
+        workerPid: process.pid,
+        followups: [],
+        resultPreview: '',
+        overflowedFromApp,
+        routedReason: overflowedFromApp
+          ? 'App 槽位满载，已溢出至 Gemini 网页版'
+          : route.reason,
+      }
+
+      saveTask(task, this.stateDir)
+      savedTask = task
+      await this.updateSlot(slot.id, { currentTaskId: taskId })
+      appendEvent(
+        {
+          ts: now,
+          taskId,
+          kind: 'task_created',
+          message: `创建任务「${title}」→ ${chosenTarget}/${slot.id} (${resolvedTier.model}/${resolvedTier.thinkingLevel})`,
+        },
+        this.stateDir,
+      )
+
+      if (chosenTarget === 'app') {
+        const prompt = buildAppInitialPrompt(
+          task.projectDir ?? canonicalDir!,
+          task.mountDir,
+          taskId,
+        )
+        const res = await this.appDriver.dispatch({
+          taskId,
+          slot,
+          prompt,
+          mountDir: task.mountDir,
+          model: task.model,
+          isFollowup: false,
+          permission: task.permissionEffective,
+        })
+
+        if (!res.ok) {
+          task.status = 'failed'
+          task.error = res.error ?? '向 Gemini.app 派发失败'
+          task.reason = res.maybeSent ? 'maybe_sent' : 'dispatch_failed'
+          task.maybeSent = Boolean(res.maybeSent)
+          task.finishedAt = this.now()
+          saveTask(task, this.stateDir)
+          await this.releaseSlotInternal(
+            slot.id,
+            res.maybeSent ? task.error : null,
+            !res.maybeSent,
+            task.id,
+          )
+          appendEvent(
+            { ts: this.now(), taskId, kind: 'task_failed', message: task.error },
+            this.stateDir,
+          )
+          return task
+        }
+
+        task.status = 'running'
+        task.startedAt = this.now()
+        task.convId = res.convId ?? task.convId
+        task.convTitle = res.convTitle ?? task.convTitle
+        saveTask(task, this.stateDir)
+        await this.updateSlot(slot.id, {
+          status: 'busy',
+          convId: task.convId,
+          convTitle: task.convTitle,
+          mountDir: task.mountDir,
+          currentTaskId: task.id,
+        })
+        appendEvent(
+          { ts: this.now(), taskId, kind: 'task_started', message: `已投递至 Gemini.app (${slot.id})` },
+          this.stateDir,
+        )
+        return task
+      }
+
+      // Web carrier (chat or task mode)
+      const webPrompt = buildWebInitialPrompt(briefText)
+      const timeoutSec = Math.max(60, Math.round((req.timeoutMin ?? 45) * 60))
+      const res = await this.webDriver.dispatch({
+        taskId,
+        slot,
+        prompt: webPrompt,
+        resultPath: task.resultPath,
+        isFollowup: false,
+        webMode: resolvedWebMode ?? 'chat',
+        model: resolvedTier.model,
+        thinkingLevel: resolvedTier.thinkingLevel,
+        modelMenuKeywords: config.modelMenuKeywords,
+        egoServerName: config.egoServerName,
+        timeoutSec,
+      })
+
+      if (!res.ok) {
+        task.status = 'failed'
+        task.reason = res.needsLogin ? 'needs_login' : 'dispatch_failed'
+        task.error = res.error ?? '向 Gemini 网页版派发失败'
+        task.finishedAt = this.now()
+        saveTask(task, this.stateDir)
+        await this.releaseSlotInternal(slot.id, null, true, task.id)
+        appendEvent(
+          { ts: this.now(), taskId, kind: 'task_failed', message: task.error },
+          this.stateDir,
+        )
+        return task
+      }
+
+      if (res.taskSpaceName) {
+        task.taskSpaceName = res.taskSpaceName
+      }
+      if (res.convUrl) {
+        task.convId = res.convUrl
+      }
+      if (res.appliedModeLabel) {
+        task.appliedModeLabel = res.appliedModeLabel
+      }
+
+      if (res.done && typeof res.responseText === 'string') {
+        atomicWriteFile(task.resultPath, `${res.responseText.trim()}\n`, 0o600)
+        task.resultPreview = readResultPreview(task.resultPath)
+        task.status = 'done'
+        task.startedAt = now
+        task.finishedAt = this.now()
+        saveTask(task, this.stateDir)
+        await this.releaseSlotInternal(slot.id, null, true, task.id)
+        appendEvent(
+          { ts: this.now(), taskId, kind: 'task_done', message: `网页版任务完成：「${task.title}」` },
+          this.stateDir,
+        )
+        return task
+      }
+
+      task.status = 'running'
+      task.startedAt = this.now()
+      saveTask(task, this.stateDir)
+      await this.updateSlot(slot.id, {
+        status: 'busy',
+        taskSpaceName: task.taskSpaceName,
+        convId: task.convId,
+        currentTaskId: task.id,
+      })
+      return task
+    } catch (err) {
+      if (
+        savedTask &&
+        savedTask.status !== 'done' &&
+        savedTask.status !== 'failed' &&
+        savedTask.status !== 'cancelled'
+      ) {
+        savedTask.status = 'failed'
+        savedTask.reason = 'dispatch_exception'
+        savedTask.error = err instanceof Error ? err.message : String(err)
+        savedTask.finishedAt = this.now()
+        saveTask(savedTask, this.stateDir)
+      }
+      await this.releaseSlotInternal(slot.id, null, true, savedTask?.id ?? null)
+      throw err
+    }
+  }
+
+  async startFollowup(req: FollowupRequest): Promise<TaskRecord> {
+    const existing = loadTask(req.taskId, this.stateDir)
+    if (!existing) {
+      throw new BridgeError('task_not_found', `未找到任务：${req.taskId}`)
+    }
+    if (
+      existing.status === 'running' ||
+      existing.status === 'needs_approval' ||
+      existing.status === 'queued'
+    ) {
+      throw new BridgeError('task_busy', `任务 ${req.taskId} 仍在执行或等待审批，暂不可追问`)
+    }
+
+    const text = (req.text ?? '').trim()
+    if (!text) {
+      throw new BridgeError('invalid_params', '追问内容不能为空')
+    }
+
+    const config = loadConfig(this.stateDir)
+    if (existing.target === 'app') {
+      if (!existing.projectDir) {
+        throw new BridgeError('invalid_state', '原任务缺少项目目录，无法追问')
+      }
+      const sec = checkDirectoryAllowed(existing.projectDir)
+      if (!sec.allowed) {
+        throw new BridgeError(sec.code, sec.reason ?? '目录校验未通过')
+      }
+    }
+
+    const reserved = await withLock(
+      'slots',
+      () => {
+        reapDeadLeases(this.stateDir)
+        const latestConfig = loadConfig(this.stateDir)
+        const slots = ensureSlots(latestConfig, this.stateDir)
+        const fresh = loadTask(req.taskId, this.stateDir)
+        if (!fresh) {
+          throw new BridgeError('task_not_found', `未找到任务：${req.taskId}`)
+        }
+        if (
+          fresh.status === 'running' ||
+          fresh.status === 'needs_approval' ||
+          fresh.status === 'queued'
+        ) {
+          throw new BridgeError('task_busy', `任务 ${req.taskId} 仍在执行或等待审批，暂不可追问`)
+        }
+
+        const isUsable = (s: SlotRecord): boolean => {
+          if (s.target !== fresh.target) return false
+          if (s.status === 'busy' || s.status === 'needs_approval' || s.status === 'error') {
+            return false
+          }
+          return s.status === 'idle' || (fresh.target === 'app' && s.status === 'uninitialized')
+        }
+
+        let picked: SlotRecord | undefined
+        if (fresh.target === 'app' && fresh.slotId) {
+          picked = slots.find((s) => s.id === fresh.slotId && isUsable(s))
+          if (!picked) {
+            throw new BridgeError('busy', `原槽位 ${fresh.slotId} 当前忙碌，请稍后再试`)
+          }
+        } else {
+          if (fresh.slotId) {
+            picked = slots.find((s) => s.id === fresh.slotId && isUsable(s))
+          }
+          if (!picked) {
+            picked = slots.find((s) => isUsable(s) && s.status === 'idle')
+          }
+          if (!picked) {
+            picked = slots.find((s) => isUsable(s))
+          }
+          if (!picked) {
+            throw new BridgeError('busy', `原槽位 ${fresh.slotId ?? ''} 当前忙碌，请稍后再试`)
+          }
+        }
+
+        const prevTaskState: TaskRecord = {
+          ...fresh,
+          followups: fresh.followups.map((item) => ({ ...item })),
+        }
+        const prevResultText = readResultText(fresh.resultPath) || fresh.resultPreview || ''
+        const prevResultPath = fresh.resultPath
+        const prevBriefPath = fresh.briefPath
+
+        const effectiveCap = req.permissionCap ?? fresh.permissionRequested ?? null
+        const perm = resolveEffectivePermission(latestConfig.defaultPermission, effectiveCap)
+        const resolvedTier = req.workType
+          ? resolveModelAndThinking({
+              workType: req.workType,
+              model: req.model ?? null,
+              effort: req.effort ?? null,
+              defaultModel: latestConfig.defaultModel,
+              defaultThinkingLevel: latestConfig.defaultThinkingLevel,
+            })
+          : {
+              ...resolveModelAndThinking({
+                workType: null,
+                model: req.model ?? null,
+                effort: req.effort ?? null,
+                defaultModel: (fresh.model as GeminiModel | null) ?? latestConfig.defaultModel,
+                defaultThinkingLevel:
+                  (fresh.thinkingLevel as ThinkingLevel | null) ?? latestConfig.defaultThinkingLevel,
+              }),
+              workType: fresh.workType ?? null,
+            }
+
+        const now = this.now()
+        picked.status = 'busy'
+        picked.currentTaskId = fresh.id
+        picked.leasePid = process.pid
+        picked.leaseStartedAt = now
+        picked.lastError = null
+        if (fresh.target === 'app') {
+          picked.convTitle = fresh.convTitle ?? picked.convTitle
+          picked.convId = fresh.convId ?? picked.convId
+          picked.mountDir = fresh.mountDir ?? picked.mountDir
+        }
+        picked.updatedAt = now
+        saveSlots(slots, this.stateDir)
+
+        fresh.status = 'running'
+        fresh.slotId = picked.id
+        fresh.workerPid = process.pid
+        saveTask(fresh, this.stateDir)
+
+        return {
+          config: latestConfig,
+          slot: { ...picked },
+          task: fresh,
+          prevTaskState,
+          prevResultText,
+          prevResultPath,
+          prevBriefPath,
+          effectiveCap,
+          perm,
+          resolvedTier,
+        }
+      },
+      { stateDir: this.stateDir, label: `followup-reserve-${req.taskId}` },
+    )
+
+    const { slot, task: activeTask, prevTaskState, prevResultText, prevResultPath, prevBriefPath, effectiveCap, perm, resolvedTier } = reserved
+
+    try {
+      const followupId = `fu-${activeTask.followups.length + 1}-${this.now()}`
+      const files =
+        activeTask.target === 'app' && activeTask.projectDir
+          ? prepareAppTaskFiles(activeTask.projectDir, `${activeTask.id}-${followupId}`, text)
+          : prepareWebTaskFiles(`${activeTask.id}-${followupId}`, text, this.stateDir)
+
+      if (activeTask.followups.length === 0 && prevResultPath) {
+        activeTask.followups.push({
+          id: 'turn-1',
+          text: activeTask.title,
+          briefPath: prevBriefPath,
+          resultPath: prevResultPath,
+          createdAt: activeTask.createdAt,
+        })
+      }
+      activeTask.followups.push({
+        id: followupId,
+        text: truncateFollowupText(text),
+        briefPath: files.briefPath,
+        resultPath: files.resultPath,
+        createdAt: this.now(),
+      })
+      activeTask.briefPath = files.briefPath
+      activeTask.resultPath = files.resultPath
+      activeTask.resultPreview = ''
+      activeTask.slotId = slot.id
+      activeTask.permissionRequested = effectiveCap
+      activeTask.permissionEffective = perm.effective
+      activeTask.permissionClamped = perm.clamped
+      activeTask.model = resolvedTier.model
+      activeTask.thinkingLevel = resolvedTier.thinkingLevel
+      activeTask.workType = resolvedTier.workType
+      if (
+        activeTask.target === 'web' &&
+        (req.workType === 'code' || req.workType === 'review')
+      ) {
+        activeTask.webMode = 'task'
+        activeTask.mode = 'web_task'
+      }
+      activeTask.status = 'running'
+      activeTask.error = null
+      activeTask.reason = null
+      activeTask.finishedAt = null
+      activeTask.approvalRequiredAt = null
+      activeTask.approvalPrompt = null
+      activeTask.workerPid = process.pid
+      saveTask(activeTask, this.stateDir)
+
+      if (activeTask.target === 'app') {
+        const prompt = buildAppFollowupPrompt(
+          activeTask.projectDir!,
+          activeTask.mountDir,
+          activeTask.id,
+          files.briefPath,
+          files.resultPath,
+        )
+        const res = await this.appDriver.dispatch({
+          taskId: activeTask.id,
+          slot,
+          prompt,
+          mountDir: activeTask.mountDir,
+          model: activeTask.model,
+          isFollowup: true,
+          permission: activeTask.permissionEffective,
+        })
+        if (!res.ok) {
+          activeTask.status = 'failed'
+          activeTask.error = res.error ?? '追问投递失败'
+          activeTask.reason = res.maybeSent ? 'maybe_sent' : 'dispatch_failed'
+          activeTask.maybeSent = Boolean(res.maybeSent)
+          activeTask.finishedAt = this.now()
+          saveTask(activeTask, this.stateDir)
+          await this.releaseSlotInternal(
+            slot.id,
+            res.maybeSent ? activeTask.error : null,
+            !res.maybeSent,
+            activeTask.id,
+          )
+        }
+        return activeTask
+      }
+
+      // Web followup ALWAYS opens a fresh clean session with prior context to avoid Gemini Web multi-turn SPA stalls.
+      const webPrompt = buildWebFollowupPrompt(activeTask.title, prevResultText, text)
+      const res = await this.webDriver.dispatch({
+        taskId: activeTask.id,
+        slot,
+        prompt: webPrompt,
+        resultPath: activeTask.resultPath,
+        isFollowup: false,
+        webMode: activeTask.webMode ?? 'chat',
+        model: resolvedTier.model,
+        thinkingLevel: resolvedTier.thinkingLevel,
+        modelMenuKeywords: reserved.config.modelMenuKeywords,
+        egoServerName: reserved.config.egoServerName,
+        timeoutSec: Math.max(60, Math.round((req.timeoutMin ?? 45) * 60)),
+      })
+      if (!res.ok) {
+        activeTask.status = 'failed'
+        activeTask.error = res.error ?? '网页版追问失败'
+        activeTask.finishedAt = this.now()
+        saveTask(activeTask, this.stateDir)
+        await this.releaseSlotInternal(slot.id, null, true, activeTask.id)
+        return activeTask
+      }
+      if (res.taskSpaceName) activeTask.taskSpaceName = res.taskSpaceName
+      if (res.convUrl) activeTask.convId = res.convUrl
+      if (res.appliedModeLabel) activeTask.appliedModeLabel = res.appliedModeLabel
+
+      if (res.done && typeof res.responseText === 'string') {
+        atomicWriteFile(activeTask.resultPath, `${res.responseText.trim()}\n`, 0o600)
+        activeTask.resultPreview = readResultPreview(activeTask.resultPath)
+        activeTask.status = 'done'
+        activeTask.finishedAt = this.now()
+        saveTask(activeTask, this.stateDir)
+        await this.releaseSlotInternal(slot.id, null, true, activeTask.id)
+      } else {
+        saveTask(activeTask, this.stateDir)
+      }
+      return activeTask
+    } catch (err) {
+      await withLock(
+        'slots',
+        () => {
+          saveTask(prevTaskState, this.stateDir)
+          const slots = loadSlots(this.stateDir)
+          const curSlot = slots.find((s) => s.id === slot.id)
+          if (curSlot && curSlot.currentTaskId === prevTaskState.id) {
+            curSlot.currentTaskId = null
+            curSlot.leasePid = null
+            curSlot.leaseStartedAt = null
+            curSlot.status = 'idle'
+            if (curSlot.target === 'app' && !isPinnedAppSlotTitle(curSlot.convTitle)) {
+              curSlot.convTitle = null
+              curSlot.convId = null
+              curSlot.mountDir = null
+            }
+            curSlot.lastError = null
+            curSlot.updatedAt = this.now()
+            saveSlots(slots, this.stateDir)
+          }
+        },
+        { stateDir: this.stateDir, label: `followup-rollback-${req.taskId}` },
+      )
+      throw err
+    }
+  }
+
+  async pollOnce(taskId: string): Promise<TaskRecord | null> {
+    const task = loadTask(taskId, this.stateDir)
+    if (!task) return null
+    if (task.status === 'done' || task.status === 'failed' || task.status === 'cancelled') {
+      return task
+    }
+
+    const config = loadConfig(this.stateDir)
+    const slots = loadSlots(this.stateDir)
+    const slot = slots.find((s) => s.id === task.slotId)
+    const expectedSlotId = task.slotId
+    const expectedResultPath = task.resultPath
+
+    const resetSlotInList = (s: SlotRecord, errorMsg: string | null = null): void => {
+      s.status = 'idle'
+      if (s.target === 'app' && !isPinnedAppSlotTitle(s.convTitle)) {
+        s.convTitle = null
+        s.convId = null
+        s.mountDir = null
+      }
+      s.currentTaskId = null
+      s.leasePid = null
+      s.leaseStartedAt = null
+      if (errorMsg !== null) s.lastError = errorMsg
+      s.updatedAt = this.now()
+    }
+
+    if (task.target === 'app') {
+      const doneCheck = checkResultDone(expectedResultPath)
+      if (doneCheck.done) {
+        return withLock(
+          'slots',
+          () => {
+            const freshTask = loadTask(taskId, this.stateDir)
+            if (!freshTask) return null
+            if (
+              freshTask.status === 'done' ||
+              freshTask.status === 'failed' ||
+              freshTask.status === 'cancelled'
+            ) {
+              return freshTask
+            }
+            if (freshTask.slotId !== expectedSlotId || freshTask.resultPath !== expectedResultPath) {
+              return freshTask
+            }
+            const freshSlots = loadSlots(this.stateDir)
+            const freshSlot = freshSlots.find((s) => s.id === expectedSlotId)
+            if (!freshSlot || freshSlot.currentTaskId !== taskId) {
+              return freshTask
+            }
+            const now = this.now()
+            if (existsSync(freshTask.resultPath)) {
+              freshTask.resultPreview = readResultPreview(freshTask.resultPath)
+            }
+            freshTask.status = 'done'
+            freshTask.finishedAt = now
+            freshTask.approvalRequiredAt = null
+            freshTask.approvalPrompt = null
+            freshTask.reason = null
+            saveTask(freshTask, this.stateDir)
+            resetSlotInList(freshSlot)
+            saveSlots(freshSlots, this.stateDir)
+            appendEvent(
+              { ts: now, taskId, kind: 'task_done', message: `任务完成：「${freshTask.title}」` },
+              this.stateDir,
+            )
+            return freshTask
+          },
+          { stateDir: this.stateDir, label: `poll-commit-${taskId}` },
+        )
+      }
+
+      if (!slot) {
+        return withLock(
+          'slots',
+          () => {
+            const freshTask = loadTask(taskId, this.stateDir)
+            if (!freshTask) return null
+            if (
+              freshTask.status === 'done' ||
+              freshTask.status === 'failed' ||
+              freshTask.status === 'cancelled'
+            ) {
+              return freshTask
+            }
+            freshTask.status = 'failed'
+            freshTask.reason = 'slot_missing'
+            freshTask.error = '关联槽位不存在'
+            freshTask.finishedAt = this.now()
+            saveTask(freshTask, this.stateDir)
+            return freshTask
+          },
+          { stateDir: this.stateDir, label: `poll-commit-${taskId}` },
+        )
+      }
+
+      const pollSlot: SlotRecord = {
+        ...slot,
+        mountDir: slot.mountDir ?? task.mountDir,
+      }
+      const pollRes = await this.appDriver.poll(
+        pollSlot,
+        task.permissionEffective,
+        task.projectDir,
+      )
+      const outcome = await withLock(
+        'slots',
+        () => {
+          const freshTask = loadTask(taskId, this.stateDir)
+          if (!freshTask) return { task: null as TaskRecord | null, stopSlot: null as SlotRecord | null }
+          if (
+            freshTask.status === 'done' ||
+            freshTask.status === 'failed' ||
+            freshTask.status === 'cancelled'
+          ) {
+            return { task: freshTask, stopSlot: null as SlotRecord | null }
+          }
+          if (freshTask.slotId !== expectedSlotId || freshTask.resultPath !== expectedResultPath) {
+            return { task: freshTask, stopSlot: null as SlotRecord | null }
+          }
+          const freshSlots = loadSlots(this.stateDir)
+          const freshSlot = freshSlots.find((s) => s.id === expectedSlotId)
+          if (!freshSlot || freshSlot.currentTaskId !== taskId) {
+            return { task: freshTask, stopSlot: null as SlotRecord | null }
+          }
+
+          const now = this.now()
+          let taskDirty = false
+          let slotsDirty = false
+          if (pollRes.convTitle && pollRes.convTitle !== freshTask.convTitle) {
+            freshTask.convTitle = pollRes.convTitle
+            freshSlot.convTitle = pollRes.convTitle
+            freshSlot.updatedAt = now
+            taskDirty = true
+            slotsDirty = true
+          }
+          if (existsSync(freshTask.resultPath)) {
+            const nextPreview = readResultPreview(freshTask.resultPath)
+            if (nextPreview !== freshTask.resultPreview) {
+              freshTask.resultPreview = nextPreview
+              taskDirty = true
+            }
+          }
+          if (pollRes.autoAllowedAction) {
+            appendEvent(
+              {
+                ts: now,
+                taskId,
+                kind: 'task_approval_auto_allowed',
+                message: `已按「${freshTask.permissionEffective}」自动放行：${pollRes.autoAllowedAction}`,
+              },
+              this.stateDir,
+            )
+          }
+
+          if (pollRes.needsApproval) {
+            const firstApproval = freshTask.status !== 'needs_approval'
+            const nextPrompt = pollRes.approvalPrompt ?? 'Gemini.app 正在等待操作确认'
+            const nextReason = pollRes.approvalReason ?? '需要人工审批'
+            if (
+              firstApproval ||
+              freshTask.approvalRequiredAt === null ||
+              freshTask.approvalPrompt !== nextPrompt ||
+              freshTask.approvalReason !== nextReason
+            ) {
+              freshTask.status = 'needs_approval'
+              freshTask.approvalRequiredAt = freshTask.approvalRequiredAt ?? now
+              freshTask.approvalPrompt = nextPrompt
+              freshTask.approvalReason = nextReason
+              taskDirty = true
+            }
+            if (freshSlot.status !== 'needs_approval' || freshSlot.currentTaskId !== freshTask.id) {
+              freshSlot.status = 'needs_approval'
+              freshSlot.currentTaskId = freshTask.id
+              freshSlot.updatedAt = now
+              slotsDirty = true
+            }
+
+            if (firstApproval) {
+              appendEvent(
+                {
+                  ts: now,
+                  taskId,
+                  kind: 'task_needs_approval',
+                  message: `等待审批：「${freshTask.title}」(${freshTask.approvalPrompt})`,
+                },
+                this.stateDir,
+              )
+            }
+
+            const approvalLimitMs = config.approvalTimeoutMin * 60 * 1000
+            if (
+              approvalLimitMs > 0 &&
+              freshTask.approvalRequiredAt !== null &&
+              now - freshTask.approvalRequiredAt >= approvalLimitMs
+            ) {
+              freshTask.status = 'failed'
+              freshTask.reason = 'approval_timeout'
+              freshTask.error = `等待审批超过 ${config.approvalTimeoutMin} 分钟，已自动中止并返回已有中间进度`
+              freshTask.resultPreview = readResultPreview(freshTask.resultPath)
+              freshTask.finishedAt = now
+              taskDirty = true
+              saveTask(freshTask, this.stateDir)
+              if (slotsDirty) saveSlots(freshSlots, this.stateDir)
+              appendEvent(
+                { ts: now, taskId, kind: 'task_failed', message: freshTask.error },
+                this.stateDir,
+              )
+              return { task: freshTask, stopSlot: { ...freshSlot } }
+            }
+            if (taskDirty) saveTask(freshTask, this.stateDir)
+            if (slotsDirty) saveSlots(freshSlots, this.stateDir)
+            return { task: freshTask, stopSlot: null as SlotRecord | null }
+          }
+
+          if (freshTask.status === 'needs_approval' && !pollRes.needsApproval) {
+            freshTask.status = 'running'
+            freshTask.approvalRequiredAt = null
+            freshTask.approvalPrompt = null
+            freshSlot.status = 'busy'
+            freshSlot.currentTaskId = freshTask.id
+            freshSlot.updatedAt = now
+            saveTask(freshTask, this.stateDir)
+            saveSlots(freshSlots, this.stateDir)
+            appendEvent(
+              { ts: now, taskId, kind: 'task_resumed', message: `审批已处理，任务继续执行` },
+              this.stateDir,
+            )
+          } else {
+            if (taskDirty) saveTask(freshTask, this.stateDir)
+            if (slotsDirty) saveSlots(freshSlots, this.stateDir)
+          }
+          return { task: freshTask, stopSlot: null as SlotRecord | null }
+        },
+        { stateDir: this.stateDir, label: `poll-commit-${taskId}` },
+      )
+
+      if (outcome.stopSlot) {
+        try {
+          await this.appDriver.stopTask(outcome.stopSlot)
+        } catch {
+          // still release slot
+        }
+        await this.releaseSlotInternal(outcome.stopSlot.id, null, true, taskId)
+      }
+      return outcome.task
+    }
+
+    // Web polling
+    if (!slot) {
+      return withLock(
+        'slots',
+        () => {
+          const freshTask = loadTask(taskId, this.stateDir)
+          if (!freshTask) return null
+          if (
+            freshTask.status === 'done' ||
+            freshTask.status === 'failed' ||
+            freshTask.status === 'cancelled'
+          ) {
+            return freshTask
+          }
+          freshTask.status = 'failed'
+          freshTask.reason = 'slot_missing'
+          freshTask.error = '网页槽位不存在'
+          freshTask.finishedAt = this.now()
+          saveTask(freshTask, this.stateDir)
+          return freshTask
+        },
+        { stateDir: this.stateDir, label: `poll-commit-${taskId}` },
+      )
+    }
+
+    const webRes = await this.webDriver.poll(slot, expectedResultPath, config.egoServerName)
+    return withLock(
+      'slots',
+      () => {
+        const freshTask = loadTask(taskId, this.stateDir)
+        if (!freshTask) return null
+        if (
+          freshTask.status === 'done' ||
+          freshTask.status === 'failed' ||
+          freshTask.status === 'cancelled'
+        ) {
+          return freshTask
+        }
+        if (freshTask.slotId !== expectedSlotId || freshTask.resultPath !== expectedResultPath) {
+          return freshTask
+        }
+        const freshSlots = loadSlots(this.stateDir)
+        const freshSlot = freshSlots.find((s) => s.id === expectedSlotId)
+        if (!freshSlot || freshSlot.currentTaskId !== taskId) {
+          return freshTask
+        }
+
+        const now = this.now()
+        let taskDirty = false
+        if (webRes.convUrl && webRes.convUrl.includes('/app/') && webRes.convUrl !== freshTask.convId) {
+          freshTask.convId = webRes.convUrl
+          taskDirty = true
+        }
+        if (webRes.needsLogin) {
+          freshTask.status = 'failed'
+          freshTask.reason = 'needs_login'
+          freshTask.error = webRes.error ?? 'ego-browser 中的 Gemini 网页版尚未登录'
+          freshTask.finishedAt = now
+          saveTask(freshTask, this.stateDir)
+          resetSlotInList(freshSlot)
+          saveSlots(freshSlots, this.stateDir)
+          return freshTask
+        }
+        if (webRes.done) {
+          if (typeof webRes.responseText === 'string' && webRes.responseText.trim()) {
+            atomicWriteFile(freshTask.resultPath, `${webRes.responseText.trim()}\n`, 0o600)
+          }
+          freshTask.resultPreview = readResultPreview(freshTask.resultPath)
+          freshTask.status = 'done'
+          freshTask.finishedAt = now
+          saveTask(freshTask, this.stateDir)
+          resetSlotInList(freshSlot)
+          saveSlots(freshSlots, this.stateDir)
+          appendEvent(
+            { ts: now, taskId, kind: 'task_done', message: `网页版任务完成：「${freshTask.title}」` },
+            this.stateDir,
+          )
+          return freshTask
+        }
+        if (webRes.error && !webRes.reachable) {
+          freshTask.status = 'failed'
+          freshTask.reason = 'web_unreachable'
+          freshTask.error = webRes.error
+          freshTask.finishedAt = now
+          saveTask(freshTask, this.stateDir)
+          resetSlotInList(freshSlot)
+          saveSlots(freshSlots, this.stateDir)
+          return freshTask
+        }
+        if (
+          webRes.reachable &&
+          typeof webRes.responseText === 'string' &&
+          webRes.responseText.trim().length > 0
+        ) {
+          const partial = `${webRes.responseText.trim()}\n`
+          const currentPartial = readResultText(freshTask.resultPath)
+          if (partial !== currentPartial) {
+            atomicWriteFile(freshTask.resultPath, partial, 0o600)
+            const nextPreview = readResultPreview(freshTask.resultPath)
+            if (nextPreview !== freshTask.resultPreview) {
+              freshTask.resultPreview = nextPreview
+            }
+            taskDirty = true
+          }
+        }
+        if (taskDirty) saveTask(freshTask, this.stateDir)
+        return freshTask
+      },
+      { stateDir: this.stateDir, label: `poll-commit-${taskId}` },
+    )
+  }
+
+  async pollUntilSettled(taskId: string, timeoutMin = 45): Promise<TaskRecord> {
+    const config = loadConfig(this.stateDir)
+    let lastTick = this.now()
+    let deadline = lastTick + Math.max(1, timeoutMin) * 60 * 1000
+    while (true) {
+      const task = await this.pollOnce(taskId)
+      if (!task) {
+        throw new BridgeError('task_not_found', `未找到任务：${taskId}`)
+      }
+      if (task.status === 'done' || task.status === 'failed' || task.status === 'cancelled') {
+        return task
+      }
+      const tickNow = this.now()
+      const elapsed = Math.max(0, tickNow - lastTick)
+      lastTick = tickNow
+      if (task.status === 'needs_approval') {
+        deadline += elapsed
+      }
+      if (tickNow >= deadline) {
+        const timedOut = await withLock(
+          'slots',
+          () => {
+            const freshTask = loadTask(taskId, this.stateDir)
+            if (!freshTask) {
+              throw new BridgeError('task_not_found', `未找到任务：${taskId}`)
+            }
+            if (
+              freshTask.status === 'done' ||
+              freshTask.status === 'failed' ||
+              freshTask.status === 'cancelled'
+            ) {
+              return { task: freshTask, ownedSlot: null as SlotRecord | null }
+            }
+            const freshSlots = loadSlots(this.stateDir)
+            const ownedSlot =
+              freshSlots.find((s) => s.id === freshTask.slotId && s.currentTaskId === taskId) ?? null
+            freshTask.status = 'failed'
+            freshTask.reason = 'timeout'
+            freshTask.error = `任务执行超过 ${timeoutMin} 分钟，已停止并返回当前进度`
+            freshTask.resultPreview = readResultPreview(freshTask.resultPath)
+            freshTask.finishedAt = this.now()
+            saveTask(freshTask, this.stateDir)
+            appendEvent(
+              { ts: this.now(), taskId, kind: 'task_failed', message: freshTask.error },
+              this.stateDir,
+            )
+            return { task: freshTask, ownedSlot: ownedSlot ? { ...ownedSlot } : null }
+          },
+          { stateDir: this.stateDir, label: `poll-timeout-${taskId}` },
+        )
+        if (timedOut.ownedSlot) {
+          try {
+            if (timedOut.task.target === 'app') {
+              await this.appDriver.stopTask(timedOut.ownedSlot)
+            } else {
+              await this.webDriver.stopTask(timedOut.ownedSlot, config.egoServerName)
+            }
+          } catch {
+            // still release slot
+          }
+          await this.releaseSlotInternal(timedOut.ownedSlot.id, null, true, taskId)
+        }
+        return timedOut.task
+      }
+      await this.sleep(config.pollIntervalMs)
+    }
+  }
+
+  async waitForTask(taskId: string, waitSeconds = 120): Promise<TaskRecord> {
+    const deadline = this.now() + Math.max(0.1, waitSeconds) * 1000
+    while (true) {
+      const task = loadTask(taskId, this.stateDir)
+      if (!task) {
+        throw new BridgeError('task_not_found', `未找到任务：${taskId}`)
+      }
+      if (
+        task.status === 'done' ||
+        task.status === 'failed' ||
+        task.status === 'cancelled' ||
+        task.status === 'needs_approval'
+      ) {
+        return task
+      }
+      if (this.now() >= deadline) {
+        return task
+      }
+      await this.sleep(Math.min(250, Math.max(25, deadline - this.now())))
+    }
+  }
+
+  async cancel(taskId: string): Promise<TaskRecord> {
+    const config = loadConfig(this.stateDir)
+    const result = await withLock(
+      'slots',
+      () => {
+        const freshTask = loadTask(taskId, this.stateDir)
+        if (!freshTask) {
+          throw new BridgeError('task_not_found', `未找到任务：${taskId}`)
+        }
+        if (
+          freshTask.status === 'done' ||
+          freshTask.status === 'failed' ||
+          freshTask.status === 'cancelled'
+        ) {
+          return { task: freshTask, ownedSlot: null as SlotRecord | null }
+        }
+        const freshSlots = loadSlots(this.stateDir)
+        const ownedSlot =
+          freshSlots.find((s) => s.id === freshTask.slotId && s.currentTaskId === taskId) ?? null
+        freshTask.status = 'cancelled'
+        freshTask.reason = 'user_cancelled'
+        freshTask.finishedAt = this.now()
+        freshTask.resultPreview = readResultPreview(freshTask.resultPath)
+        saveTask(freshTask, this.stateDir)
+        appendEvent(
+          { ts: this.now(), taskId, kind: 'task_cancelled', message: `已中止任务：「${freshTask.title}」` },
+          this.stateDir,
+        )
+        return { task: freshTask, ownedSlot: ownedSlot ? { ...ownedSlot } : null }
+      },
+      { stateDir: this.stateDir, label: `cancel-${taskId}` },
+    )
+
+    if (result.ownedSlot) {
+      try {
+        if (result.task.target === 'app') {
+          await this.appDriver.stopTask(result.ownedSlot)
+        } else {
+          await this.webDriver.stopTask(result.ownedSlot, config.egoServerName)
+        }
+      } catch {
+        // still mark cancelled and free slot
+      }
+      await this.releaseSlotInternal(result.ownedSlot.id, null, true, taskId)
+    }
+    return result.task
+  }
+
+  getTaskWithFullResult(taskId: string): { task: TaskRecord; result: string } | null {
+    const task = loadTask(taskId, this.stateDir)
+    if (!task) return null
+    return { task, result: readResultText(task.resultPath) }
+  }
+
+  listTasks(limit = 50): TaskRecord[] {
+    return loadTasks(this.stateDir, limit)
+  }
+}
+
+export function formatTaskSummary(task: TaskRecord): string {
+  const rel = path.basename(task.projectDir ?? '') || (task.target === 'web' ? '网页版' : '')
+  const tier = [task.model, task.thinkingLevel].filter(Boolean).join('/')
+  return `${task.title} [${task.target}/${task.slotId ?? '-'}${tier ? ` · ${tier}` : ''}]${rel ? ` · ${rel}` : ''} -> ${task.status}`
+}

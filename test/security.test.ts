@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { resolveEffectivePermission } from '../src/core/config.ts'
+import { evaluateConfirmationPolicy } from '../src/core/orchestrator.ts'
+import { checkDirectoryAllowed } from '../src/core/security.ts'
+import type { TaskRecord } from '../src/core/types.ts'
+
+function withTempDir(fn: (dir: string) => void): void {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'gb-sec-'))
+  try {
+    fn(dir)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('validates directories, symlinks, files, missing paths, and option-like paths', () => {
+  withTempDir((tmp) => {
+    const realDir = path.join(tmp, 'Project')
+    const linkDir = path.join(tmp, 'link-proj')
+    const filePath = path.join(tmp, 'file.txt')
+    mkdirSync(realDir, { recursive: true })
+    symlinkSync(realDir, linkDir)
+    writeFileSync(filePath, 'hi', 'utf8')
+
+    const okRes = checkDirectoryAllowed(realDir)
+    assert.equal(okRes.allowed, true)
+    assert.equal(okRes.code, 'ok')
+    assert.equal(okRes.canonicalDir, realpathSync.native(realDir))
+
+    const symRes = checkDirectoryAllowed(linkDir)
+    assert.equal(symRes.allowed, true)
+    assert.equal(symRes.canonicalDir, realpathSync.native(realDir))
+
+    assert.equal(checkDirectoryAllowed(path.join(tmp, 'missing')).code, 'dir_not_found')
+    assert.equal(checkDirectoryAllowed(filePath).code, 'invalid_dir')
+    assert.equal(checkDirectoryAllowed('relative/path').code, 'invalid_dir')
+    assert.equal(checkDirectoryAllowed('--force').code, 'invalid_dir')
+    assert.equal(checkDirectoryAllowed('').code, 'invalid_dir')
+
+    const botsRoot = path.join(tmp, 'bots')
+    const botDir = path.join(botsRoot, 'sample-bot')
+    const botLink = path.join(tmp, 'bot-link')
+    mkdirSync(botDir, { recursive: true })
+    symlinkSync(botDir, botLink)
+    assert.equal(checkDirectoryAllowed(botsRoot, { blockedRoots: [botsRoot] }).code, 'blocked_dir')
+    assert.equal(checkDirectoryAllowed(botDir, { blockedRoots: [botsRoot] }).code, 'blocked_dir')
+    assert.equal(checkDirectoryAllowed(botLink, { blockedRoots: [botsRoot] }).code, 'blocked_dir')
+    assert.equal(checkDirectoryAllowed(realDir, { blockedRoots: [botsRoot] }).allowed, true)
+  })
+})
+
+test('resolveEffectivePermission allows downgrade only and never elevates', () => {
+  assert.deepEqual(resolveEffectivePermission('safe_auto', 'ask').effective, 'ask')
+  assert.equal(resolveEffectivePermission('safe_auto', 'ask').clamped, true)
+
+  const blockedUp = resolveEffectivePermission('safe_auto', 'full_access')
+  assert.equal(blockedUp.effective, 'safe_auto')
+  assert.equal(blockedUp.clamped, true)
+  assert.match(blockedUp.reason ?? '', /拦截提权/)
+
+  const blockedFromAsk = resolveEffectivePermission('ask', 'safe_auto')
+  assert.equal(blockedFromAsk.effective, 'ask')
+  assert.equal(blockedFromAsk.clamped, true)
+
+  assert.equal(resolveEffectivePermission('full_access', 'full_access').effective, 'full_access')
+  assert.equal(resolveEffectivePermission('full_access', 'safe_auto').effective, 'safe_auto')
+})
+
+test('evaluateConfirmationPolicy enforces ask / safe_auto / full_access strictly', () => {
+  assert.equal(evaluateConfirmationPolicy('ask', 'backup_continue', 'backup_continue').allow, false)
+  assert.equal(evaluateConfirmationPolicy('ask', 'tool_confirmation', 'read_file').allow, false)
+
+  assert.equal(evaluateConfirmationPolicy('safe_auto', 'backup_continue', 'backup_continue').allow, true)
+  assert.equal(evaluateConfirmationPolicy('safe_auto', 'tool_confirmation', 'read_file').allow, true)
+  assert.equal(evaluateConfirmationPolicy('safe_auto', 'tool_confirmation', 'write_file').allow, true)
+  assert.equal(evaluateConfirmationPolicy('safe_auto', 'tool_confirmation', 'run_command').allow, false)
+  assert.equal(evaluateConfirmationPolicy('safe_auto', 'tool_confirmation', 'bash').allow, false)
+  assert.equal(evaluateConfirmationPolicy('safe_auto', 'tool_confirmation', 'custom_unknown_tool').allow, false)
+  assert.equal(evaluateConfirmationPolicy('safe_auto', 'tool_confirmation', null).allow, false)
+
+  assert.equal(evaluateConfirmationPolicy('full_access', 'tool_confirmation', 'run_command').allow, true)
+
+  assert.equal(evaluateConfirmationPolicy('ask', 'folder_access', 'demo-repo', 'demo-repo').allow, false)
+  assert.equal(evaluateConfirmationPolicy('safe_auto', 'folder_access', 'demo-repo', 'demo-repo').allow, true)
+  assert.equal(evaluateConfirmationPolicy('safe_auto', 'folder_access', 'other', 'demo-repo').allow, false)
+  assert.equal(
+    evaluateConfirmationPolicy('safe_auto', 'folder_access', 'workspaces', ['task-101', 'workspaces']).allow,
+    true,
+  )
+  assert.equal(
+    evaluateConfirmationPolicy('safe_auto', 'folder_access', 'task-101', ['task-101', 'workspaces']).allow,
+    true,
+  )
+  assert.equal(
+    evaluateConfirmationPolicy('safe_auto', 'folder_access', 'Downloads', ['task-101', 'workspaces']).allow,
+    false,
+  )
+  assert.equal(
+    evaluateConfirmationPolicy('safe_auto', 'folder_access', 'other', ['task-101', 'workspaces']).allow,
+    false,
+  )
+  assert.equal(evaluateConfirmationPolicy('full_access', 'folder_access', 'other', 'demo-repo').allow, true)
+})
+
+test('cli status --all --json flushes large stdout (>80 KiB) without pipe truncation', () => {
+  withTempDir((tmp) => {
+    const tasksDir = path.join(tmp, 'tasks')
+    mkdirSync(tasksDir, { recursive: true })
+    const preview = 'A'.repeat(4500)
+    const now = Date.now()
+    for (let i = 0; i < 20; i += 1) {
+      const id = `pipe-test-${String(i).padStart(2, '0')}`
+      const task: TaskRecord = {
+        id,
+        title: `Pipe Test ${i}`,
+        target: 'web',
+        mode: 'web_task',
+        webMode: 'task',
+        status: 'done',
+        projectDir: null,
+        mountDir: null,
+        slotId: 'web-1',
+        convId: null,
+        convTitle: null,
+        taskSpaceName: null,
+        briefPath: path.join(tmp, `${id}-brief.md`),
+        resultPath: path.join(tmp, `${id}-result.md`),
+        model: 'fast',
+        thinkingLevel: 'medium',
+        workType: 'extract',
+        permissionRequested: null,
+        permissionEffective: 'full_access',
+        permissionClamped: false,
+        createdAt: now + i,
+        updatedAt: now + i,
+        startedAt: now + i,
+        finishedAt: now + i,
+        approvalRequiredAt: null,
+        approvalPrompt: null,
+        approvalReason: null,
+        error: null,
+        reason: null,
+        maybeSent: true,
+        workerPid: null,
+        followups: [],
+        resultPreview: preview,
+        overflowedFromApp: false,
+        routedReason: 'test',
+      }
+      writeFileSync(path.join(tasksDir, `${id}.json`), JSON.stringify(task), 'utf8')
+    }
+
+    const binPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../bin/gemini-bridge')
+    const res = spawnSync(process.execPath, [binPath, 'status', '--all', '--json'], {
+      env: { ...process.env, GEMINI_BRIDGE_STATE_DIR: tmp },
+      encoding: 'utf8',
+      maxBuffer: 4 * 1024 * 1024,
+      timeout: 15000,
+    })
+
+    assert.equal(res.status, 0, `stderr=${res.stderr}`)
+    assert.ok(Buffer.byteLength(res.stdout, 'utf8') > 80 * 1024, `stdout too small: ${res.stdout.length}`)
+    const parsed = JSON.parse(res.stdout) as { tasks: TaskRecord[]; slots: unknown[] }
+    assert.equal(parsed.tasks.length, 20)
+    assert.ok(Array.isArray(parsed.slots))
+  })
+})

@@ -1,0 +1,51 @@
+{
+  "name": "orca-gemini-bridge",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Local background bridge for Gemini.app (Task mode) and Gemini Web with CLI, stdio MCP, and Orca plugin UI.",
+  "license": "MIT",
+  "keywords": [
+    "orca",
+    "orca-plugin",
+    "gemini",
+    "mcp",
+    "cli",
+    "claude-code",
+    "codex",
+    "ego-browser"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "gemini-bridge": "./bin/gemini-bridge",
+    "gemini-bridge-mcp": "./bin/gemini-bridge-mcp"
+  },
+  "files": [
+    "bin/",
+    "dist/",
+    "src/",
+    "scripts/",
+    "skills/",
+    "orca-plugin.json",
+    "LICENSE",
+    "README.md",
+    "README.zh-CN.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "typecheck:cli": "tsc -p tsconfig.build.json --noEmit",
+    "privacy:check": "node scripts/privacy-check.mjs",
+    "test": "node --test test/lock.test.ts test/model-tier.test.ts test/security.test.ts test/git-exclude.test.ts test/router-orchestrator.test.ts test/mcp-server.test.ts test/drivers.test.ts test/telemetry-caller.test.ts",
+    "plugin:validate": "orca plugin validate .",
+    "plugin:test": "orca plugin test .",
+    "plugin:check": "orca plugin check .",
+    "install:bin": "node scripts/install.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}

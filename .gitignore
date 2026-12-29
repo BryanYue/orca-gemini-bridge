@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.orca/
+.gemini-bridge/
+*.log
+.DS_Store
