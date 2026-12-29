@@ -23,6 +23,8 @@ import {
 } from '../src/drivers/gemini-app-driver.ts'
 import {
   buildWebDispatchScript,
+  buildWebPollScript,
+  buildWebStopScript,
   cleanAppliedModeLabel,
   GeminiWebDriver,
   parseEgoJsonResult,
@@ -1025,4 +1027,91 @@ test('serializeGeminiMessageElement preserves Markdown tables, fenced code inden
   assert.ok(!md.includes('复制代码'))
   assert.ok(md.includes('````python\ndef demo():\n    x = "```"\n    return x\n````'))
   assert.ok(md.includes('- 外层\n  - 内层'))
+})
+
+test('ask mode reads sidebar attention suffix without switching, web scripts handle takeover, and web poll tolerates transient errors', async () => {
+  const clicked: number[] = []
+  const slot: SlotRecord = {
+    id: 'app-1',
+    target: 'app',
+    index: 1,
+    status: 'busy',
+    convTitle: 'Task Alpha',
+    convId: null,
+    mountDir: '/tmp',
+    taskSpaceName: null,
+    currentTaskId: 't-alpha',
+    leasePid: null,
+    leaseStartedAt: null,
+    lastError: null,
+    updatedAt: 0,
+  }
+  const driver = new GeminiAppDriver({
+    sleep: async () => {},
+    computer: {
+      async launchAppBackground() {
+        return { ok: true }
+      },
+      async launchAppActivate() {
+        return { ok: true }
+      },
+      async getAppState() {
+        const treeText = [
+          '0 standard window Gemini - Other Chat',
+          '\t1 列表 边栏',
+          '\t\t2 button Task Alpha，需要注意',
+          '\t\t3 button (selected) Other Chat',
+        ].join('\n')
+        return {
+          ok: true,
+          snapshot: {
+            snapshotId: 'ask-peek',
+            windowTitle: 'Gemini - Other Chat',
+            windowId: 1,
+            pid: 1,
+            bundleId: 'com.google.GeminiMacOS',
+            focusedElementId: null,
+            disabledIndexes: new Set(),
+            treeText,
+            nodes: parseTreeText(treeText),
+          },
+        }
+      },
+      async click(_app, idx) {
+        clicked.push(idx)
+        return { ok: true }
+      },
+      async setValue() {
+        return { ok: true }
+      },
+      async scroll() {
+        return { ok: true }
+      },
+    },
+  })
+
+  const peekRes = await driver.poll(slot, 'ask')
+  assert.equal(peekRes.reachable, true)
+  assert.equal(peekRes.needsApproval, true)
+  assert.deepEqual(clicked, [])
+
+  const pollScript = buildWebPollScript('gemini-bridge-web-1')
+  const stopScript = buildWebStopScript('gemini-bridge-web-1')
+  assert.ok(pollScript.includes('claimTaskSpace') && pollScript.includes('takeOverTaskSpace'))
+  assert.ok(stopScript.includes('claimTaskSpace') && stopScript.includes('takeOverTaskSpace'))
+
+  const flakyDriver = new GeminiWebDriver({
+    runner: {
+      async runScript() {
+        return { ok: false, stdout: '', stderr: 'transient timeout' }
+      },
+    },
+  })
+  const webSlot: SlotRecord = { ...slot, id: 'web-1', target: 'web', taskSpaceName: 'gemini-bridge-web-1' }
+  const r1 = await flakyDriver.poll(webSlot, '/tmp/flaky-res.md', '')
+  const r2 = await flakyDriver.poll(webSlot, '/tmp/flaky-res.md', '')
+  const r3 = await flakyDriver.poll(webSlot, '/tmp/flaky-res.md', '')
+  assert.equal(r1.reachable, true)
+  assert.equal(r2.reachable, true)
+  assert.equal(r3.reachable, false)
 })

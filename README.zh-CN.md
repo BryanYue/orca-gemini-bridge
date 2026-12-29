@@ -40,7 +40,7 @@
   - 直接从 Gemini 网页 DOM 序列化提取 Markdown：保留 GFM 表格（`| --- |`）、代码围栏语言与 4 空格缩进、标题、嵌套列表、行内代码、粗斜体和链接，自动剔除复制/导出等按钮文字。
   - 清洗模式选择器无障碍文案（`appliedModeLabel` 如 `Helium 中`）。
   - 网页版 `running` 期间增量写入 `result.md`；面板支持在首段输出前点击「实时查看输出」并自动切入正文（实时视图从 `offset: 0` 重读上限 `64 KB`，避免断表或 UTF-8 乱码）。
-  - 已完成大文件支持按字节区间流式分页读取（`36 KiB`/页、`200 KiB` 滑动窗口、跨页自动平衡代码围栏），导出（`files.saveAs`）走完整文件（上限 `60 MiB`）。
+  - 已完成大文件支持按字节区间流式分页读取（`36 KiB`/页、`200 KiB` 滑动窗口、跨页自动平衡代码围栏），导出（`files.saveAs`）走分片流式拼接（上限 `10 MiB`）。
 - **通用语义模型档位**
   - 标准档位：`auto` / `fast` / `thinking` / `pro`（兼容旧别名 `flash` / `helium` / `carbon` / `neon`）。
   - `work_type` 预设：`extract`（`fast`/`medium`）、`implement`（`fast`/`high`）、`code`（`pro`/`xhigh`）、`review`（`pro`/`xhigh`；网页版 `xhigh` 映射最高档 `高` / `High`）。
@@ -49,16 +49,16 @@
   - 默认 **App 5 槽 + 网页版 5 槽**（Orca Settings 各可调 `1–10` 槽），支持文件锁租约与死进程自动回收。
   - 项目交接文件放在 `.gemini-bridge/<task_id>/{brief.md,result.md}`，自动幂等写入 `.git/info/exclude`（兼容 git worktree），不改 `.gitignore`、不脏 `git status`。
 - **分级权限与安全护栏**
-  - `ask`（请求批准，默认：全部确认卡需人工确认）/ `safe_auto`（替我批准，需手动开启：仅自动放行任务目录内读写与备份继续）/ `full_access`（完全访问，高风险、需手动开启，仅限个人可信目录）。
+  - `ask`（请求批准，默认：全部确认卡需人工确认）/ `safe_auto`（替我批准，需手动开启：按工具名放行读写类操作与备份继续，不解析工具路径；文件夹授权卡校验当前任务目录名）/ `full_access`（完全访问，高风险、需手动开启，仅限个人可信目录）。
   - 主控 Agent 只能降权，不能提权。
-  - `safe_auto` 严格按任务 `projectDir` 判断目录访问确认弹窗，不再自动放行父级关联目录。
+  - `safe_auto` 下文件夹访问确认弹窗严格匹配当前 `task.projectDir` 目录名（不再自动放行父级关联目录）；工具确认卡按读写工具名放行、不解析路径。
   - 禁止将 `~/.orca/bots/`（含软链接绕行）作为 `target=app` 工作目录。
   - 取消待审批任务时先拒绝授权弹窗，再在短窗口内点击后续出现的「停止」按钮。
 - **Orca 右侧栏可观测性与跨会话跳转**
   - 点击底部状态栏（`Gemini 空闲` / `运行中` / `待审批`）自动打开右侧栏面板。
   - Tab 3「环境与资源」展示进程 **RSS 内存**（`Gemini.app`、`ego-browser`、MCP 实例、后台轮询）与 **磁盘占用**（`tasks/`、`task-files/`、`events.jsonl` 5 MB 轮转水位百分比、项目 `.gemini-bridge/`）。
   - 自动记录发起方信息，支持跳转回原会话：终端型走 `terminal.focus`、Orca Bot 支线会话走 `orca bot chats open --focus`（均显示「跳回主会话」），普通聊天会话兜底为「打开所在工作区」。
-  - 任务完成列表支持 `12/N` 展开/收起；提示条带「关闭」按钮且切 Tab 自动清空；进行中打开的结果在任务移入「最近完成」时保持展开。
+  - 任务完成列表支持 `12/N` 展开/收起；提示条带「关闭」按钮且切 Tab 自动清空；进行中打开的结果在任务移入「最近完成」时保持展开；支持中英文双语界面（默认中文，右上角一键切 `EN`）。
 - **自动保留与日志轮转**：每 6 小时自动清理超过 14 天或超过 200 条的终态任务（保护活跃任务），`events.jsonl` 超 `5 MiB` 自动轮转为 `.1`；支持 `gemini-bridge prune [--dry-run]`。
 
 ## 环境要求
@@ -96,6 +96,8 @@ node scripts/setup-hosts.mjs --agent all
 
 ### 3. 安装 Orca 插件（可选）
 
+> **前置说明**：Orca 会从 `PATH` 拉起 `gemini-bridge-mcp`。通过 GitHub 安装插件前请先完成第 1 步（`npm install && npm run build && node scripts/install.mjs`）并用 `gemini-bridge doctor` 确认入口就绪。
+
 从 GitHub 安装：
 
 ```bash
@@ -109,7 +111,7 @@ orca plugin validate .
 orca plugin dev load .
 ```
 
-插件 manifest 使用可移植命令 `"gemini-bridge-mcp"`（走 `PATH`，无硬编码用户路径），仅申请最小必要权限（`notifications:show`、`storage:own`、`settings:own`、`workspace:read`、`workspace:write`、`agent:read`）。
+插件 manifest 使用可移植命令 `"gemini-bridge-mcp"`（走 `PATH`，无硬编码用户路径），仅申请最小必要权限（`notifications:show`、`settings:own`、`workspace:read`、`workspace:write`、`agent:read`）。
 
 ## 常用命令
 
@@ -142,6 +144,7 @@ gemini-bridge prune --dry-run --json
 
 - 本工具仅在用户本机通过官方桌面客户端（macOS 辅助功能 / `orca computer`）与用户已登录的 `ego-browser` 会话调用 Gemini。
 - 不包含任何私有 API 逆向、凭证抓取、CAPTCHA/反爬绕过、多号自动化轮换或商业转售能力。
+- 在 macOS 上，`gemini-bridge doctor` 会**只读**读取 `~/Library/Preferences/com.google.GeminiMacOS.plist` 与 `~/Library/Application Support/com.google.GeminiMacOS/account_config` 以列出已关联文件夹（不修改、不外传）。
 - 请自行确认遵守 Google 服务条款与所在组织的数据合规要求。
 
 ## 开发与校验

@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_CONFIG, loadConfig, resolveEffectivePermission } from '../src/core/config.ts'
+import { DEFAULT_WAIT_SECONDS, SERVER_INFO } from '../src/cli/mcp-server.ts'
+import { DEFAULT_CONFIG, loadConfig, resolveEffectivePermission, saveConfig } from '../src/core/config.ts'
 import { checkHostProfilesSync } from '../src/core/doctor.ts'
+import { checkResultDone, prepareAppTaskFiles, readResultPreview } from '../src/core/handoff.ts'
+import { pruneHistory, saveTask } from '../src/core/store.ts'
 import { evaluateConfirmationPolicy } from '../src/core/orchestrator.ts'
 import { checkDirectoryAllowed } from '../src/core/security.ts'
 import type { TaskRecord } from '../src/core/types.ts'
@@ -246,5 +249,96 @@ test('doctor and setup-hosts ignore Orca internal claude-profiles and codex-acco
     const check = checkHostProfilesSync(tmp)
     assert.equal(check.status, 'ok')
     assert.match(check.detail, /Claude 1\/1 · Codex 1\/1/)
+
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(standaloneClaude).mode & 0o777, 0o600)
+      assert.equal(statSync(standaloneCodex).mode & 0o777, 0o600)
+    }
+  })
+})
+
+test('manifest schema, capabilities, language default, MCP metadata, symlink guards, and UTF-8 preview/done helpers', () => {
+  const manifestPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../orca-plugin.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+    $schema: string
+    capabilities: Array<{ kind: string }>
+    contributes: { settings: Array<{ key: string; default: unknown }> }
+  }
+  assert.equal(
+    manifest.$schema,
+    'https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json',
+  )
+  assert.equal(manifest.capabilities.some((c) => c.kind === 'storage:own'), false)
+  assert.equal(manifest.contributes.settings.find((s) => s.key === 'language')?.default, 'zh')
+  assert.equal(SERVER_INFO.version, '0.1.1')
+  assert.equal(DEFAULT_WAIT_SECONDS, 45)
+
+  withTempDir((tmp) => {
+    const project = path.join(tmp, 'proj')
+    const outside = path.join(tmp, 'outside')
+    const stateDir = path.join(tmp, 'state')
+    mkdirSync(project, { recursive: true })
+    mkdirSync(outside, { recursive: true })
+    mkdirSync(stateDir, { recursive: true })
+    writeFileSync(path.join(outside, 'keep.txt'), 'safe', 'utf8')
+    symlinkSync(outside, path.join(project, '.gemini-bridge'))
+
+    assert.throws(() => prepareAppTaskFiles(project, 't-sym', 'hello'), /软链接/)
+
+    const oldTime = Date.now() - 30 * 86_400_000
+    saveConfig({ language: 'zh' }, stateDir)
+    saveTask(
+      {
+        id: 't-sym-prune',
+        title: 'sym',
+        target: 'app',
+        mode: 'workspace',
+        webMode: null,
+        status: 'done',
+        projectDir: project,
+        mountDir: project,
+        slotId: 'app-1',
+        convId: null,
+        convTitle: null,
+        taskSpaceName: null,
+        briefPath: path.join(project, '.gemini-bridge', 't-sym-prune', 'brief.md'),
+        resultPath: path.join(project, '.gemini-bridge', 't-sym-prune', 'result.md'),
+        model: 'fast',
+        thinkingLevel: 'medium',
+        workType: 'extract',
+        permissionRequested: null,
+        permissionEffective: 'ask',
+        permissionClamped: false,
+        createdAt: oldTime,
+        updatedAt: oldTime,
+        startedAt: oldTime,
+        finishedAt: oldTime,
+        approvalRequiredAt: null,
+        approvalPrompt: null,
+        approvalReason: null,
+        error: null,
+        reason: null,
+        maybeSent: false,
+        workerPid: null,
+        followups: [],
+        resultPreview: '',
+        overflowedFromApp: false,
+        routedReason: 'test',
+      },
+      stateDir,
+    )
+    const fakeSub = path.join(outside, 't-sym-prune')
+    mkdirSync(fakeSub, { recursive: true })
+    pruneHistory({ stateDir, maxAgeDays: 1, maxTerminalTasks: 0, dryRun: false })
+    assert.equal(existsSync(fakeSub), true)
+    assert.equal(existsSync(path.join(outside, 'keep.txt')), true)
+
+    const bigFile = path.join(tmp, 'big-utf8.md')
+    const body = '中文测试内容🚀段落\n'.repeat(1200) + 'DONE\n'
+    writeFileSync(bigFile, body, 'utf8')
+    assert.equal(checkResultDone(bigFile).done, true)
+    const preview = readResultPreview(bigFile, 4000)
+    assert.equal(preview.includes('\uFFFD'), false)
+    assert.ok(preview.includes('内容已截断'))
   })
 })

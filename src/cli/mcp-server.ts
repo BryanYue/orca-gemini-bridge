@@ -23,15 +23,15 @@ const THIS_FILE = fileURLToPath(import.meta.url)
 const CLI_ENTRY = path.join(path.dirname(THIS_FILE), `gemini-bridge${path.extname(THIS_FILE)}`)
 
 export const PROTOCOL_VERSION = '2024-11-05'
-export const SERVER_INFO = { name: 'gemini-bridge', version: '0.2.0' }
-export const DEFAULT_WAIT_SECONDS = 120
+export const SERVER_INFO = { name: 'gemini-bridge', version: '0.1.1' }
+export const DEFAULT_WAIT_SECONDS = 45
 export const MAX_WAIT_SECONDS = 160
 
 export const MCP_TOOLS = [
   {
     name: 'dispatch',
     description:
-      '按三档分诊向后台 Gemini 网页版（对话/云端任务）或 Gemini.app（本地任务模式）派发子任务：1) 跨多文件重构/高 effort 排障/宿主机密钥或联网命令/15 秒小改动留给主力 Agent；2) 贴片段即可完成的评审/调研/报错初筛/算法推导/大纲起草优先传 target="web"（零本地风险、无审批）；未显式指定 mode 时，网页版 work_type="code"|"review" 默认走「任务」模式（web_task）以避免纯对话拒答，显式传 mode="readonly_text" 仍走普通对话；3) 必须读多文件或落盘改代码跑测试且范围明确的小任务传 target="app" 与已关联的 dir（完成后主力须审 git diff 复验）。支持 work_type 复用档位映射（extract=Fast+中，implement=Fast+高，code=Pro+极高，review=Pro+极高；兼容 legacy 别名 helium/carbon/neon；网页版 xhigh 映射最高档高）。默认短等 120s，未完平滑返回 running 与 task_id，待审批立即返回 needs_approval。',
+      '按三档分诊向后台 Gemini 网页版（对话/云端任务）或 Gemini.app（本地任务模式）派发子任务：1) 跨多文件重构/高 effort 排障/宿主机密钥或联网命令/15 秒小改动留给主力 Agent；2) 贴片段即可完成的评审/调研/报错初筛/算法推导/大纲起草优先传 target="web"（零本地风险、无审批）；未显式指定 mode 时，网页版 work_type="code"|"review" 默认走「任务」模式（web_task）以避免纯对话拒答，显式传 mode="readonly_text" 仍走普通对话；3) 必须读多文件或落盘改代码跑测试且范围明确的小任务传 target="app" 与已关联的 dir（完成后主力须审 git diff 复验）。支持 work_type 复用档位映射（extract=Fast+中，implement=Fast+高，code=Pro+极高，review=Pro+极高；兼容 legacy 别名 helium/carbon/neon；网页版 xhigh 映射最高档高）。默认短等 45s，未完平滑返回 running 与 task_id，待审批立即返回 needs_approval。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -76,8 +76,8 @@ export const MCP_TOOLS = [
         timeout_min: { type: 'number', description: '后台总超时（分钟），默认 45（等待审批不计入）', default: 45 },
         wait_seconds: {
           type: 'number',
-          description: '同步短等秒数（默认 120，上限 160；超时平滑转后台 running）',
-          default: 120,
+          description: '同步短等秒数（默认 45，上限 160；超时平滑转后台 running）',
+          default: 45,
         },
         background: { type: 'boolean', description: '设为 true 时立即异步返回 task_id', default: false },
       },
@@ -114,7 +114,7 @@ export const MCP_TOOLS = [
           description: '可选：权限上限（只允许降权）',
         },
         timeout_min: { type: 'number', description: '后台总超时（分钟），默认 45（等待审批不计入）', default: 45 },
-        wait_seconds: { type: 'number', description: '同步短等秒数（默认 120，上限 160）', default: 120 },
+        wait_seconds: { type: 'number', description: '同步短等秒数（默认 45，上限 160）', default: 45 },
         background: { type: 'boolean', description: '设为 true 时立即异步返回', default: false },
       },
       required: ['task_id', 'text'],

@@ -1,5 +1,5 @@
 {
-  "$schema": "https://raw.githubusercontent.com/stablyai/orca-plugins/main/schemas/orca-plugin.v2.schema.json",
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
   "manifestVersion": 2,
   "id": "gemini-bridge",
   "name": "Gemini Bridge (Unofficial)",
@@ -20,7 +20,6 @@
   "main": "src/worker.ts",
   "capabilities": [
     { "kind": "notifications:show" },
-    { "kind": "storage:own" },
     { "kind": "settings:own" },
     { "kind": "workspace:read" },
     { "kind": "workspace:write" },
@@ -69,6 +68,18 @@
     ],
     "settings": [
       {
+        "key": "language",
+        "title": "界面语言 / Language",
+        "description": "控制插件面板、状态栏、通知与环境自检的显示语言（默认简体中文）。",
+        "type": "string",
+        "enum": ["zh", "en"],
+        "enumLabels": [
+          "简体中文（默认）",
+          "English"
+        ],
+        "default": "zh"
+      },
+      {
         "key": "defaultPermission",
         "title": "默认权限档位",
         "description": "控制 Gemini.app 遇到确认卡时的放行策略。默认全部人工确认（ask）；自动放行（safe_auto / full_access）需用户手动开启。主控 Agent 只能降权，不能越权提权。",
@@ -76,7 +87,7 @@
         "enum": ["ask", "safe_auto", "full_access"],
         "enumLabels": [
           "请求批准（默认：全部人工确认）",
-          "替我批准（需手动开启：仅目录内读写与备份继续）",
+          "替我批准（需手动开启：按工具名放行读写与备份继续，文件夹弹窗校验当前任务目录名）",
           "完全访问（高风险，需手动开启：自动放行标准确认卡，仅限个人可信目录）"
         ],
         "default": "ask"

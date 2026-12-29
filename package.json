@@ -4,6 +4,18 @@
   "type": "module",
   "description": "Unofficial local background bridge for Gemini.app (Task mode) and Gemini Web with CLI, stdio MCP, and Orca plugin UI (not affiliated with Google).",
   "license": "MIT",
+  "author": {
+    "name": "BryanYue",
+    "url": "https://github.com/BryanYue"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BryanYue/orca-gemini-bridge.git"
+  },
+  "homepage": "https://github.com/BryanYue/orca-gemini-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/BryanYue/orca-gemini-bridge/issues"
+  },
   "keywords": [
     "orca",
     "orca-plugin",

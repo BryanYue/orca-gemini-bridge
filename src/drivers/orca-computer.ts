@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { resolveOrcaBin } from '../core/paths.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -170,16 +171,12 @@ export function parseTreeText(
   return nodes
 }
 
-function getOrcaBin(): string {
-  return process.env.ORCA_CLI_COMMAND?.trim() || 'orca'
-}
-
 async function runOrcaComputerJson(args: string[], timeoutMs = 15000): Promise<{
   ok: boolean
   data?: Record<string, unknown>
   error?: string
 }> {
-  const orcaBin = getOrcaBin()
+  const orcaBin = resolveOrcaBin()
   try {
     const { stdout } = await execFileAsync(orcaBin, ['computer', ...args, '--json'], {
       timeout: timeoutMs,

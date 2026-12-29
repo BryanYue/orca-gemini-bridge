@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { normalizeLanguage } from './i18n.ts'
 import { isGeminiModelInput, isThinkingLevel, normalizeModel } from './model-tier.ts'
 import { ensureStateDirs, getConfigPath } from './paths.ts'
 import type { BridgeConfig, PermissionLevel } from './types.ts'
@@ -19,6 +20,7 @@ export const PERMISSION_LABELS: Record<PermissionLevel, string> = {
 export const MAX_SLOTS_PER_TARGET = 10
 
 export const DEFAULT_CONFIG: BridgeConfig = {
+  language: 'zh',
   defaultPermission: 'ask',
   defaultModel: 'auto',
   defaultThinkingLevel: 'medium',
@@ -110,6 +112,7 @@ export function atomicWriteJson(filePath: string, data: unknown, mode = 0o600): 
 export function normalizeConfig(raw: unknown, base: BridgeConfig = DEFAULT_CONFIG): BridgeConfig {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   return {
+    language: normalizeLanguage(obj.language, base.language),
     defaultPermission: normalizePermission(obj.defaultPermission, base.defaultPermission),
     defaultModel: isGeminiModelInput(obj.defaultModel)
       ? normalizeModel(obj.defaultModel, base.defaultModel)
@@ -165,6 +168,7 @@ export function configFromPluginSettings(settings: Record<string, unknown>, base
   return normalizeConfig(
     {
       ...seed,
+      language: settings.language,
       defaultPermission: settings.defaultPermission,
       defaultModel: settings.defaultModel,
       defaultThinkingLevel: settings.defaultThinkingLevel,

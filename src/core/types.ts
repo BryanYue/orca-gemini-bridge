@@ -1,4 +1,7 @@
+import type { BridgeLanguage } from './i18n.ts'
 import type { GeminiModel, ThinkingLevel, WebMode, WorkType } from './model-tier.ts'
+
+export type { BridgeLanguage }
 
 export const PERMISSION_LEVELS = ['ask', 'safe_auto', 'full_access'] as const
 export type PermissionLevel = (typeof PERMISSION_LEVELS)[number]
@@ -35,6 +38,7 @@ export const DOCTOR_ITEM_STATUSES = ['ok', 'warn', 'fail'] as const
 export type DoctorItemStatus = (typeof DOCTOR_ITEM_STATUSES)[number]
 
 export interface BridgeConfig {
+  language: BridgeLanguage
   defaultPermission: PermissionLevel
   defaultModel: GeminiModel
   defaultThinkingLevel: ThinkingLevel

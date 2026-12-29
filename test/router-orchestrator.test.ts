@@ -947,3 +947,147 @@ test('web pollOnce writes streaming partial responseText to result.md while busy
     rmSync(tmp, { recursive: true, force: true })
   }
 })
+
+test('releaseSlot refuses active tasks, pollOnce applies live permission & prompt-change reset, and cancel/dispatch guard works', async () => {
+  const env = createMockEnv()
+  try {
+    // 1. releaseSlot refuses active task
+    const active = await env.orch.startTask({ briefText: 'active slot test', projectDir: env.projDir })
+    await assert.rejects(() => env.orch.releaseSlot(active.slotId!), /活跃任务/)
+
+    // 2. Live permission tightening & unreadable snapshot never clears needs_approval
+    let currentPrompt = '要运行 “run_command” 吗？'
+    let reachable = true
+    let seenPerm = ''
+    const customOrch = new BridgeOrchestrator({
+      stateDir: env.stateDir,
+      appDriver: {
+        async dispatch() {
+          return { ok: true, convTitle: 'Live Perm Task' }
+        },
+        async poll(_slot, permission) {
+          seenPerm = permission
+          if (!reachable) {
+            return { reachable: false, busy: true, needsApproval: false }
+          }
+          return {
+            reachable: true,
+            busy: true,
+            needsApproval: true,
+            approvalPrompt: currentPrompt,
+            approvalReason: '需人工确认',
+          }
+        },
+        async stopTask() {
+          return true
+        },
+        async focusWindow() {
+          return { ok: true }
+        },
+      },
+      webDriver: env.orch.webDriver,
+      now: () => env.orch.now(),
+    })
+
+    saveConfig({ defaultPermission: 'full_access', maxAppSlots: 2, maxWebSlots: 1 }, env.stateDir)
+    const tLive = await customOrch.startTask({ briefText: 'live perm', projectDir: env.projDir })
+    saveConfig({ defaultPermission: 'ask' }, env.stateDir)
+    const p1 = await customOrch.pollOnce(tLive.id)
+    assert.equal(seenPerm, 'ask')
+    assert.equal(p1?.status, 'needs_approval')
+    assert.equal(p1?.permissionEffective, 'ask')
+    const firstApprovalAt = p1?.approvalRequiredAt
+
+    // Unreadable snapshot must keep needs_approval
+    reachable = false
+    const pUnreadable = await customOrch.pollOnce(tLive.id)
+    assert.equal(pUnreadable?.status, 'needs_approval')
+    assert.equal(pUnreadable?.approvalRequiredAt, firstApprovalAt)
+
+    // New prompt resets approvalRequiredAt
+    reachable = true
+    env.advance(5000)
+    currentPrompt = '要运行 “write_file” 吗？'
+    const p2 = await customOrch.pollOnce(tLive.id)
+    assert.equal(p2?.status, 'needs_approval')
+    assert.ok((p2?.approvalRequiredAt ?? 0) > (firstApprovalAt ?? 0))
+
+    // cancel() transfers leasePid to current process while stopTask runs
+    let leaseDuringStop: number | null = null
+    const stopOrch = new BridgeOrchestrator({
+      stateDir: env.stateDir,
+      appDriver: {
+        ...env.orch.appDriver,
+        async stopTask(slot) {
+          leaseDuringStop = loadSlots(env.stateDir).find((s) => s.id === slot.id)?.leasePid ?? null
+          return true
+        },
+      },
+      webDriver: env.orch.webDriver,
+    })
+    await stopOrch.cancel(tLive.id)
+    assert.equal(leaseDuringStop, process.pid)
+
+    // acquireSlot does not fall back to another project's pinned mounted slot
+    const otherProj = path.join(env.tmp, 'other-proj')
+    mkdirSync(otherProj, { recursive: true })
+    saveConfig({ maxAppSlots: 1, maxWebSlots: 1 }, env.stateDir)
+    const slots = loadSlots(env.stateDir).filter((s) => s.id === 'app-1' || s.id === 'web-1')
+    slots.find((s) => s.id === 'app-1')!.status = 'idle'
+    slots.find((s) => s.id === 'app-1')!.convTitle = 'Bridge Slot 1'
+    slots.find((s) => s.id === 'app-1')!.mountDir = env.projDir
+    slots.find((s) => s.id === 'app-1')!.currentTaskId = null
+    saveSlots(slots, env.stateDir)
+    await assert.rejects(
+      () => env.orch.startTask({ briefText: 'wrong mount', projectDir: otherProj, target: 'app' }),
+      /槽位全忙/,
+    )
+
+    // Concurrent cancel while dispatch is in flight must NOT resurrect task to running
+    let releaseDispatch!: () => void
+    let stopCalledAfterCancel = 0
+    const dispatchGate = new Promise<void>((resolve) => {
+      releaseDispatch = resolve
+    })
+    const raceOrch = new BridgeOrchestrator({
+      stateDir: env.stateDir,
+      appDriver: {
+        async dispatch() {
+          await dispatchGate
+          return { ok: true, convTitle: 'Race Chat' }
+        },
+        async poll() {
+          return { reachable: true, busy: true, needsApproval: false }
+        },
+        async stopTask() {
+          stopCalledAfterCancel += 1
+          return true
+        },
+        async focusWindow() {
+          return { ok: true }
+        },
+      },
+      webDriver: env.orch.webDriver,
+    })
+    saveConfig({ maxAppSlots: 1, maxWebSlots: 1 }, env.stateDir)
+    const raceSlots = loadSlots(env.stateDir)
+    const s1 = raceSlots.find((s) => s.id === 'app-1')!
+    s1.status = 'idle'
+    s1.convTitle = null
+    s1.mountDir = null
+    s1.currentTaskId = null
+    saveSlots(raceSlots, env.stateDir)
+
+    const startPromise = raceOrch.startTask({ briefText: 'race cancel', projectDir: env.projDir, target: 'app' })
+    await new Promise((r) => setTimeout(r, 20))
+    const queuedTaskId = loadSlots(env.stateDir).find((s) => s.id === 'app-1')!.currentTaskId!
+    await raceOrch.cancel(queuedTaskId)
+    releaseDispatch()
+    const startResult = await startPromise
+    assert.equal(startResult.status, 'cancelled')
+    assert.equal(loadTask(queuedTaskId, env.stateDir)?.status, 'cancelled')
+    assert.equal(stopCalledAfterCancel, 2)
+  } finally {
+    env.cleanup()
+  }
+})

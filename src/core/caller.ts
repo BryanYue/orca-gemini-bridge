@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { resolveOrcaBin } from './paths.ts'
 import type { TaskCallerInfo } from './types.ts'
 
 export interface CaptureCallerOptions {
@@ -17,7 +18,7 @@ function inferAgentFromEnv(env: NodeJS.ProcessEnv): string {
 }
 
 function defaultLookupSession(sessionId: string, env: NodeJS.ProcessEnv): Partial<TaskCallerInfo> | null {
-  const orcaBin = env.ORCA_CLI_COMMAND?.trim() || 'orca'
+  const orcaBin = resolveOrcaBin(env)
   try {
     const out = execFileSync(orcaBin, ['agent', 'show', sessionId, '--json'], {
       encoding: 'utf8',

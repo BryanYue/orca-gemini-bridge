@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { atomicWriteJson } from '../core/config.ts'
+import { resolveEgoBrowserBin } from '../core/paths.ts'
 import {
   getWebModelMenuKeywords,
   WEB_THINKING_MENU_LABELS,
@@ -64,8 +65,14 @@ export class DefaultEgoRunner implements EgoCommandRunner {
       }
       args.push('nodejs')
 
-      const child = spawn('ego-browser', args, {
+      const child = spawn(resolveEgoBrowserBin(), args, {
         stdio: ['pipe', 'pipe', 'pipe'],
+      })
+
+      child.stdout.setEncoding('utf8')
+      child.stderr.setEncoding('utf8')
+      child.stdin.on('error', () => {
+        // ignore EPIPE if ego-browser exits before stdin finishes draining
       })
 
       let stdout = ''
@@ -78,11 +85,11 @@ export class DefaultEgoRunner implements EgoCommandRunner {
         resolve({ ok: false, stdout, stderr: `${stderr}\nego-browser 执行超时` })
       }, timeoutMs)
 
-      child.stdout.on('data', (chunk: Buffer) => {
-        stdout += chunk.toString('utf8')
+      child.stdout.on('data', (chunk: string) => {
+        stdout += chunk
       })
-      child.stderr.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString('utf8')
+      child.stderr.on('data', (chunk: string) => {
+        stderr += chunk
       })
       child.on('error', (err) => {
         if (settled) return
@@ -438,6 +445,17 @@ export function serializeGeminiMessageElement(root: any): string {
   return result
 }
 
+function buildTaskSpaceAcquireJs(createIfMissing: boolean): string {
+  const missingBranch = createIfMissing ? 'await createTaskSpace(NAME)' : 'null'
+  return `(!entry
+    ? ${missingBranch}
+    : entry.ownership === "user"
+      ? await claimTaskSpace(NAME)
+      : entry.ownership === "agentDelegatedToUser"
+        ? await takeOverTaskSpace(NAME)
+        : await useTaskSpace(NAME))`
+}
+
 export function buildWebDispatchScript(params: {
   taskSpaceName: string
   prompt: string
@@ -535,13 +553,7 @@ async function selectModelAndThinking(page) {
 try {
   const spaces = await listTaskSpaces();
   const entry = spaces.find((s) => s.name === NAME);
-  const task = !entry
-    ? await createTaskSpace(NAME)
-    : entry.ownership === "user"
-      ? await claimTaskSpace(NAME)
-      : entry.ownership === "agentDelegatedToUser"
-        ? await takeOverTaskSpace(NAME)
-        : await useTaskSpace(NAME);
+  const task = ${buildTaskSpaceAcquireJs(true)};
 
   const page = task.page("p1");
   const curUrl = await page.evaluate(() => location.href).catch(() => "");
@@ -682,9 +694,7 @@ try {
   if (!entry) {
     emit({ reachable: false, busy: false, done: false, error: "网页版 TaskSpace 不存在：" + NAME });
   } else {
-    const task = entry.ownership === "user"
-      ? await claimTaskSpace(NAME)
-      : await useTaskSpace(NAME);
+    const task = ${buildTaskSpaceAcquireJs(false)};
     const page = task.page("p1");
     const url = await page.evaluate(() => location.href);
     if (url.includes("accounts.google.com")) {
@@ -732,7 +742,7 @@ try {
   if (!entry) {
     console.log(MARKER + JSON.stringify({ stopped: true }));
   } else {
-    const task = await useTaskSpace(NAME);
+    const task = ${buildTaskSpaceAcquireJs(false)};
     const page = task.page("p1");
     const stopped = await page.evaluate(() => {
       const stopBtn = document.querySelector('button[aria-label*="停止"], button[aria-label*="Stop"]');
@@ -753,6 +763,7 @@ try {
 export class GeminiWebDriver implements WebDriver {
   readonly runner: EgoCommandRunner
   private readonly lastSeenText = new Map<string, { text: string; stableCount: number }>()
+  private readonly unreachableStreaks = new Map<string, number>()
 
   constructor(options?: { runner?: EgoCommandRunner }) {
     this.runner = options?.runner ?? new DefaultEgoRunner()
@@ -814,6 +825,12 @@ export class GeminiWebDriver implements WebDriver {
     }>(res.stdout, res.stderr)
 
     if (!parsed) {
+      const streak = (this.unreachableStreaks.get(resultPath) ?? 0) + 1
+      if (streak < 3) {
+        this.unreachableStreaks.set(resultPath, streak)
+        return { reachable: true, busy: true, done: false }
+      }
+      this.unreachableStreaks.delete(resultPath)
       return {
         reachable: false,
         busy: false,
@@ -821,15 +838,41 @@ export class GeminiWebDriver implements WebDriver {
         error: res.stderr.trim() || '读取 Gemini 网页版状态失败',
       }
     }
-    if (!parsed.reachable || parsed.needsLogin) {
+    if (parsed.needsLogin) {
+      this.unreachableStreaks.delete(resultPath)
       return {
         reachable: parsed.reachable,
         busy: false,
         done: false,
-        needsLogin: parsed.needsLogin,
+        needsLogin: true,
         error: parsed.error ?? null,
       }
     }
+    if (!parsed.reachable) {
+      const msg = parsed.error ?? ''
+      if (msg.includes('TaskSpace 不存在')) {
+        this.unreachableStreaks.delete(resultPath)
+        return {
+          reachable: false,
+          busy: false,
+          done: false,
+          error: msg || null,
+        }
+      }
+      const streak = (this.unreachableStreaks.get(resultPath) ?? 0) + 1
+      if (streak < 3) {
+        this.unreachableStreaks.set(resultPath, streak)
+        return { reachable: true, busy: true, done: false }
+      }
+      this.unreachableStreaks.delete(resultPath)
+      return {
+        reachable: false,
+        busy: false,
+        done: false,
+        error: msg || null,
+      }
+    }
+    this.unreachableStreaks.delete(resultPath)
 
     const text = (parsed.responseText ?? '').trim()
     const count = typeof parsed.responseCount === 'number' ? parsed.responseCount : 0

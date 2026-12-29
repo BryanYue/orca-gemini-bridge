@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -38,8 +38,22 @@ function parseFlags(argv) {
 function atomicWriteText(filePath, content) {
   const dir = path.dirname(filePath)
   const tmpPath = path.join(dir, `.${path.basename(filePath)}.tmp.${process.pid}.${Date.now()}`)
-  writeFileSync(tmpPath, content, 'utf8')
-  renameSync(tmpPath, filePath)
+  try {
+    writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 })
+    try {
+      chmodSync(tmpPath, 0o600)
+    } catch {
+      // ignore on filesystems that restrict chmod
+    }
+    renameSync(tmpPath, filePath)
+  } catch (err) {
+    try {
+      if (existsSync(tmpPath)) unlinkSync(tmpPath)
+    } catch {
+      // ignore cleanup errors
+    }
+    throw err
+  }
 }
 
 function backupIfExists(filePath, dryRun) {

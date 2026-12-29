@@ -475,7 +475,11 @@ export class GeminiAppDriver implements AppDriver {
 
   private runExclusive<T>(fn: () => Promise<T>): Promise<T> {
     if (this.useFileLock) {
-      return withLock('gemini-app-ui', fn, { stateDir: this.stateDir, label: 'gemini-app-ui' })
+      return withLock('gemini-app-ui', fn, {
+        stateDir: this.stateDir,
+        label: 'gemini-app-ui',
+        timeoutMs: 60_000,
+      })
     }
     const next = this.localQueue.then(fn, fn)
     this.localQueue = next.catch(() => {})
@@ -750,13 +754,53 @@ export class GeminiAppDriver implements AppDriver {
         }
       }
 
+      if (permission === 'ask' && slot.convTitle) {
+        const peek = await this.ensureSnapshot()
+        if (!peek.ok) {
+          return {
+            reachable: false,
+            busy: true,
+            needsApproval: false,
+            error: peek.error ?? null,
+          }
+        }
+        if (!isSlotConversationActive(peek.nodes, slot)) {
+          const sidebarBtn = findSidebarConversationButton(peek.nodes, slot.convTitle)
+          if (!sidebarBtn) {
+            return {
+              reachable: false,
+              busy: true,
+              needsApproval: false,
+              error: null,
+            }
+          }
+          if (/[，,]\s*(?:需要注意|Needs attention)$/i.test(sidebarBtn.label)) {
+            return {
+              reachable: true,
+              busy: true,
+              needsApproval: true,
+              convTitle: slot.convTitle,
+              approvalPrompt: `对话「${slot.convTitle}」等待人工确认`,
+              approvalReason: '当前权限为「请求批准」，请在 Gemini.app 中确认操作',
+            }
+          }
+          return {
+            reachable: true,
+            busy: true,
+            needsApproval: false,
+            convTitle: slot.convTitle,
+            error: null,
+          }
+        }
+      }
+
       const snap = await this.selectConversationIfConfigured(slot)
       if (!snap.ok || !isSlotConversationActive(snap.nodes, slot)) {
         return {
-          reachable: snap.ok,
+          reachable: false,
           busy: true,
           needsApproval: false,
-          error: null,
+          error: snap.ok ? null : (snap.error ?? null),
         }
       }
 
@@ -846,15 +890,41 @@ export class GeminiAppDriver implements AppDriver {
     })
   }
 
-  async focusWindow(): Promise<{ ok: boolean; error?: string }> {
+  async focusWindow(convTitle?: string | null): Promise<{ ok: boolean; error?: string }> {
     const res = await this.computer.launchAppActivate(APP_NAME)
-    if (res.ok) return { ok: true }
-    try {
-      await execFileAsync('/usr/bin/open', ['-a', '/Applications/Gemini.app'])
-      return { ok: true }
-    } catch (err) {
-      return { ok: false, error: res.error ?? (err instanceof Error ? err.message : String(err)) }
+    let activated = res.ok
+    if (!activated) {
+      try {
+        await execFileAsync('/usr/bin/open', ['-a', '/Applications/Gemini.app'])
+        activated = true
+      } catch (err) {
+        return { ok: false, error: res.error ?? (err instanceof Error ? err.message : String(err)) }
+      }
     }
+    if (convTitle && convTitle.trim()) {
+      try {
+        await this.runExclusive(() =>
+          this.selectConversationIfConfigured({
+            id: 'focus',
+            target: 'app',
+            index: 0,
+            status: 'needs_approval',
+            convTitle: convTitle.trim(),
+            convId: null,
+            mountDir: null,
+            taskSpaceName: null,
+            currentTaskId: null,
+            leasePid: null,
+            leaseStartedAt: null,
+            lastError: null,
+            updatedAt: 0,
+          }),
+        )
+      } catch {
+        // best-effort conversation selection; window activation already succeeded
+      }
+    }
+    return { ok: true }
   }
 
   async prepareSlot(slotIndex: number, mountDir: string): Promise<AppPrepareSlotOutput> {

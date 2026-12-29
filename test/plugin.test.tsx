@@ -7,6 +7,7 @@ function sampleState(withApproval: boolean): BridgeStateView {
   return {
     updatedAt: 1_700_000_000_000,
     config: {
+      language: 'zh',
       defaultPermission: 'safe_auto',
       defaultModel: 'auto',
       defaultThinkingLevel: 'medium',
@@ -441,6 +442,7 @@ test('worker caps task previews so 25 long Chinese tasks stay well under 256 KiB
 test('worker activates with 5+5 default slots, answers requests, and updates status bar without refusals', async () => {
   const host = mockHost({
     settings: {
+      language: 'zh',
       defaultPermission: 'ask',
       defaultModel: 'auto',
       defaultThinkingLevel: 'medium',
@@ -1127,4 +1129,192 @@ test('willNextPageReplaceWindow matches button label before exceeding 200 KiB wi
   assert.ok(treeJson.includes('加载下一段（释放前段'))
   assert.ok(!treeJson.includes('继续流式加载'))
   await view.unmount()
+})
+
+test('panel supports English i18n toggle, hides release on active slots, keeps single expanded result, and exports via chunks', async () => {
+  const requestedLangs: string[] = []
+  const exportCalls: Array<{ offset?: number; full?: boolean; currentTurnOnly?: boolean }> = []
+  const savedFiles: Array<{ data?: string }> = []
+  const base = sampleState(false)
+  let currentState: BridgeStateView = {
+    ...base,
+    config: { ...base.config, language: 'en', defaultPermission: 'ask' },
+    tasks: [
+      { ...base.tasks[0], id: 'en-1', title: 'Task One', status: 'done', finishedAt: 1_700_000_000_100, resultBytes: 20 },
+      { ...base.tasks[0], id: 'en-2', title: 'Task Two', status: 'done', finishedAt: 1_700_000_000_200, resultBytes: 20 },
+    ],
+    slots: [
+      { ...base.slots[0], id: 'app-1', status: 'busy', currentTaskId: 'en-active' },
+      { ...base.slots[1], id: 'web-1', status: 'error', currentTaskId: null, lastError: 'boom' },
+    ],
+  }
+
+  const host = mockHost({
+    requests: {
+      'bridge.getState': () => currentState,
+      'bridge.refresh': () => currentState,
+      'bridge.focusGemini': () => ({ ok: true }),
+      'bridge.focusCaller': () => ({ ok: true, mode: 'terminal' }),
+      'bridge.openResult': () => ({ ok: true, mode: 'editor' }),
+      'bridge.copyPath': () => ({ ok: true, path: '/tmp/r.md' }),
+      'bridge.pruneHistory': () => ({
+        ok: true,
+        result: { dryRun: false, prunedTasks: 0, prunedWebDirs: 0, prunedAppDirs: 0, prunedOrphanWebDirs: 0, keptTasks: 2 },
+        state: currentState,
+      }),
+      'bridge.cancelTask': () => ({ ok: true, state: currentState }),
+      'bridge.setPermission': () => ({ ok: true, state: currentState }),
+      'bridge.setLanguage': ({ language }) => {
+        requestedLangs.push(language)
+        currentState = { ...currentState, config: { ...currentState.config, language } }
+        return { ok: true, state: currentState }
+      },
+      'bridge.runDoctor': () => currentState,
+      'bridge.releaseSlot': () => ({ ok: true, state: currentState }),
+      'bridge.readResult': (input) => {
+        if (input?.currentTurnOnly) {
+          exportCalls.push({ offset: input.offset, full: input.full, currentTurnOnly: input.currentTurnOnly })
+          if ((input.offset ?? 0) === 0) {
+            return {
+              ok: true,
+              exists: true,
+              content: 'CHUNK-A-',
+              totalChars: 8,
+              totalBytes: 16,
+              offset: 0,
+              nextOffset: 8,
+              hasMore: true,
+              path: '/tmp/r.md',
+            }
+          }
+          return {
+            ok: true,
+            exists: true,
+            content: 'CHUNK-B',
+            totalChars: 7,
+            totalBytes: 16,
+            offset: 8,
+            nextOffset: 16,
+            hasMore: false,
+            path: '/tmp/r.md',
+          }
+        }
+        return {
+          ok: true,
+          exists: true,
+          content: `FULL-${input?.taskId}`,
+          totalChars: 10,
+          totalBytes: 10,
+          offset: 0,
+          nextOffset: 10,
+          hasMore: false,
+          path: '/tmp/r.md',
+        }
+      },
+    },
+    results: {
+      'files.saveAs': (params: { data?: string }) => {
+        savedFiles.push(params)
+        return { saved: true }
+      },
+    },
+  })
+
+  const view = await mount(panel, { host })
+  const initialJson = JSON.stringify(view.tree())
+  assert.ok(initialJson.includes('Tasks'))
+  assert.ok(initialJson.includes('Slots'))
+  assert.ok(initialJson.includes('Environment'))
+  assert.ok(initialJson.includes('中文'))
+
+  // Expanding Task Two replaces Task One's expanded result (single expanded result cap)
+  await view.toggle({ label: 'Task One' })
+  await view.press({ text: 'Load Full Result' })
+  assert.ok(JSON.stringify(view.tree()).includes('FULL-en-1'))
+
+  await view.press({ text: 'Export Result' })
+  assert.equal(exportCalls.length, 2)
+  assert.equal(exportCalls[0].full, undefined)
+  assert.equal(exportCalls[0].currentTurnOnly, true)
+  assert.equal(savedFiles.length, 1)
+  assert.equal(savedFiles[0].data, 'CHUNK-A-CHUNK-B')
+
+  await view.toggle({ label: 'Task Two' })
+  const loadButtons = view.findAll({ text: 'Load Full Result' })
+  await view.press(loadButtons[loadButtons.length - 1])
+  const afterSecond = JSON.stringify(view.tree())
+  assert.ok(afterSecond.includes('FULL-en-2'))
+  assert.ok(!afterSecond.includes('FULL-en-1'))
+
+  // Slots tab: Release Slot shown for error slot, NOT for active busy slot with currentTaskId
+  await view.select({ label: 'Gemini Bridge Views' }, 'slots')
+  const releaseButtons = view.findAll({ text: 'Release Slot' })
+  assert.equal(releaseButtons.length, 1)
+
+  // Toggle EN -> zh updates panel immediately
+  await view.press({ text: '中文' })
+  assert.deepEqual(requestedLangs, ['zh'])
+  assert.ok(JSON.stringify(view.tree()).includes('任务'))
+  assert.ok(JSON.stringify(view.tree()).includes('EN'))
+
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+})
+
+test('worker refresh preserves CLI config.json and setPermission surfaces settings.set errors', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const { loadConfig, saveConfig } = await import('../src/core/config.ts')
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'gb-worker-cfg-'))
+  const prevStateDir = process.env.GEMINI_BRIDGE_STATE_DIR
+  const prevDisable = process.env.GEMINI_BRIDGE_DISABLE_TIMER
+  try {
+    process.env.GEMINI_BRIDGE_STATE_DIR = tmp
+    process.env.GEMINI_BRIDGE_DISABLE_TIMER = '1'
+    const host = mockHost({
+      settings: {
+        language: 'zh',
+        defaultPermission: 'ask',
+        defaultModel: 'auto',
+        defaultThinkingLevel: 'medium',
+        modelMenuKeywords: '',
+        maxAppSlots: 5,
+        maxWebSlots: 5,
+        approvalTimeoutMin: 0,
+        webEnabled: true,
+        webAllowOverflow: true,
+        egoServerName: '',
+        systemNotifications: false,
+      },
+    })
+    const worker = await mountWorker(workerMain, { host })
+    await new Promise((r) => setTimeout(r, 20))
+
+    // Simulate CLI setting safe_auto after worker started -> bridge.refresh must NOT overwrite it back to ask
+    saveConfig({ defaultPermission: 'safe_auto' }, tmp)
+    const refreshed = (await worker.request('bridge.refresh')) as BridgeStateView
+    assert.equal(refreshed.config.defaultPermission, 'safe_auto')
+    assert.equal(loadConfig(tmp).defaultPermission, 'safe_auto')
+
+    // Simulate settings.set failure -> bridge.setPermission returns ok: false and does NOT mutate config.json
+    host.respond('settings.set', () => {
+      throw new Error('host refused write')
+    })
+    const failRes = (await worker.request('bridge.setPermission', { permission: 'full_access' })) as {
+      ok: boolean
+      error?: string
+    }
+    assert.equal(failRes.ok, false)
+    assert.ok(failRes.error && failRes.error.includes('host refused write'))
+    assert.equal(loadConfig(tmp).defaultPermission, 'safe_auto')
+    await worker.deactivate()
+  } finally {
+    if (prevStateDir === undefined) delete process.env.GEMINI_BRIDGE_STATE_DIR
+    else process.env.GEMINI_BRIDGE_STATE_DIR = prevStateDir
+    if (prevDisable === undefined) delete process.env.GEMINI_BRIDGE_DISABLE_TIMER
+    else process.env.GEMINI_BRIDGE_DISABLE_TIMER = prevDisable
+    rmSync(tmp, { recursive: true, force: true })
+  }
 })

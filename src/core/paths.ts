@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -62,6 +62,48 @@ export function sanitizeId(raw: string): string {
     throw new Error(`非法 ID: ${raw}`)
   }
   return cleaned
+}
+
+export function findBinaryInPath(
+  binName: string,
+  extraCandidates: readonly string[] = [],
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  for (const cand of extraCandidates) {
+    if (cand && existsSync(cand)) return cand
+  }
+  const exts =
+    process.platform === 'win32'
+      ? ['', '.cmd', '.exe', '.bat']
+      : ['']
+  const pathEnv = env.PATH || ''
+  for (const dir of pathEnv.split(path.delimiter)) {
+    const trimmed = dir.trim()
+    if (!trimmed) continue
+    for (const ext of exts) {
+      const candidate = path.join(trimmed, `${binName}${ext}`)
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  return null
+}
+
+export function resolveOrcaBin(env: NodeJS.ProcessEnv = process.env): string {
+  const fromEnv = env.ORCA_CLI_COMMAND?.trim()
+  if (fromEnv) return fromEnv
+  const macBundled = '/Applications/Orca.app/Contents/Resources/bin/orca'
+  const extra = process.platform === 'darwin' ? [macBundled] : []
+  return findBinaryInPath('orca', extra, env) ?? 'orca'
+}
+
+export function resolveEgoBrowserBin(env: NodeJS.ProcessEnv = process.env): string {
+  const home = os.homedir()
+  const extra = [
+    path.join(home, '.local', 'bin', 'ego-browser'),
+    '/opt/homebrew/bin/ego-browser',
+    '/usr/local/bin/ego-browser',
+  ]
+  return findBinaryInPath('ego-browser', extra, env) ?? 'ego-browser'
 }
 
 export function ensureStateDirs(stateDir?: string): string {

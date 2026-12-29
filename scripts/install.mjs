@@ -55,6 +55,9 @@ function linkBinary(name, src) {
       console.log(`✓ 已就绪: ${dest} -> ${src}`)
       return
     }
+    if (!stat?.isSymbolicLink()) {
+      throw new Error(`拒绝覆盖非软链接文件: ${dest}（请先手动移走后再安装）`)
+    }
     unlinkSync(dest)
   }
   symlinkSync(src, dest)

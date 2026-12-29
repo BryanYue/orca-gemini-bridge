@@ -6,8 +6,9 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { configFromPluginSettings, isPermissionLevel, loadConfig, saveConfig } from './core/config.ts'
 import { runDoctor } from './core/doctor.ts'
 import { readResultText } from './core/handoff.ts'
+import { isBridgeLanguage, t } from './core/i18n.ts'
 import { BridgeOrchestrator } from './core/orchestrator.ts'
-import { ensureStateDirs } from './core/paths.ts'
+import { ensureStateDirs, resolveOrcaBin } from './core/paths.ts'
 import {
   buildSnapshot,
   ensureSlotsLocked,
@@ -37,29 +38,20 @@ const BOT_NAMES_TTL_MS = 60_000
 const DEFAULT_STREAM_CHUNK_BYTES = 36_000
 const MIN_STREAM_CHUNK_BYTES = 4_096
 const MAX_STREAM_CHUNK_BYTES = 64_000
-const MAX_FULL_EXPORT_BYTES = 60 * 1024 * 1024
+const MAX_FULL_EXPORT_BYTES = 512 * 1024
 export const PANEL_PREVIEW_MAX_CHARS = 500
 export const PANEL_MAX_TASKS = 25
 
 let activeTimer: ReturnType<typeof setInterval> | null = null
 let activeDisposables: { dispose(): void }[] = []
 let lastPostedFingerprint = ''
+let lastStatusBarJson = ''
 let notifiedApprovals = new Set<string>()
 let syncing = false
 let lastPruneAt = 0
 let cachedTelemetry: BridgeTelemetryView | null = null
 let cachedPluginKey: string | null = null
 let cachedBotNames: { names: Set<string>; sampledAt: number } | null = null
-
-function resolveOrcaBin(): string {
-  const fromEnv = process.env.ORCA_CLI_COMMAND?.trim()
-  if (fromEnv) return fromEnv
-  const macBundled = '/Applications/Orca.app/Contents/Resources/bin/orca'
-  if (process.platform === 'darwin' && existsSync(macBundled)) {
-    return macBundled
-  }
-  return 'orca'
-}
 
 async function openPluginPanel(
   logFn: (msg: string) => void,
@@ -142,6 +134,7 @@ function copyTextToClipboard(text: string): Promise<boolean> {
         if (process.platform === 'linux') {
           try {
             const wl = spawn('wl-copy', [], { stdio: ['pipe', 'ignore', 'ignore'] })
+            wl.stdin.on('error', () => {})
             wl.on('error', () => resolve(false))
             wl.on('close', (code) => resolve(code === 0))
             wl.stdin.write(text)
@@ -153,6 +146,7 @@ function copyTextToClipboard(text: string): Promise<boolean> {
         }
         resolve(false)
       })
+      child.stdin.on('error', () => {})
       child.on('close', (code) => resolve(code === 0))
       child.stdin.write(text)
       child.stdin.end()
@@ -202,9 +196,9 @@ async function getBotNames(logFn: (msg: string) => void): Promise<Set<string>> {
     cachedBotNames = { names, sampledAt: now }
   } catch (err) {
     logFn(`bot list skipped: ${err instanceof Error ? err.message : String(err)}`)
-    if (cachedBotNames) return cachedBotNames.names
+    cachedBotNames = { names: cachedBotNames?.names ?? names, sampledAt: now }
   }
-  return names
+  return cachedBotNames.names
 }
 
 async function openBotChat(
@@ -385,6 +379,7 @@ export function snapshotToView(
   return {
     updatedAt: snap.updatedAt,
     config: {
+      language: snap.config.language,
       defaultPermission: snap.config.defaultPermission,
       defaultModel: snap.config.defaultModel,
       defaultThinkingLevel: snap.config.defaultThinkingLevel,
@@ -446,7 +441,6 @@ function buildStateFingerprint(view: BridgeStateView): string {
     ]),
     slots: view.slots.map((s) => [s.id, s.status, s.currentTaskId, s.convTitle, s.lastError]),
     doctorAt: view.doctor?.checkedAt ?? 0,
-    telemetryAt: view.telemetry?.sampledAt ?? 0,
   })
 }
 
@@ -463,46 +457,80 @@ async function syncSettingsToDisk(orca: OrcaWorkerApi): Promise<void> {
   }
 }
 
+const SYNCED_SETTING_KEYS = new Set([
+  'language',
+  'defaultPermission',
+  'defaultModel',
+  'defaultThinkingLevel',
+  'modelMenuKeywords',
+  'maxAppSlots',
+  'maxWebSlots',
+  'approvalTimeoutMin',
+  'webEnabled',
+  'webAllowOverflow',
+  'egoServerName',
+  'systemNotifications',
+])
+
+async function syncSettingKeyToDisk(orca: OrcaWorkerApi, key: string): Promise<void> {
+  if (!SYNCED_SETTING_KEYS.has(key)) return
+  try {
+    const val = await orca.settings.get(key)
+    if (val === undefined) return
+    const next = saveConfig({ [key]: val })
+    if (key === 'maxAppSlots' || key === 'maxWebSlots') {
+      await ensureSlotsLocked(next)
+    }
+  } catch (err) {
+    orca.log(`syncSettingKeyToDisk(${key}) failed: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
 async function updateStatusBarAndNotifications(
   orca: OrcaWorkerApi,
   view: BridgeStateView,
 ): Promise<void> {
+  const s = t(view.config.language ?? 'zh')
   const { needsApproval, running, appBusy, appTotal, webBusy, webTotal } = view.counts
   const statusParams =
     needsApproval > 0
       ? {
           id: STATUS_BAR_ID,
-          text: `Gemini 待审批 (${needsApproval})`,
+          text: s.statusBarApproval(needsApproval),
           icon: 'warning' as const,
           tone: 'warning' as const,
-          tooltip: `有 ${needsApproval} 个任务等待在 Gemini 中确认，点击打开任务面板`,
+          tooltip: s.statusBarApprovalTooltip(needsApproval),
         }
       : running > 0
         ? {
             id: STATUS_BAR_ID,
-            text: `Gemini 运行中 (${running})`,
+            text: s.statusBarRunning(running),
             icon: 'activity' as const,
             tone: 'accent' as const,
             tooltip: `App ${appBusy}/${appTotal} · Web ${webBusy}/${webTotal}`,
           }
         : {
             id: STATUS_BAR_ID,
-            text: 'Gemini 空闲',
+            text: s.statusBarIdle,
             icon: 'bot' as const,
             tone: 'neutral' as const,
             tooltip: `App 0/${appTotal} · Web 0/${webTotal}`,
           }
 
-  try {
-    await orca.host.call('statusBar.update', statusParams)
-  } catch (err) {
-    orca.log(`statusBar.update skipped: ${err instanceof Error ? err.message : String(err)}`)
+  const nextStatusJson = JSON.stringify(statusParams)
+  if (nextStatusJson !== lastStatusBarJson) {
+    try {
+      await orca.host.call('statusBar.update', statusParams)
+      lastStatusBarJson = nextStatusJson
+    } catch (err) {
+      orca.log(`statusBar.update skipped: ${err instanceof Error ? err.message : String(err)}`)
+    }
   }
 
   const activeApprovalKeys = new Set(
     view.tasks
-      .filter((t) => t.status === 'needs_approval')
-      .map((t) => `${t.id}:${t.approvalRequiredAt ?? 0}`),
+      .filter((tItem) => tItem.status === 'needs_approval')
+      .map((tItem) => `${tItem.id}:${tItem.approvalRequiredAt ?? 0}`),
   )
   for (const key of notifiedApprovals) {
     if (!activeApprovalKeys.has(key)) {
@@ -517,13 +545,14 @@ async function updateStatusBarAndNotifications(
     const key = `${task.id}:${task.approvalRequiredAt ?? 0}`
     if (notifiedApprovals.has(key)) continue
     notifiedApprovals.add(key)
+    const prompt = task.approvalPrompt ?? s.notifyApprovalFallback
     try {
       await orca.host.call('notifications.show', {
-        title: `Gemini 任务等待审批：${task.title}`,
+        title: s.notifyApprovalTitle(task.title),
         body:
           view.config.approvalTimeoutMin > 0
-            ? `${task.approvalPrompt ?? '请切到 Gemini.app 确认操作'}（超过 ${view.config.approvalTimeoutMin} 分钟将自动中止）`
-            : `${task.approvalPrompt ?? '请切到 Gemini.app 确认操作'}（已关闭自动止损，将保留进度等待确认）`,
+            ? s.notifyApprovalWithTimeout(prompt, view.config.approvalTimeoutMin)
+            : s.notifyApprovalNoTimeout(prompt),
       })
     } catch (err) {
       orca.log(`notifications.show skipped: ${err instanceof Error ? err.message : String(err)}`)
@@ -533,8 +562,9 @@ async function updateStatusBarAndNotifications(
 
 export function readTaskResultRobust(
   taskId: string,
-  opts?: { offset?: number; maxBytes?: number; full?: boolean },
+  opts?: { offset?: number; maxBytes?: number; full?: boolean; currentTurnOnly?: boolean },
 ): BridgeReadResultOutput {
+  const s = t(loadConfig().language)
   const task = loadTask(taskId)
   if (!task) {
     return {
@@ -547,7 +577,7 @@ export function readTaskResultRobust(
       nextOffset: 0,
       hasMore: false,
       path: null,
-      error: `未找到任务：${taskId}`,
+      error: s.workerTaskNotFound(taskId),
     }
   }
 
@@ -556,13 +586,13 @@ export function readTaskResultRobust(
 
   if (task.resultPath && existsSync(task.resultPath) && safeFileSize(task.resultPath) > 0) {
     chosenPath = task.resultPath
-  } else {
+  } else if (!opts?.currentTurnOnly) {
     for (let i = task.followups.length - 1; i >= 0; i--) {
       const fp = task.followups[i].resultPath
       if (!fp || fp === task.resultPath || !existsSync(fp)) continue
       if (safeFileSize(fp) > 0) {
         chosenPath = fp
-        fallbackMessage = '当前轮尚未写入 result.md，已展示最近一轮历史结果'
+        fallbackMessage = s.workerFallbackHistoryMsg
         break
       }
     }
@@ -579,7 +609,7 @@ export function readTaskResultRobust(
       nextOffset: 0,
       hasMore: false,
       path: task.resultPath,
-      message: 'result.md 尚未生成或为空',
+      message: s.emptyResultFallback,
     }
   }
 
@@ -596,7 +626,7 @@ export function readTaskResultRobust(
         nextOffset: 0,
         hasMore: true,
         path: chosenPath,
-        error: '结果文件超过 60 MiB 导出上限，请点击「打开结果」或「复制路径」直接查看源文件',
+        error: s.workerFullExportTooLarge,
       }
     }
     const content = readResultText(chosenPath)
@@ -632,20 +662,24 @@ export function readTaskResultRobust(
 function getOrSampleTelemetry(
   snap: BridgeSnapshot,
   force = false,
-): BridgeTelemetryView {
-  const now = Date.now()
-  if (force || !cachedTelemetry || now - cachedTelemetry.sampledAt >= TELEMETRY_TTL_MS) {
-    cachedTelemetry = collectResourceTelemetry({
-      tasks: snap.tasks,
-      skipProcessScan: process.env.GEMINI_BRIDGE_DISABLE_TIMER === '1',
-    })
+): BridgeTelemetryView | null {
+  if (!force && cachedTelemetry) {
+    return cachedTelemetry
   }
+  if (!force && !cachedTelemetry) {
+    return null
+  }
+  cachedTelemetry = collectResourceTelemetry({
+    tasks: snap.tasks,
+    skipProcessScan: process.env.GEMINI_BRIDGE_DISABLE_TIMER === '1',
+  })
   return cachedTelemetry
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
   ensureStateDirs()
   lastPostedFingerprint = ''
+  lastStatusBarJson = ''
   notifiedApprovals = new Set<string>()
   activeDisposables = []
   lastPruneAt = 0
@@ -680,20 +714,21 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   activeDisposables.push(
     orca.panels.handle('bridge.getState', async () => {
-      return readCurrentView(false)
+      return readCurrentView(!cachedTelemetry)
     }),
   )
 
   activeDisposables.push(
     orca.panels.handle('bridge.refresh', async () => {
-      await syncSettingsToDisk(orca)
       return pushState(true, true)
     }),
   )
 
   activeDisposables.push(
-    orca.panels.handle('bridge.focusGemini', async () => {
-      return appDriver.focusWindow()
+    orca.panels.handle('bridge.focusGemini', async (input) => {
+      const taskId = input?.taskId
+      const convTitle = taskId ? (loadTask(taskId)?.convTitle ?? null) : null
+      return appDriver.focusWindow(convTitle)
     }),
   )
 
@@ -888,14 +923,37 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   activeDisposables.push(
     orca.panels.handle('bridge.setPermission', async ({ permission }) => {
-      if (isPermissionLevel(permission)) {
-        saveConfig({ defaultPermission: permission })
-        try {
-          await orca.settings.set('defaultPermission', permission)
-        } catch (err) {
-          orca.log(`settings.set skipped: ${err instanceof Error ? err.message : String(err)}`)
-        }
+      const s = t(loadConfig().language)
+      if (!isPermissionLevel(permission)) {
+        return { ok: false, state: readCurrentView(false), error: s.workerSettingUpdateFailed('invalid permission') }
       }
+      try {
+        await orca.settings.set('defaultPermission', permission)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        orca.log(`settings.set(defaultPermission) failed: ${msg}`)
+        return { ok: false, state: readCurrentView(false), error: s.workerSettingUpdateFailed(msg) }
+      }
+      saveConfig({ defaultPermission: permission })
+      const state = await pushState(true, false)
+      return { ok: true, state }
+    }),
+  )
+
+  activeDisposables.push(
+    orca.panels.handle('bridge.setLanguage', async ({ language }) => {
+      const s = t(loadConfig().language)
+      if (!isBridgeLanguage(language)) {
+        return { ok: false, state: readCurrentView(false), error: s.workerSettingUpdateFailed('invalid language') }
+      }
+      try {
+        await orca.settings.set('language', language)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        orca.log(`settings.set(language) failed: ${msg}`)
+        return { ok: false, state: readCurrentView(false), error: s.workerSettingUpdateFailed(msg) }
+      }
+      saveConfig({ language })
       const state = await pushState(true, false)
       return { ok: true, state }
     }),
@@ -933,36 +991,62 @@ export default function activate(orca: OrcaWorkerApi): void {
   activeDisposables.push(
     orca.commands.register('gemini-bridge.openPanel', async () => {
       const view = await pushState(true, true)
+      const s = t(view.config.language ?? 'zh')
       const opened = await openPluginPanel((m) => orca.log(m))
       if (!opened.ok) {
-        return `未能打开「Gemini 任务」面板：${opened.error ?? '未知错误'}（请确认已打开任意工作区）`
+        return s.workerOpenPanelFailed(opened.error ?? s.unknownError)
       }
-      return `Gemini Bridge：App ${view.counts.appBusy}/${view.counts.appTotal} · Web ${view.counts.webBusy}/${view.counts.webTotal} · 待审批 ${view.counts.needsApproval}`
+      return s.workerOpenPanelSummary(
+        view.counts.appBusy,
+        view.counts.appTotal,
+        view.counts.webBusy,
+        view.counts.webTotal,
+        view.counts.needsApproval,
+      )
     }),
   )
 
   activeDisposables.push(
     orca.commands.register('gemini-bridge.runDoctor', async () => {
       const report = runDoctor()
+      const s = t(loadConfig().language)
       await pushState(true, true)
-      return report.ok ? '环境自检通过' : '环境自检发现待处理项，请在侧边栏查看'
+      return report.ok ? s.workerDoctorOk : s.workerDoctorWarn
     }),
   )
 
   activeDisposables.push(
     orca.commands.register('gemini-bridge.focusGemini', async () => {
+      const s = t(loadConfig().language)
       const res = await appDriver.focusWindow()
-      return res.ok ? '已切到 Gemini.app' : `切换失败：${res.error ?? '未知错误'}`
+      return res.ok ? s.workerFocusOk : s.workerFocusFailed(res.error ?? s.unknownError)
     }),
   )
 
   activeDisposables.push(
-    orca.settings.onDidChange(() => {
-      void syncSettingsToDisk(orca).then(() => pushState(true, false))
+    orca.settings.onDidChange((change) => {
+      const key = change && typeof change === 'object' && 'key' in change ? String(change.key) : ''
+      if (key) {
+        void syncSettingKeyToDisk(orca, key)
+          .then(() => pushState(true, false))
+          .catch((err) => {
+            orca.log(`onDidChange failed: ${err instanceof Error ? err.message : String(err)}`)
+          })
+      } else {
+        void syncSettingsToDisk(orca)
+          .then(() => pushState(true, false))
+          .catch((err) => {
+            orca.log(`onDidChange failed: ${err instanceof Error ? err.message : String(err)}`)
+          })
+      }
     }),
   )
 
-  void syncSettingsToDisk(orca).then(() => pushState(true, true))
+  void syncSettingsToDisk(orca)
+    .then(() => pushState(true, true))
+    .catch((err) => {
+      orca.log(`initial sync failed: ${err instanceof Error ? err.message : String(err)}`)
+    })
 
   if (process.env.GEMINI_BRIDGE_DISABLE_TIMER !== '1') {
     const maybePrune = () => {
@@ -978,9 +1062,13 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (syncing) return
       syncing = true
       maybePrune()
-      void pushState(false, false).finally(() => {
-        syncing = false
-      })
+      void pushState(false, false)
+        .catch((err) => {
+          orca.log(`timer pushState failed: ${err instanceof Error ? err.message : String(err)}`)
+        })
+        .finally(() => {
+          syncing = false
+        })
     }, POLL_INTERVAL_MS)
   }
 }

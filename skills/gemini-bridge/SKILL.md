@@ -31,9 +31,9 @@ description: 通过 gemini-bridge MCP 按三档分诊规则将合适的个人任
 - 当前默认并发上限：**App 5 槽 + 网页版 5 槽 = 10 槽**（可在 Orca Settings 调整 `1–10`）。并发派发时不要超过当前可用槽位上限。
 - 派发：`dispatch(brief, dir?, target?, mode?, work_type?, model?, effort?, permission_cap?, allow_web_fallback?, wait_seconds?, background?)`
   - **禁止尝试提权**：`permission_cap` 只能等于或低于用户设置档位（`ask` / `safe_auto` / `full_access`）。
-  - 默认短等 `120s`：返回 `status: "running"` 时**切勿重派**，稍后调 `status(task_id=...)` 回收。
+  - 默认短等 `45s`：返回 `status: "running"` 时**切勿重派**，稍后调 `status(task_id=...)` 回收。
   - 返回 `status: "needs_approval"` 时提醒用户在 Orca 侧边栏点击「切去 Gemini 审批」。
 - 追问：`followup(task_id, text, work_type?, model?, effort?)`（网页版自动带前序结论新开会话并保留短标题，避免多轮卡转）。
 - 取消：`cancel(task_id)` 释放槽位。
-- **Lead Bot / 编排协调者**：需要并行收发编排邮件的协调者会话，调用 `dispatch` / `followup` 时优先传 `background: true`（或较短 `wait_seconds`），避免同步等待 `120s` 阻塞其他 worker 协作，稍后用 `status(task_id=...)` 回收。
+- **Lead Bot / 编排协调者**：需要并行收发编排邮件的协调者会话，调用 `dispatch` / `followup` 时优先传 `background: true`（或较短 `wait_seconds`），避免同步等待 `45s` 阻塞其他 worker 协作，稍后用 `status(task_id=...)` 回收。
 - **目录边界**：禁止把 `~/.orca/bots/*` 目录作为 `target="app"` 的 `dir`（应传具体代码仓/worktree 目录或走网页版）。

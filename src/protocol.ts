@@ -1,4 +1,6 @@
 // Shared panel <-> worker contract (zero Node imports so panel.tsx runs safely in Orca UI runtime).
+import type { BridgeLanguage } from './core/i18n.ts'
+export type { BridgeLanguage }
 export type BridgePermission = 'ask' | 'safe_auto' | 'full_access'
 export type BridgeModel = 'auto' | 'fast' | 'thinking' | 'pro'
 export type BridgeThinkingLevel = 'low' | 'medium' | 'high' | 'xhigh'
@@ -16,6 +18,7 @@ export type BridgeSlotStatus = 'uninitialized' | 'idle' | 'busy' | 'needs_approv
 export type BridgeDoctorStatus = 'ok' | 'warn' | 'fail'
 
 export interface BridgeConfigView {
+  language?: BridgeLanguage
   defaultPermission: BridgePermission
   defaultModel: BridgeModel
   defaultThinkingLevel: BridgeThinkingLevel
@@ -177,7 +180,7 @@ declare module 'orca' {
   interface PluginRequests {
     'bridge.getState': { output: BridgeStateView }
     'bridge.refresh': { output: BridgeStateView }
-    'bridge.focusGemini': { output: { ok: boolean; error?: string } }
+    'bridge.focusGemini': { input: { taskId?: string } | undefined; output: { ok: boolean; error?: string } }
     'bridge.focusCaller': {
       input: { taskId: string }
       output: {
@@ -200,11 +203,12 @@ declare module 'orca' {
       output: { ok: boolean; result: BridgePruneOutput; state: BridgeStateView; error?: string }
     }
     'bridge.cancelTask': { input: { taskId: string }; output: { ok: boolean; state: BridgeStateView; error?: string } }
-    'bridge.setPermission': { input: { permission: BridgePermission }; output: { ok: boolean; state: BridgeStateView } }
+    'bridge.setPermission': { input: { permission: BridgePermission }; output: { ok: boolean; state: BridgeStateView; error?: string } }
+    'bridge.setLanguage': { input: { language: BridgeLanguage }; output: { ok: boolean; state: BridgeStateView; error?: string } }
     'bridge.runDoctor': { output: BridgeStateView }
     'bridge.releaseSlot': { input: { slotId: string }; output: { ok: boolean; state: BridgeStateView; error?: string } }
     'bridge.readResult': {
-      input: { taskId: string; offset?: number; maxBytes?: number; full?: boolean }
+      input: { taskId: string; offset?: number; maxBytes?: number; full?: boolean; currentTurnOnly?: boolean }
       output: BridgeReadResultOutput
     }
   }

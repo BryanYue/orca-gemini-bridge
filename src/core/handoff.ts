@@ -1,6 +1,7 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { StringDecoder } from 'node:string_decoder'
 import { atomicWriteFile } from './config.ts'
 import { ensureGitExclude } from './git-exclude.ts'
 import { ensureStateDirs, getTaskFilesRoot, sanitizeId } from './paths.ts'
@@ -49,6 +50,17 @@ export interface TaskFiles {
   resultPath: string
 }
 
+function assertNoSymlinkPath(targetPath: string): void {
+  try {
+    if (lstatSync(targetPath).isSymbolicLink()) {
+      throw new Error(`拒绝访问软链接路径：${targetPath}`)
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return
+    throw err
+  }
+}
+
 export function prepareAppTaskFiles(
   projectDir: string,
   taskId: string,
@@ -56,15 +68,20 @@ export function prepareAppTaskFiles(
 ): TaskFiles {
   const safeId = sanitizeId(taskId)
   ensureGitExclude(projectDir, `${HANDOFF_DIR_NAME}/`)
-  const taskDir = path.join(projectDir, HANDOFF_DIR_NAME, safeId)
+  const handoffRoot = path.join(projectDir, HANDOFF_DIR_NAME)
+  const taskDir = path.join(handoffRoot, safeId)
+  const briefPath = path.join(taskDir, 'brief.md')
+  const resultPath = path.join(taskDir, 'result.md')
+  assertNoSymlinkPath(handoffRoot)
+  assertNoSymlinkPath(taskDir)
   mkdirSync(taskDir, { recursive: true, mode: 0o700 })
   try {
     chmodSync(taskDir, 0o700)
   } catch {
     // ignore
   }
-  const briefPath = path.join(taskDir, 'brief.md')
-  const resultPath = path.join(taskDir, 'result.md')
+  assertNoSymlinkPath(briefPath)
+  assertNoSymlinkPath(resultPath)
   atomicWriteFile(briefPath, briefText.endsWith('\n') ? briefText : `${briefText}\n`, 0o600)
   return { taskDir, briefPath, resultPath }
 }
@@ -91,7 +108,20 @@ export function checkResultDone(resultPath: string): { done: boolean; lastLine: 
   try {
     const stat = statSync(resultPath)
     if (!stat.isFile()) return { done: false, lastLine: '' }
-    const text = readFileSync(resultPath, 'utf8')
+    const tailBytes = 4096
+    let text = ''
+    if (stat.size > tailBytes) {
+      const fd = openSync(resultPath, 'r')
+      try {
+        const buf = Buffer.alloc(tailBytes)
+        const bytesRead = readSync(fd, buf, 0, tailBytes, stat.size - tailBytes)
+        text = buf.subarray(0, bytesRead).toString('utf8')
+      } finally {
+        closeSync(fd)
+      }
+    } else {
+      text = readFileSync(resultPath, 'utf8')
+    }
     const lines = text
       .split(/\r?\n/)
       .map((line) => line.trim())
@@ -115,9 +145,30 @@ export function readResultText(resultPath: string): string {
 }
 
 export function readResultPreview(resultPath: string, maxChars = 4000): string {
-  const text = readResultText(resultPath)
-  if (text.length <= maxChars) return text
-  return `${text.slice(0, maxChars)}\n\n…（内容已截断，完整结果见 result.md）`
+  if (!resultPath || !existsSync(resultPath)) return ''
+  try {
+    const stat = statSync(resultPath)
+    if (!stat.isFile() || stat.size === 0) return ''
+    const headBytes = maxChars * 4 + 256
+    if (stat.size <= headBytes) {
+      const text = readFileSync(resultPath, 'utf8')
+      if (text.length <= maxChars) return text
+      return `${text.slice(0, maxChars)}\n\n…（内容已截断，完整结果见 result.md）`
+    }
+    const fd = openSync(resultPath, 'r')
+    try {
+      const buf = Buffer.alloc(headBytes)
+      const bytesRead = readSync(fd, buf, 0, headBytes, 0)
+      const decoder = new StringDecoder('utf8')
+      const text = decoder.write(buf.subarray(0, bytesRead))
+      if (text.length <= maxChars) return `${text}\n\n…（内容已截断，完整结果见 result.md）`
+      return `${text.slice(0, maxChars)}\n\n…（内容已截断，完整结果见 result.md）`
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return ''
+  }
 }
 
 export function getFileMtimeMs(filePath: string): number {
@@ -176,7 +227,7 @@ export function buildWebInitialPrompt(briefText: string): string {
   return [
     briefText.trim(),
     '',
-    '请直接给出结构清晰、可直接落地的中文回复（纯文本/Markdown，不需要操作本地文件）。',
+    '请直接给出结构清晰、可直接落地的回复（与任务书使用同一语言，纯文本/Markdown，不需要操作本地文件）。',
   ].join('\n')
 }
 
@@ -197,7 +248,7 @@ export function buildWebFollowupPrompt(
       '',
       `追问要求：${followupText.trim()}`,
       '',
-      '请直接给出结构清晰、可直接落地的中文回复（纯文本/Markdown，不需要操作本地文件）。',
+      '请直接给出结构清晰、可直接落地的回复（与任务书使用同一语言，纯文本/Markdown，不需要操作本地文件）。',
     ].join('\n')
   }
   return [
@@ -212,6 +263,6 @@ export function buildWebFollowupPrompt(
     '',
     `基于以上内容继续回答：${followupText.trim()}`,
     '',
-    '请直接给出结构清晰、可直接落地的中文回复（纯文本/Markdown，不需要操作本地文件）。',
+    '请直接给出结构清晰、可直接落地的回复（与任务书使用同一语言，纯文本/Markdown，不需要操作本地文件）。',
   ].join('\n')
 }

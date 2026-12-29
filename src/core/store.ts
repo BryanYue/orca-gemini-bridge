@@ -1,6 +1,7 @@
 import {
   appendFileSync,
   existsSync,
+  lstatSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -480,7 +481,12 @@ export function pruneHistory(options: PruneOptions = {}): PruneResult {
 
   let prunedWebDirs = 0
   for (const dir of webDirsToDelete) {
-    if (!existsSync(dir)) continue
+    try {
+      const st = lstatSync(dir)
+      if (st.isSymbolicLink() || !st.isDirectory()) continue
+    } catch {
+      continue
+    }
     prunedWebDirs += 1
     if (!dryRun) {
       try {
@@ -493,7 +499,14 @@ export function pruneHistory(options: PruneOptions = {}): PruneResult {
 
   let prunedAppDirs = 0
   for (const dir of appDirsToDelete) {
-    if (!existsSync(dir)) continue
+    try {
+      const parentSt = lstatSync(path.dirname(dir))
+      const st = lstatSync(dir)
+      if (parentSt.isSymbolicLink() || !parentSt.isDirectory()) continue
+      if (st.isSymbolicLink() || !st.isDirectory()) continue
+    } catch {
+      continue
+    }
     prunedAppDirs += 1
     if (!dryRun) {
       try {

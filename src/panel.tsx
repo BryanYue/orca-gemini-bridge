@@ -31,6 +31,7 @@ import {
   update,
   type PanelContext,
 } from 'orca'
+import { t, type BridgeLanguage, type UiStrings } from './core/i18n.ts'
 import type {
   BridgeDoctorStatus,
   BridgePermission,
@@ -47,7 +48,9 @@ const MAX_STREAM_CHUNKS = 24
 const STREAM_PAGE_BYTES = 36_000
 const STREAM_LIVE_MAX_BYTES = 64_000
 const STREAM_WINDOW_MAX_BYTES = 200_000
-const MAX_CACHED_RESULTS = 10
+const EXPORT_MAX_BYTES = 10 * 1024 * 1024
+const EXPORT_MAX_MB = 10
+const EXPORT_PAGE_BYTES = 64_000
 
 export function willNextPageReplaceWindow(
   chunksBytes: number,
@@ -110,11 +113,17 @@ function shortenHomePath(filePath: string): string {
   return filePath.replace(/^\/(?:Users|home)\/[^/]+\//, '~/')
 }
 
-const PERMISSION_OPTIONS = [
-  { value: 'ask', label: '请求批准' },
-  { value: 'safe_auto', label: '替我批准' },
-  { value: 'full_access', label: '完全访问' },
-]
+function getCurrentLang(): BridgeLanguage {
+  return read(bridgeState)?.config.language === 'en' ? 'en' : 'zh'
+}
+
+function getPermissionOptions(s: UiStrings) {
+  return [
+    { value: 'ask', label: s.permissionAsk },
+    { value: 'safe_auto', label: s.permissionSafeAuto },
+    { value: 'full_access', label: s.permissionFullAccess },
+  ]
+}
 
 function utf8ByteLength(str: string): number {
   let bytes = 0
@@ -243,43 +252,42 @@ export function splitMarkdownChunks(
   return { chunks, truncated: false, openFence }
 }
 
-function permissionLabel(perm: BridgePermission): string {
-  if (perm === 'ask') return '请求批准'
-  if (perm === 'full_access') return '完全访问'
-  return '替我批准'
+function permissionLabel(perm: BridgePermission, s: UiStrings): string {
+  if (perm === 'ask') return s.permissionAsk
+  if (perm === 'full_access') return s.permissionFullAccess
+  return s.permissionSafeAuto
 }
 
-function targetLabel(task: Pick<BridgeTaskView, 'target' | 'slotId' | 'webMode'>): string {
+function targetLabel(task: Pick<BridgeTaskView, 'target' | 'slotId' | 'webMode'>, s: UiStrings): string {
   if (task.target === 'web') {
     const idx = task.slotId?.split('-')[1]
-    const modeTag = task.webMode === 'task' ? '网页任务' : '网页版'
-    return idx ? `${modeTag} #${idx}` : modeTag
+    return task.webMode === 'task' ? s.targetWebTask(idx) : s.targetWebChat(idx)
   }
   const idx = task.slotId?.split('-')[1]
-  return idx ? `App 槽#${idx}` : 'App'
+  return s.targetAppSlot(idx)
 }
 
-function taskStatusMeta(status: BridgeTaskView['status']): {
+function taskStatusMeta(status: BridgeTaskView['status'], s: UiStrings): {
   label: string
   tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
 } {
-  if (status === 'needs_approval') return { label: '待审批', tone: 'warning' }
-  if (status === 'running') return { label: '进行中', tone: 'accent' }
-  if (status === 'queued') return { label: '排队中', tone: 'neutral' }
-  if (status === 'done') return { label: '已完成', tone: 'success' }
-  if (status === 'cancelled') return { label: '已停止', tone: 'neutral' }
-  return { label: '失败', tone: 'danger' }
+  if (status === 'needs_approval') return { label: s.statusNeedsApproval, tone: 'warning' }
+  if (status === 'running') return { label: s.statusRunning, tone: 'accent' }
+  if (status === 'queued') return { label: s.statusQueued, tone: 'neutral' }
+  if (status === 'done') return { label: s.statusDone, tone: 'success' }
+  if (status === 'cancelled') return { label: s.statusCancelled, tone: 'neutral' }
+  return { label: s.statusFailed, tone: 'danger' }
 }
 
-function slotStatusMeta(status: BridgeSlotStatus): {
+function slotStatusMeta(status: BridgeSlotStatus, s: UiStrings): {
   label: string
   tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
 } {
-  if (status === 'idle') return { label: '空闲', tone: 'success' }
-  if (status === 'busy') return { label: '忙碌', tone: 'accent' }
-  if (status === 'needs_approval') return { label: '待审批', tone: 'warning' }
-  if (status === 'error') return { label: '异常', tone: 'danger' }
-  return { label: '待初始化', tone: 'neutral' }
+  if (status === 'idle') return { label: s.slotIdle, tone: 'success' }
+  if (status === 'busy') return { label: s.slotBusy, tone: 'accent' }
+  if (status === 'needs_approval') return { label: s.slotNeedsApproval, tone: 'warning' }
+  if (status === 'error') return { label: s.slotError, tone: 'danger' }
+  return { label: s.slotUninitialized, tone: 'neutral' }
 }
 
 function doctorTone(status: BridgeDoctorStatus): 'success' | 'warning' | 'danger' {
@@ -288,13 +296,14 @@ function doctorTone(status: BridgeDoctorStatus): 'success' | 'warning' | 'danger
   return 'danger'
 }
 
-function doctorLabel(status: BridgeDoctorStatus): string {
-  if (status === 'ok') return '正常'
-  if (status === 'warn') return '待完善'
-  return '缺失'
+function doctorLabel(status: BridgeDoctorStatus, s: UiStrings): string {
+  if (status === 'ok') return s.doctorOk
+  if (status === 'warn') return s.doctorWarn
+  return s.doctorFail
 }
 
 async function refreshAll(): Promise<void> {
+  const s = t(getCurrentLang())
   set(busy, true)
   set(actionFeedback, null)
   try {
@@ -302,7 +311,7 @@ async function refreshAll(): Promise<void> {
     set(initError, null)
     set(bridgeState, next)
   } catch (err) {
-    const msg = `刷新失败：${err instanceof Error ? err.message : String(err)}`
+    const msg = s.refreshFailed(err instanceof Error ? err.message : String(err))
     if (!read(bridgeState)) {
       set(initError, msg)
     } else {
@@ -314,71 +323,98 @@ async function refreshAll(): Promise<void> {
 }
 
 async function handlePermissionChange(nextVal: string): Promise<void> {
+  const s = t(getCurrentLang())
   const permission = nextVal as BridgePermission
   setFeedback(null)
   try {
     const res = await plugin.request('bridge.setPermission', { permission })
     set(bridgeState, res.state)
+    if (!res.ok) {
+      setFeedback(s.permissionChangeFailed(res.error ?? s.unknownError), 'danger')
+    }
   } catch (err) {
-    setFeedback(`切换权限失败：${err instanceof Error ? err.message : String(err)}`, 'danger')
+    setFeedback(s.permissionChangeFailed(err instanceof Error ? err.message : String(err)), 'danger')
   }
 }
 
-async function handleFocusGemini(): Promise<void> {
+async function handleLanguageToggle(): Promise<void> {
+  const current = getCurrentLang()
+  const nextLang: BridgeLanguage = current === 'en' ? 'zh' : 'en'
+  const s = t(current)
   setFeedback(null)
   try {
-    const res = await plugin.request('bridge.focusGemini')
+    const res = await plugin.request('bridge.setLanguage', { language: nextLang })
+    set(bridgeState, res.state)
     if (!res.ok) {
-      setFeedback(`未能切到 Gemini.app：${res.error ?? '未知错误'}`, 'danger')
+      setFeedback(s.languageChangeFailed(res.error ?? s.unknownError), 'danger')
     }
   } catch (err) {
-    setFeedback(`未能切到 Gemini.app：${err instanceof Error ? err.message : String(err)}`, 'danger')
+    setFeedback(s.languageChangeFailed(err instanceof Error ? err.message : String(err)), 'danger')
+  }
+}
+
+async function handleFocusGemini(taskId?: string): Promise<void> {
+  const s = t(getCurrentLang())
+  setFeedback(null)
+  try {
+    const res = taskId
+      ? await plugin.request('bridge.focusGemini', { taskId })
+      : await plugin.request('bridge.focusGemini')
+    if (!res.ok) {
+      setFeedback(s.focusGeminiFailed(res.error ?? s.unknownError), 'danger')
+    }
+  } catch (err) {
+    setFeedback(s.focusGeminiFailed(err instanceof Error ? err.message : String(err)), 'danger')
   }
 }
 
 async function handleFocusCaller(taskId: string): Promise<void> {
+  const s = t(getCurrentLang())
   setFeedback(null)
   try {
     const res = await plugin.request('bridge.focusCaller', { taskId })
     if (res.ok) {
-      setFeedback(res.message ?? '已跳回发起任务的主会话', 'success')
+      setFeedback(res.message ?? s.focusCallerSuccessDefault, 'success')
     } else {
-      setFeedback(res.error ?? '未找到可跳转的主会话', 'danger')
+      setFeedback(res.error ?? s.focusCallerNotFoundDefault, 'danger')
     }
   } catch (err) {
-    setFeedback(`跳回主会话失败：${err instanceof Error ? err.message : String(err)}`, 'danger')
+    setFeedback(s.focusCallerFailed(err instanceof Error ? err.message : String(err)), 'danger')
   }
 }
 
 async function handleOpenResult(taskId: string): Promise<void> {
+  const s = t(getCurrentLang())
   setFeedback(null)
   try {
     const res = await plugin.request('bridge.openResult', { taskId })
     if (res.ok) {
-      setFeedback(res.message ?? '已打开结果文件', 'success')
+      setFeedback(res.message ?? s.openResultSuccessDefault, 'success')
     } else {
-      setFeedback(res.error ?? '打开结果文件失败', 'danger')
+      setFeedback(res.error ?? s.openResultFailed(s.unknownError), 'danger')
     }
   } catch (err) {
-    setFeedback(`打开结果文件失败：${err instanceof Error ? err.message : String(err)}`, 'danger')
+    setFeedback(s.openResultFailed(err instanceof Error ? err.message : String(err)), 'danger')
   }
 }
 
 async function handleCopyPath(taskId: string): Promise<void> {
+  const s = t(getCurrentLang())
   setFeedback(null)
   try {
     const res = await plugin.request('bridge.copyPath', { taskId })
     if (res.ok) {
-      setFeedback(`已复制结果路径：${shortenHomePath(res.path ?? '')}`, 'success')
+      setFeedback(s.copyPathSuccess(shortenHomePath(res.path ?? '')), 'success')
     } else {
-      setFeedback(res.error ?? '复制路径失败', 'danger')
+      setFeedback(res.error ?? s.copyPathFailed(s.unknownError), 'danger')
     }
   } catch (err) {
-    setFeedback(`复制路径失败：${err instanceof Error ? err.message : String(err)}`, 'danger')
+    setFeedback(s.copyPathFailed(err instanceof Error ? err.message : String(err)), 'danger')
   }
 }
 
 async function handlePruneHistory(): Promise<void> {
+  const s = t(getCurrentLang())
   set(busy, true)
   setFeedback(null)
   try {
@@ -386,15 +422,12 @@ async function handlePruneHistory(): Promise<void> {
     set(bridgeState, res.state)
     if (res.ok) {
       const r = res.result
-      setFeedback(
-        `已清理过期历史：任务 ${r.prunedTasks} 条、task-files ${r.prunedWebDirs} 个、项目目录 ${r.prunedAppDirs} 个（保留 ${r.keptTasks} 条）`,
-        'success',
-      )
+      setFeedback(s.pruneSuccess(r.prunedTasks, r.prunedWebDirs, r.prunedAppDirs, r.keptTasks), 'success')
     } else {
-      setFeedback(`清理失败：${res.error ?? '未知错误'}`, 'danger')
+      setFeedback(s.pruneFailed(res.error ?? s.unknownError), 'danger')
     }
   } catch (err) {
-    setFeedback(`清理失败：${err instanceof Error ? err.message : String(err)}`, 'danger')
+    setFeedback(s.pruneFailed(err instanceof Error ? err.message : String(err)), 'danger')
   } finally {
     set(busy, false)
   }
@@ -410,56 +443,50 @@ function handleCollapseResult(taskId: string): void {
 }
 
 async function handleCancelTask(taskId: string): Promise<void> {
+  const s = t(getCurrentLang())
   setFeedback(null)
   try {
     const res = await plugin.request('bridge.cancelTask', { taskId })
     set(bridgeState, res.state)
     if (!res.ok && res.error) {
-      setFeedback(`停止失败：${res.error}`, 'danger')
+      setFeedback(s.cancelFailed(res.error), 'danger')
     }
   } catch (err) {
-    setFeedback(`停止失败：${err instanceof Error ? err.message : String(err)}`, 'danger')
+    setFeedback(s.cancelFailed(err instanceof Error ? err.message : String(err)), 'danger')
   }
 }
 
 async function handleReleaseSlot(slotId: string): Promise<void> {
+  const s = t(getCurrentLang())
   setFeedback(null)
   try {
     const res = await plugin.request('bridge.releaseSlot', { slotId })
     set(bridgeState, res.state)
     if (!res.ok && res.error) {
-      setFeedback(`释放槽位失败：${res.error}`, 'danger')
+      setFeedback(s.releaseSlotFailed(res.error), 'danger')
     }
   } catch (err) {
-    setFeedback(`释放槽位失败：${err instanceof Error ? err.message : String(err)}`, 'danger')
+    setFeedback(s.releaseSlotFailed(err instanceof Error ? err.message : String(err)), 'danger')
   }
 }
 
 async function handleRunDoctor(): Promise<void> {
+  const s = t(getCurrentLang())
   set(busy, true)
   setFeedback(null)
   try {
     const next = await plugin.request('bridge.runDoctor')
     set(bridgeState, next)
   } catch (err) {
-    setFeedback(`体检失败：${err instanceof Error ? err.message : String(err)}`, 'danger')
+    setFeedback(s.doctorFailed(err instanceof Error ? err.message : String(err)), 'danger')
   } finally {
     set(busy, false)
   }
 }
 
 function setTaskResultState(taskId: string, next: ResultLoadState): void {
-  update(resultStates, (prev): Record<string, ResultLoadState> => {
-    const out: Record<string, ResultLoadState> = { ...prev }
-    delete out[taskId]
-    out[taskId] = next
-    const keys = Object.keys(out)
-    while (keys.length > MAX_CACHED_RESULTS) {
-      const oldest = keys.shift()
-      if (oldest) delete out[oldest]
-    }
-    return out
-  })
+  // Keep only a single expanded result so rendered tree stays well below Orca's 512 KiB cap.
+  set(resultStates, { [taskId]: next })
 }
 
 function getFreshResultState(task: BridgeTaskView): ResultLoadState | undefined {
@@ -532,12 +559,13 @@ async function handleLoadFullResult(
         taskFinishedAt: task.finishedAt,
         taskPreviewLen: task.resultPreview.length,
         taskPreviewTail: previewTail,
-        message: res.error ?? '读取结果文件失败',
+        message: res.error ?? t(getCurrentLang()).readResultFailed(t(getCurrentLang()).unknownError),
       })
       return
     }
     const content = res.content ?? ''
     if (!content.trim()) {
+      const s = t(getCurrentLang())
       setTaskResultState(task.id, {
         status: 'empty',
         chunks: [],
@@ -558,8 +586,8 @@ async function handleLoadFullResult(
         taskPreviewTail: previewTail,
         message:
           task.status === 'running'
-            ? '正在等待首段输出写入 result.md，写入后将自动实时展示…'
-            : (res.message ?? 'result.md 尚未生成或为空'),
+            ? s.waitingFirstOutput
+            : (res.message ?? s.emptyResultFallback),
       })
       return
     }
@@ -606,7 +634,7 @@ async function handleLoadFullResult(
       taskFinishedAt: task.finishedAt,
       taskPreviewLen: task.resultPreview.length,
       taskPreviewTail: previewTail,
-      message: `读取结果失败：${err instanceof Error ? err.message : String(err)}`,
+      message: t(getCurrentLang()).readResultFailed(err instanceof Error ? err.message : String(err)),
     })
   }
 }
@@ -641,7 +669,7 @@ async function handleLoadMoreResult(
       setTaskResultState(task.id, {
         ...latest,
         loadingMore: false,
-        message: res.error ?? '继续加载失败',
+        message: res.error ?? t(getCurrentLang()).loadMoreFailed(t(getCurrentLang()).unknownError),
       })
       return
     }
@@ -699,26 +727,53 @@ async function handleLoadMoreResult(
     setTaskResultState(task.id, {
       ...latest,
       loadingMore: false,
-      message: `继续加载失败：${err instanceof Error ? err.message : String(err)}`,
+      message: t(getCurrentLang()).loadMoreFailed(err instanceof Error ? err.message : String(err)),
     })
   }
 }
 
 async function handleExportResult(task: BridgeTaskView): Promise<void> {
-  let content = ''
+  const s = t(getCurrentLang())
+  const parts: string[] = []
+  let offset = 0
+  let totalReadBytes = 0
   try {
-    const res = await plugin.request('bridge.readResult', { taskId: task.id, full: true })
-    if (!res.ok) {
-      setFeedback(res.error ?? '导出前读取失败', 'danger')
-      return
+    while (true) {
+      const res = await plugin.request('bridge.readResult', {
+        taskId: task.id,
+        offset,
+        maxBytes: EXPORT_PAGE_BYTES,
+        currentTurnOnly: true,
+      })
+      if (!res.ok) {
+        setFeedback(s.exportReadFailed(res.error ?? s.unknownError), 'danger')
+        return
+      }
+      if (typeof res.totalBytes === 'number' && res.totalBytes > EXPORT_MAX_BYTES) {
+        setFeedback(s.exportTooLarge(EXPORT_MAX_MB), 'danger')
+        return
+      }
+      const chunk = res.content ?? ''
+      if (chunk) {
+        parts.push(chunk)
+        totalReadBytes += utf8ByteLength(chunk)
+        if (totalReadBytes > EXPORT_MAX_BYTES) {
+          setFeedback(s.exportTooLarge(EXPORT_MAX_MB), 'danger')
+          return
+        }
+      }
+      if (!res.hasMore) break
+      const nextOffset = typeof res.nextOffset === 'number' ? res.nextOffset : offset + utf8ByteLength(chunk)
+      if (nextOffset <= offset) break
+      offset = nextOffset
     }
-    content = res.content ?? ''
   } catch (err) {
-    setFeedback(`导出前读取失败：${err instanceof Error ? err.message : String(err)}`, 'danger')
+    setFeedback(s.exportReadFailed(err instanceof Error ? err.message : String(err)), 'danger')
     return
   }
+  const content = parts.join('')
   if (!content) {
-    setFeedback('当前任务暂无可导出的 result.md 内容', 'neutral')
+    setFeedback(s.exportEmpty, 'neutral')
     return
   }
   try {
@@ -728,12 +783,12 @@ async function handleExportResult(task: BridgeTaskView): Promise<void> {
       data: content,
     })
   } catch (err) {
-    setFeedback(`导出失败：${err instanceof Error ? err.message : String(err)}`, 'danger')
+    setFeedback(s.exportFailed(err instanceof Error ? err.message : String(err)), 'danger')
   }
 }
 
-function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number) {
-  const meta = taskStatusMeta(task.status)
+function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number, s: UiStrings) {
+  const meta = taskStatusMeta(task.status, s)
   const loadState = getFreshResultState(task)
   const ts = task.finishedAt ?? task.startedAt ?? task.createdAt
   const stopLossAt =
@@ -743,10 +798,10 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number) {
 
   const tierLabel = [task.model, task.thinkingLevel].filter(Boolean).join(' / ')
   const modelValue = task.appliedModeLabel
-    ? `${tierLabel || 'auto'} · 实际 ${task.appliedModeLabel}`
+    ? `${tierLabel || 'auto'} · ${s.actualLabel} ${task.appliedModeLabel}`
     : tierLabel
   const callerLabel = task.caller
-    ? `${task.caller.agent ?? 'cli'} · ${task.caller.title || task.caller.repo || '外部 CLI'}`
+    ? `${task.caller.agent ?? 'cli'} · ${task.caller.title || task.caller.repo || s.externalCli}`
     : null
   const jumpKind = task.caller
     ? task.caller.jumpKind !== undefined
@@ -759,23 +814,23 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number) {
     : null
   const canJumpCaller = jumpKind !== null
   const jumpLabel =
-    jumpKind === 'terminal' || jumpKind === 'bot_chat' ? '跳回主会话' : '打开所在工作区'
+    jumpKind === 'terminal' || jumpKind === 'bot_chat' ? s.jumpToSession : s.openWorkspace
   const jumpTooltip =
     jumpKind === 'terminal'
-      ? '聚焦发起任务的终端面板'
+      ? s.jumpTerminalTooltip
       : jumpKind === 'bot_chat'
-        ? `直接切回 ${task.caller?.repo ?? 'Bot'} 的对应支线会话`
-        : '当前发起方为普通聊天会话，将打开其所在工作区'
+        ? s.jumpBotTooltip(task.caller?.repo ?? 'Bot')
+        : s.jumpWorkspaceTooltip
   const kvItems = [
-    { label: '载体', value: targetLabel(task) },
-    ...(modelValue ? [{ label: '模型 / 思考', value: modelValue }] : []),
-    ...(task.workType ? [{ label: '任务档位', value: task.workType }] : []),
-    ...(task.projectName ? [{ label: '项目', value: task.projectName }] : []),
-    ...(callerLabel ? [{ label: '发起会话', value: callerLabel }] : []),
+    { label: s.kvCarrier, value: targetLabel(task, s) },
+    ...(modelValue ? [{ label: s.kvModelEffort, value: modelValue }] : []),
+    ...(task.workType ? [{ label: s.kvWorkType, value: task.workType }] : []),
+    ...(task.projectName ? [{ label: s.kvProject, value: task.projectName }] : []),
+    ...(callerLabel ? [{ label: s.kvCaller, value: callerLabel }] : []),
     ...(task.resultPath
       ? [
           {
-            label: '结果文件',
+            label: s.kvResultFile,
             value: `${shortenHomePath(task.resultPath)}${task.resultBytes > 0 ? ` (${formatBytes(task.resultBytes)})` : ''}`,
             code: true,
           },
@@ -792,39 +847,39 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number) {
     <Collapsible
       key={task.id}
       title={task.title}
-      description={`${targetLabel(task)}${task.projectName ? ` · ${task.projectName}` : ''} · ${meta.label}`}
+      description={`${targetLabel(task, s)}${task.projectName ? ` · ${task.projectName}` : ''} · ${meta.label}`}
       defaultOpen={task.status === 'needs_approval' || task.status === 'running' || Boolean(loadState)}
     >
       <Stack gap="xs">
         <Row gap="xs" align="center" wrap>
           <Badge tone={meta.tone}>{meta.label}</Badge>
-          <Badge tone="neutral">{targetLabel(task)}</Badge>
-          {task.overflowedFromApp ? <Badge tone="accent">已溢出网页版</Badge> : null}
+          <Badge tone="neutral">{targetLabel(task, s)}</Badge>
+          {task.overflowedFromApp ? <Badge tone="accent">{s.overflowedToWeb}</Badge> : null}
           <Text muted size="xs">
             <RelativeTime at={ts} />
           </Text>
         </Row>
 
-        <KeyValue label="任务信息" items={kvItems} />
+        <KeyValue label={s.taskInfoLabel} items={kvItems} />
 
         {task.status === 'needs_approval' ? (
-          <Callout tone="warning" title="等待你在 Gemini 中确认" icon="warning">
+          <Callout tone="warning" title={s.cardApprovalTitle} icon="warning">
             <Stack gap="xs">
-              <Text size="xs">{task.approvalPrompt ?? 'Gemini.app 正在等待操作许可'}</Text>
+              <Text size="xs">{task.approvalPrompt ?? s.cardApprovalFallback}</Text>
               {task.approvalReason ? <Text muted size="xs">{task.approvalReason}</Text> : null}
               {stopLossAt ? (
                 <Text muted size="xs">
-                  自动止损时间：<RelativeTime at={stopLossAt} />
+                  {s.autoStopLossLabel}<RelativeTime at={stopLossAt} />
                 </Text>
               ) : (
-                <Text muted size="xs">已关闭审批自动止损（持续等待人工确认或手动停止）</Text>
+                <Text muted size="xs">{s.noStopLossHint}</Text>
               )}
               <Row gap="xs">
-                <Button tone="warning" size="xs" icon="open-external" onPress={() => void handleFocusGemini()}>
-                  切去 Gemini 审批
+                <Button tone="warning" size="xs" icon="open-external" onPress={() => void handleFocusGemini(task.id)}>
+                  {s.focusGeminiToApprove}
                 </Button>
                 <Button variant="outline" tone="danger" size="xs" icon="stop" onPress={() => void handleCancelTask(task.id)}>
-                  停止任务
+                  {s.stopTask}
                 </Button>
               </Row>
             </Stack>
@@ -834,27 +889,27 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number) {
         {task.status === 'running' || task.status === 'queued' ? (
           <Row gap="xs" align="center" justify="between">
             <Row gap="xs" align="center">
-              <Spinner label="正在执行" labelHidden />
+              <Spinner label={s.runningSpinnerLabel} labelHidden />
               <Text muted size="xs">{task.routedReason}</Text>
             </Row>
             <Button variant="outline" tone="danger" size="xs" icon="stop" onPress={() => void handleCancelTask(task.id)}>
-              停止
+              {s.stop}
             </Button>
           </Row>
         ) : null}
 
         {task.error ? (
-          <Callout tone="danger" title="执行异常" icon="error">
+          <Callout tone="danger" title={s.execErrorTitle} icon="error">
             <Text size="xs">{task.error}</Text>
           </Callout>
         ) : null}
 
         {loadState?.status === 'loading' ? (
           <Box padding="sm" border radius="md" background="card">
-            <Skeleton shape="text" lines={3} label="正在加载完整结果" />
+            <Skeleton shape="text" lines={3} label={s.loadingFullResultLabel} />
           </Box>
         ) : loadState?.status === 'error' ? (
-          <Callout tone="danger" title="完整结果加载失败" icon="error">
+          <Callout tone="danger" title={s.fullResultLoadErrorTitle} icon="error">
             <Text size="xs">{loadState.message}</Text>
           </Callout>
         ) : loadState?.status === 'loaded' ? (
@@ -875,8 +930,8 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number) {
               <Row gap="xs" align="center" justify="between" wrap>
                 <Text muted size="xs">
                   {loadState.windowStartOffset > 0
-                    ? `当前窗口：${formatBytes(loadState.windowStartOffset)}–${formatBytes(loadState.loadedBytes)} / ${formatBytes(loadState.totalBytes)}`
-                    : `已流式加载 ${formatBytes(loadState.loadedBytes)} / ${formatBytes(Math.max(loadState.totalBytes, task.resultBytes))}`}
+                    ? s.windowPrefix(formatBytes(loadState.windowStartOffset), formatBytes(loadState.loadedBytes), formatBytes(loadState.totalBytes))
+                    : s.loadedPrefix(formatBytes(loadState.loadedBytes), formatBytes(Math.max(loadState.totalBytes, task.resultBytes)))}
                 </Text>
                 <Row gap="xs" wrap>
                   {loadState.windowStartOffset > 0 ? (
@@ -887,7 +942,7 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number) {
                       disabled={loadState.loadingMore}
                       onPress={() => void handleLoadFullResult(task)}
                     >
-                      回到开头
+                      {s.backToStart}
                     </Button>
                   ) : null}
                   {loadState.hasMore ? (
@@ -899,10 +954,10 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number) {
                       onPress={() => void handleLoadMoreResult(task, nextReplacesWindow)}
                     >
                       {loadState.loadingMore
-                        ? '加载中…'
+                        ? s.loadingShort
                         : nextReplacesWindow
-                          ? `加载下一段（释放前段 · ${formatBytes(loadState.loadedBytes)} / ${formatBytes(loadState.totalBytes)}）`
-                          : `继续流式加载（已读 ${formatBytes(loadState.loadedBytes)} / ${formatBytes(loadState.totalBytes)}）`}
+                          ? s.loadNextWindowBtn(formatBytes(loadState.loadedBytes), formatBytes(loadState.totalBytes))
+                          : s.loadMoreBtn(formatBytes(loadState.loadedBytes), formatBytes(loadState.totalBytes))}
                     </Button>
                   ) : null}
                 </Row>
@@ -913,7 +968,7 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number) {
           <Stack gap="xs">
             {loadState?.status === 'empty' ? (
               <Callout tone="neutral" icon="info">
-                <Text size="xs">{loadState.message ?? 'result.md 尚未生成或为空'}</Text>
+                <Text size="xs">{loadState.message ?? s.emptyResultFallback}</Text>
               </Callout>
             ) : null}
             {previewSplit.chunks.length > 0 ? (
@@ -926,7 +981,7 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number) {
               </Box>
             ) : loadState?.status !== 'empty' ? (
               <Callout tone="neutral" icon="file-text">
-                <Text muted size="xs">尚无 result.md 内容输出。</Text>
+                <Text muted size="xs">{s.noResultYet}</Text>
               </Callout>
             ) : null}
           </Stack>
@@ -940,7 +995,7 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number) {
               icon="collapse"
               onPress={() => handleCollapseResult(task.id)}
             >
-              收起结果
+              {s.collapseResult}
             </Button>
           ) : (
             <Button
@@ -951,10 +1006,10 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number) {
               onPress={() => void handleLoadFullResult(task)}
             >
               {loadState?.status === 'loading'
-                ? '加载中…'
+                ? s.loadingShort
                 : task.status === 'running'
-                  ? '实时查看输出'
-                  : '加载完整结果'}
+                  ? s.viewLiveOutput
+                  : s.loadFullResult}
             </Button>
           )}
           {canJumpCaller ? (
@@ -975,7 +1030,7 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number) {
               icon="open-external"
               onPress={() => void handleOpenResult(task.id)}
             >
-              打开结果
+              {s.openResult}
             </Button>
           ) : null}
           {task.resultPath ? (
@@ -985,7 +1040,7 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number) {
               icon="copy"
               onPress={() => void handleCopyPath(task.id)}
             >
-              复制路径
+              {s.copyPath}
             </Button>
           ) : null}
           <Button
@@ -994,7 +1049,7 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number) {
             icon="download"
             onPress={() => void handleExportResult(task)}
           >
-            导出完整结果
+            {s.exportFullResult}
           </Button>
         </Row>
       </Stack>
@@ -1002,31 +1057,34 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number) {
   )
 }
 
-function renderSlotsList(slots: BridgeSlotView[]) {
+function renderSlotsList(slots: BridgeSlotView[], s: UiStrings) {
   if (slots.length === 0) {
     return (
       <EmptyState
         icon="layers"
-        title="尚无槽位记录"
-        description="点击右上角刷新按钮同步槽位状态。"
+        title={s.slotsEmptyTitle}
+        description={s.slotsEmptyDesc}
       />
     )
   }
 
   return (
-    <List label="槽位列表">
+    <List label={s.slotsListLabel}>
       {slots.map((slot) => {
-        const meta = slotStatusMeta(slot.status)
+        const meta = slotStatusMeta(slot.status, s)
         const title =
           slot.target === 'app'
-            ? `App 槽位 #${slot.index}`
-            : `网页版槽位 #${slot.index}`
+            ? s.slotAppTitle(slot.index)
+            : s.slotWebTitle(slot.index)
         const descParts = [
           meta.label,
           slot.convTitle ?? slot.taskSpaceName ?? '',
           slot.mountDir ?? '',
           slot.lastError ?? '',
         ].filter((part) => part.length > 0)
+        const canRelease =
+          slot.status === 'error' ||
+          (!slot.currentTaskId && (slot.status === 'busy' || slot.status === 'needs_approval'))
         return (
           <ListItem
             key={slot.id}
@@ -1037,9 +1095,9 @@ function renderSlotsList(slots: BridgeSlotView[]) {
           >
             <Row gap="xs" align="center">
               <Badge tone={meta.tone}>{meta.label}</Badge>
-              {slot.status === 'busy' || slot.status === 'needs_approval' || slot.status === 'error' ? (
+              {canRelease ? (
                 <Button variant="ghost" size="xs" onPress={() => void handleReleaseSlot(slot.id)}>
-                  释放槽位
+                  {s.releaseSlot}
                 </Button>
               ) : null}
             </Row>
@@ -1127,15 +1185,17 @@ export default function Panel() {
   const feedback = read(actionFeedback)
   const feedbackTone = read(actionTone)
   const isBusy = read(busy)
+  const lang: BridgeLanguage = state?.config.language === 'en' ? 'en' : 'zh'
+  const s = t(lang)
 
   if (!state) {
     if (loadErr) {
       return (
-        <Callout tone="danger" title="无法读取 Gemini Bridge 状态" icon="error">
+        <Callout tone="danger" title={s.loadStateErrorTitle} icon="error">
           <Stack gap="xs">
             <Text size="xs">{loadErr}</Text>
             <Button variant="outline" size="xs" icon="refresh" onPress={() => void refreshAll()}>
-              重试
+              {s.retry}
             </Button>
           </Stack>
         </Callout>
@@ -1143,16 +1203,16 @@ export default function Panel() {
     }
     return (
       <Stack gap="md">
-        <Skeleton shape="text" lines={2} label="正在读取 Gemini Bridge 状态" />
-        <Skeleton shape="block" label="正在加载任务列表" />
+        <Skeleton shape="text" lines={2} label={s.loadingStateLabel} />
+        <Skeleton shape="block" label={s.loadingTasksLabel} />
       </Stack>
     )
   }
 
-  const approvalTasks = state.tasks.filter((t) => t.status === 'needs_approval')
-  const activeTasks = state.tasks.filter((t) => t.status === 'running' || t.status === 'queued')
+  const approvalTasks = state.tasks.filter((tItem) => tItem.status === 'needs_approval')
+  const activeTasks = state.tasks.filter((tItem) => tItem.status === 'running' || tItem.status === 'queued')
   const finishedTasks = state.tasks.filter(
-    (t) => t.status === 'done' || t.status === 'failed' || t.status === 'cancelled',
+    (tItem) => tItem.status === 'done' || tItem.status === 'failed' || tItem.status === 'cancelled',
   )
   const expandedFinished = read(showAllFinished)
   const visibleFinished = expandedFinished ? finishedTasks : finishedTasks.slice(0, 12)
@@ -1182,16 +1242,25 @@ export default function Panel() {
         </Row>
         <Row gap="xs" align="center">
           <Select
-            label="默认权限档位"
+            label={s.defaultPermissionLabel}
             labelHidden
             value={state.config.defaultPermission}
-            options={PERMISSION_OPTIONS}
+            options={getPermissionOptions(s)}
             onChange={(val) => void handlePermissionChange(val)}
           />
+          <Button
+            variant="ghost"
+            size="xs"
+            tooltip={s.langToggleTooltip}
+            disabled={isBusy}
+            onPress={() => void handleLanguageToggle()}
+          >
+            {s.langToggleLabel}
+          </Button>
           <IconButton
             icon="refresh"
-            label="刷新状态"
-            tooltip="刷新任务与槽位状态"
+            label={s.refreshLabel}
+            tooltip={s.refreshTooltip}
             variant="ghost"
             size="sm"
             disabled={isBusy}
@@ -1210,7 +1279,7 @@ export default function Panel() {
               icon="close"
               onPress={() => set(actionFeedback, null)}
             >
-              关闭
+              {s.dismiss}
             </Button>
           </Row>
         </Callout>
@@ -1220,23 +1289,23 @@ export default function Panel() {
         <Callout
           tone="warning"
           icon="warning"
-          title={`有 ${approvalTasks.length} 个任务等待你在 Gemini 中确认`}
+          title={s.approvalBannerTitle(approvalTasks.length)}
         >
           <Stack gap="xs">
             <Text size="xs">
-              「{approvalTasks[0].title}」· {approvalTasks[0].approvalPrompt ?? '请确认操作'}
+              {`「${approvalTasks[0].title}」· ${approvalTasks[0].approvalPrompt ?? s.approvalBannerFallback}`}
             </Text>
             <Text muted size="xs">
               {state.config.approvalTimeoutMin > 0
-                ? `超过 ${state.config.approvalTimeoutMin} 分钟未处理将自动中止并返回已有进度。`
-                : '已关闭审批自动止损，任务将持续保留进度等你确认或手动停止。'}
+                ? s.approvalBannerTimeoutHint(state.config.approvalTimeoutMin)
+                : s.approvalBannerNoTimeoutHint}
             </Text>
             <Row gap="xs">
-              <Button tone="warning" size="sm" icon="open-external" onPress={() => void handleFocusGemini()}>
-                切去 Gemini 审批
+              <Button tone="warning" size="sm" icon="open-external" onPress={() => void handleFocusGemini(approvalTasks[0].id)}>
+                {s.focusGeminiToApprove}
               </Button>
               <Button variant="outline" tone="danger" size="sm" icon="stop" onPress={() => void handleCancelTask(approvalTasks[0].id)}>
-                停止任务
+                {s.stopTask}
               </Button>
             </Row>
           </Stack>
@@ -1244,34 +1313,34 @@ export default function Panel() {
       ) : null}
 
       <Tabs
-        label="Gemini Bridge 视图"
+        label={s.tabsAriaLabel}
         value={tab}
         onChange={(nextTab) => {
           set(activeTab, nextTab)
           set(actionFeedback, null)
         }}
       >
-        <Tab value="tasks" label="任务" icon="activity">
+        <Tab value="tasks" label={s.tabTasks} icon="activity">
           <Stack gap="sm">
             {state.tasks.length === 0 ? (
               <EmptyState
                 icon="bot"
-                title="暂无 Gemini 任务"
-                description="在 AGY、Codex 或 Claude 中通过 gemini-bridge MCP 派发，例如：「让 Gemini 调研缓存方案对比」或「给 parser.ts 补单元测试」。"
+                title={s.emptyTasksTitle}
+                description={s.emptyTasksDesc}
               />
             ) : (
               <Stack gap="sm">
                 {approvalTasks.length > 0 ? (
                   <Stack gap="xs">
-                    <Heading level={3}>待审批 ({approvalTasks.length})</Heading>
-                    {approvalTasks.map((t) => renderTaskCard(t, state.config.approvalTimeoutMin))}
+                    <Heading level={3}>{s.sectionNeedsApproval(approvalTasks.length)}</Heading>
+                    {approvalTasks.map((tItem) => renderTaskCard(tItem, state.config.approvalTimeoutMin, s))}
                   </Stack>
                 ) : null}
 
                 {activeTasks.length > 0 ? (
                   <Stack gap="xs">
-                    <Heading level={3}>进行中 ({activeTasks.length})</Heading>
-                    {activeTasks.map((t) => renderTaskCard(t, state.config.approvalTimeoutMin))}
+                    <Heading level={3}>{s.sectionActive(activeTasks.length)}</Heading>
+                    {activeTasks.map((tItem) => renderTaskCard(tItem, state.config.approvalTimeoutMin, s))}
                   </Stack>
                 ) : null}
 
@@ -1279,11 +1348,9 @@ export default function Panel() {
                   <Stack gap="xs">
                     <Separator />
                     <Heading level={3}>
-                      {finishedTasks.length > visibleFinished.length
-                        ? `最近完成 (${visibleFinished.length}/${finishedTasks.length})`
-                        : `最近完成 (${finishedTasks.length})`}
+                      {s.sectionRecent(visibleFinished.length, finishedTasks.length)}
                     </Heading>
-                    {visibleFinished.map((t) => renderTaskCard(t, state.config.approvalTimeoutMin))}
+                    {visibleFinished.map((tItem) => renderTaskCard(tItem, state.config.approvalTimeoutMin, s))}
                     {finishedTasks.length > 12 ? (
                       <Button
                         variant="ghost"
@@ -1292,8 +1359,8 @@ export default function Panel() {
                         onPress={() => set(showAllFinished, !expandedFinished)}
                       >
                         {expandedFinished
-                          ? '收起至最近 12 条'
-                          : `展开其余 ${finishedTasks.length - 12} 条`}
+                          ? s.collapseFinished
+                          : s.showMoreFinished(finishedTasks.length - 12)}
                       </Button>
                     ) : null}
                   </Stack>
@@ -1303,98 +1370,105 @@ export default function Panel() {
           </Stack>
         </Tab>
 
-        <Tab value="slots" label="槽位" icon="layers">
+        <Tab value="slots" label={s.tabSlots} icon="layers">
           <Stack gap="sm">
             <Text muted size="xs">
-              支持 App 与网页版各 1–10 槽（当前合计 {state.counts.appTotal + state.counts.webTotal} 槽），可在 Orca Settings 调整。
+              {s.slotsIntro(state.counts.appTotal + state.counts.webTotal)}
             </Text>
-            {renderSlotsList(state.slots)}
+            {renderSlotsList(state.slots, s)}
           </Stack>
         </Tab>
 
-        <Tab value="safety" label="环境与资源" icon="settings">
+        <Tab value="safety" label={s.tabEnv} icon="settings">
           <Stack gap="sm">
             <Row justify="between" align="center">
-              <Heading level={3}>资源与存储监控</Heading>
+              <Heading level={3}>{s.resourcesHeading}</Heading>
               <Button variant="outline" size="xs" icon="delete" disabled={isBusy} onPress={() => void handlePruneHistory()}>
-                清理过期历史
+                {s.pruneHistory}
               </Button>
             </Row>
 
             {state.telemetry ? (
               <Card
-                title="本机会话内存与磁盘占用"
+                title={s.telemetryCardTitle}
                 description={
                   state.telemetry.memory.available
-                    ? `总内存 RSS ${state.telemetry.memory.totalRssMb} MB（占系统 ${state.telemetry.memory.systemPct}%）· 总磁盘 ${formatBytes(state.telemetry.storage.totalBytes)}`
-                    : `总磁盘 ${formatBytes(state.telemetry.storage.totalBytes)}（当前环境未采集进程 RSS）`
+                    ? s.telemetryDescWithMem(
+                        state.telemetry.memory.totalRssMb,
+                        state.telemetry.memory.systemPct,
+                        formatBytes(state.telemetry.storage.totalBytes),
+                      )
+                    : s.telemetryDescNoMem(formatBytes(state.telemetry.storage.totalBytes))
                 }
               >
                 <Stack gap="xs">
                   <KeyValue
-                    label="内存与存储明细"
+                    label={s.telemetryKvLabel}
                     items={[
                       ...(state.telemetry.memory.available
                         ? [
                             {
                               label: 'Gemini.app',
-                              value: `${state.telemetry.memory.geminiAppMb} MB（${state.telemetry.memory.geminiAppProcs} 进程）`,
+                              value: `${state.telemetry.memory.geminiAppMb} MB（${s.procCount(state.telemetry.memory.geminiAppProcs)}）`,
                             },
                             {
                               label: 'ego-browser',
-                              value: `${state.telemetry.memory.egoBrowserMb} MB（${state.telemetry.memory.egoBrowserProcs} 进程）`,
+                              value: `${state.telemetry.memory.egoBrowserMb} MB（${s.procCount(state.telemetry.memory.egoBrowserProcs)}）`,
                             },
                             {
-                              label: 'MCP 常驻',
-                              value: `${state.telemetry.memory.mcpServersMb} MB（${state.telemetry.memory.mcpServerCount} 实例）`,
+                              label: s.memMcpLabel,
+                              value: `${state.telemetry.memory.mcpServersMb} MB（${s.instanceCount(state.telemetry.memory.mcpServerCount)}）`,
                             },
                             {
-                              label: '后台轮询',
-                              value: `${state.telemetry.memory.pollersMb} MB（${state.telemetry.memory.pollerCount} 进程）`,
+                              label: s.memPollersLabel,
+                              value: `${state.telemetry.memory.pollersMb} MB（${s.procCount(state.telemetry.memory.pollerCount)}）`,
                             },
                           ]
                         : []),
                       {
                         label: 'tasks/',
-                        value: `${state.telemetry.storage.tasksCount} 条 · ${formatBytes(state.telemetry.storage.tasksBytes)}`,
+                        value: s.storageTasksVal(state.telemetry.storage.tasksCount, formatBytes(state.telemetry.storage.tasksBytes)),
                       },
                       {
                         label: 'task-files/',
-                        value: `${state.telemetry.storage.taskFilesDirs} 目录 · ${formatBytes(state.telemetry.storage.taskFilesBytes)}`,
+                        value: s.storageDirsVal(state.telemetry.storage.taskFilesDirs, formatBytes(state.telemetry.storage.taskFilesBytes)),
                       },
                       {
                         label: 'events.jsonl',
                         value: `${formatBytes(state.telemetry.storage.eventsBytes)} / ${formatBytes(state.telemetry.storage.eventsLimitBytes)}`,
                       },
                       {
-                        label: '项目 .gemini-bridge/',
-                        value: `${state.telemetry.storage.projectHandoffDirs} 项目 · ${formatBytes(state.telemetry.storage.projectHandoffBytes)}`,
+                        label: s.storageProjectsLabel,
+                        value: s.storageProjectsVal(
+                          state.telemetry.storage.projectHandoffDirs,
+                          formatBytes(state.telemetry.storage.projectHandoffBytes),
+                        ),
                       },
                     ]}
                   />
                   <Progress
-                    label={`events.jsonl 轮转水位（${eventsPctText}）`}
+                    label={s.eventsRotationLabel(eventsPctText)}
                     value={eventsPctNum}
                   />
                   <Text muted size="xs">
-                    默认保留最近 14 天且最多 200 条终态任务；events.jsonl 满 5 MB 自动轮转。
+                    {s.retentionHint}
                   </Text>
                 </Stack>
               </Card>
             ) : (
               <EmptyState
                 icon="gauge"
-                title="暂无资源采样"
-                description="点击右上角刷新按钮采样进程内存与磁盘占用。"
+                title={s.telemetryEmptyTitle}
+                description={s.telemetryEmptyDesc}
               />
             )}
 
             <Separator />
 
             <Row justify="between" align="center">
-              <Heading level={3}>环境自检</Heading>
+              <Heading level={3}>{s.doctorHeading}</Heading>
               <Button variant="outline" size="xs" icon="refresh" disabled={isBusy} onPress={() => void handleRunDoctor()}>
-                重新检查
+                {s.rerunDoctor}
               </Button>
             </Row>
 
@@ -1403,7 +1477,7 @@ export default function Panel() {
                 {state.doctor.items.map((item) => (
                   <Card key={item.id} title={item.label} description={item.detail}>
                     <Stack gap="xs">
-                      <Badge tone={doctorTone(item.status)}>{doctorLabel(item.status)}</Badge>
+                      <Badge tone={doctorTone(item.status)}>{doctorLabel(item.status, s)}</Badge>
                       {item.steps.map((step, sIdx) => (
                         <Text key={`${item.id}-${sIdx}`} muted size="xs">{step}</Text>
                       ))}
@@ -1414,39 +1488,40 @@ export default function Panel() {
             ) : (
               <EmptyState
                 icon="settings"
-                title="尚未运行体检"
-                description="点击「重新检查」核实 Gemini.app 关联目录、后台驱动权限与槽位状态。"
+                title={s.doctorEmptyTitle}
+                description={s.doctorEmptyDesc}
               />
             )}
 
             <Separator />
 
-            <Card title="安全策略与默认档位">
+            <Card title={s.safetyCardTitle}>
               <Stack gap="xs">
                 <KeyValue
-                  label="当前策略"
+                  label={s.safetyKvLabel}
                   items={[
-                    { label: '默认权限', value: permissionLabel(state.config.defaultPermission) },
-                    { label: '默认模型', value: state.config.defaultModel },
-                    { label: '默认思考', value: state.config.defaultThinkingLevel },
+                    { label: s.kvDefaultPermission, value: permissionLabel(state.config.defaultPermission, s) },
+                    { label: s.kvLanguage, value: lang === 'en' ? s.languageValueEn : s.languageValueZh },
+                    { label: s.kvDefaultModel, value: state.config.defaultModel },
+                    { label: s.kvDefaultEffort, value: state.config.defaultThinkingLevel },
                     ...(state.config.modelMenuKeywords
-                      ? [{ label: '菜单关键词', value: state.config.modelMenuKeywords }]
+                      ? [{ label: s.kvModelMenuKeywords, value: state.config.modelMenuKeywords }]
                       : []),
-                    { label: '并发槽位', value: `App ${state.config.maxAppSlots} + Web ${state.config.maxWebSlots}` },
+                    { label: s.kvSlotLimits, value: `App ${state.config.maxAppSlots} + Web ${state.config.maxWebSlots}` },
                     {
-                      label: '审批止损',
+                      label: s.kvApprovalTimeout,
                       value:
                         state.config.approvalTimeoutMin > 0
-                          ? `${state.config.approvalTimeoutMin} 分钟`
-                          : '已关闭（持续等待）',
+                          ? s.approvalTimeoutMinVal(state.config.approvalTimeoutMin)
+                          : s.approvalTimeoutOff,
                     },
                     ...(state.doctor?.connectedFolders?.length
-                      ? [{ label: '已关联目录', value: state.doctor.connectedFolders.join(', ') }]
+                      ? [{ label: s.kvConnectedFolders, value: state.doctor.connectedFolders.join(', ') }]
                       : []),
                   ]}
                 />
                 <Text muted size="xs">
-                  打开 Orca 设置 → 插件 → Gemini Bridge 可调整模型档位、权限与并发上限。默认权限为请求批准（ask），自动放行（safe_auto / full_access）需手动开启；主控 Agent 只能降权，不能越权提权。
+                  {s.safetyFooter}
                 </Text>
               </Stack>
             </Card>

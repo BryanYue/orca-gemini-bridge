@@ -277,11 +277,13 @@ export class BridgeOrchestrator {
                 preferredMountDir.startsWith(`${s.mountDir}/`)),
           )
         }
+        const isCompatibleFallback = (s: SlotRecord): boolean =>
+          target !== 'app' || !s.mountDir || !isPinnedAppSlotTitle(s.convTitle)
         if (!picked) {
-          picked = slots.find((s) => isUsable(s) && s.status === 'idle')
+          picked = slots.find((s) => isUsable(s) && isCompatibleFallback(s) && s.status === 'idle')
         }
         if (!picked) {
-          picked = slots.find((s) => isUsable(s))
+          picked = slots.find((s) => isUsable(s) && isCompatibleFallback(s))
         }
         if (!picked) return null
 
@@ -361,6 +363,20 @@ export class BridgeOrchestrator {
         const slot = slots.find((s) => s.id === slotId)
         if (!slot) {
           throw new BridgeError('slot_not_found', `未找到槽位：${slotId}`)
+        }
+        if (slot.currentTaskId) {
+          const owner = loadTask(slot.currentTaskId, this.stateDir)
+          if (
+            owner &&
+            (owner.status === 'queued' ||
+              owner.status === 'running' ||
+              owner.status === 'needs_approval')
+          ) {
+            throw new BridgeError(
+              'slot_busy',
+              `槽位 ${slotId} 正被活跃任务 ${owner.id} 占用，请先停止对应任务后再释放`,
+            )
+          }
         }
         slot.currentTaskId = null
         slot.leasePid = null
@@ -606,43 +622,96 @@ export class BridgeOrchestrator {
           permission: task.permissionEffective,
         })
 
-        if (!res.ok) {
-          task.status = 'failed'
-          task.error = res.error ?? '向 Gemini.app 派发失败'
-          task.reason = res.maybeSent ? 'maybe_sent' : 'dispatch_failed'
-          task.maybeSent = Boolean(res.maybeSent)
-          task.finishedAt = this.now()
-          saveTask(task, this.stateDir)
-          await this.releaseSlotInternal(
-            slot.id,
-            res.maybeSent ? task.error : null,
-            !res.maybeSent,
-            task.id,
-          )
-          appendEvent(
-            { ts: this.now(), taskId, kind: 'task_failed', message: task.error },
-            this.stateDir,
-          )
-          return task
-        }
+        const commit = await withLock(
+          'slots',
+          () => {
+            const freshTask = loadTask(task.id, this.stateDir)
+            const freshSlots = loadSlots(this.stateDir)
+            const freshSlot = freshSlots.find((s) => s.id === slot.id)
+            if (
+              !freshTask ||
+              freshTask.status === 'cancelled' ||
+              freshTask.status === 'failed' ||
+              freshTask.status === 'done' ||
+              !freshSlot ||
+              freshSlot.currentTaskId !== task.id
+            ) {
+              return {
+                task: freshTask ?? task,
+                aborted: true,
+                stopSlot: res.ok
+                  ? {
+                      ...slot,
+                      convId: res.convId ?? task.convId,
+                      convTitle: res.convTitle ?? task.convTitle,
+                      mountDir: task.mountDir,
+                    }
+                  : null,
+              }
+            }
+            const nowDone = this.now()
+            if (!res.ok) {
+              freshTask.status = 'failed'
+              freshTask.error = res.error ?? '向 Gemini.app 派发失败'
+              freshTask.reason = res.maybeSent ? 'maybe_sent' : 'dispatch_failed'
+              freshTask.maybeSent = Boolean(res.maybeSent)
+              freshTask.finishedAt = nowDone
+              saveTask(freshTask, this.stateDir)
+              if (res.maybeSent) {
+                freshSlot.currentTaskId = null
+                freshSlot.leasePid = null
+                freshSlot.leaseStartedAt = null
+                freshSlot.status = 'error'
+                freshSlot.lastError = freshTask.error
+              } else {
+                freshSlot.currentTaskId = null
+                freshSlot.leasePid = null
+                freshSlot.leaseStartedAt = null
+                freshSlot.status = 'idle'
+                if (!isPinnedAppSlotTitle(freshSlot.convTitle)) {
+                  freshSlot.convTitle = null
+                  freshSlot.convId = null
+                  freshSlot.mountDir = null
+                }
+                freshSlot.lastError = null
+              }
+              freshSlot.updatedAt = nowDone
+              saveSlots(freshSlots, this.stateDir)
+              appendEvent(
+                { ts: nowDone, taskId: freshTask.id, kind: 'task_failed', message: freshTask.error },
+                this.stateDir,
+              )
+              return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
+            }
 
-        task.status = 'running'
-        task.startedAt = this.now()
-        task.convId = res.convId ?? task.convId
-        task.convTitle = res.convTitle ?? task.convTitle
-        saveTask(task, this.stateDir)
-        await this.updateSlot(slot.id, {
-          status: 'busy',
-          convId: task.convId,
-          convTitle: task.convTitle,
-          mountDir: task.mountDir,
-          currentTaskId: task.id,
-        })
-        appendEvent(
-          { ts: this.now(), taskId, kind: 'task_started', message: `已投递至 Gemini.app (${slot.id})` },
-          this.stateDir,
+            freshTask.status = 'running'
+            freshTask.startedAt = nowDone
+            freshTask.convId = res.convId ?? freshTask.convId
+            freshTask.convTitle = res.convTitle ?? freshTask.convTitle
+            saveTask(freshTask, this.stateDir)
+            freshSlot.status = 'busy'
+            freshSlot.convId = freshTask.convId
+            freshSlot.convTitle = freshTask.convTitle
+            freshSlot.mountDir = freshTask.mountDir
+            freshSlot.currentTaskId = freshTask.id
+            freshSlot.updatedAt = nowDone
+            saveSlots(freshSlots, this.stateDir)
+            appendEvent(
+              { ts: nowDone, taskId: freshTask.id, kind: 'task_started', message: `已投递至 Gemini.app (${slot.id})` },
+              this.stateDir,
+            )
+            return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
+          },
+          { stateDir: this.stateDir, label: `dispatch-commit-${task.id}` },
         )
-        return task
+        if (commit.aborted && commit.stopSlot) {
+          try {
+            await this.appDriver.stopTask(commit.stopSlot)
+          } catch {
+            // best-effort stop after concurrent cancel
+          }
+        }
+        return commit.task
       }
 
       // Web carrier (chat or task mode)
@@ -662,55 +731,95 @@ export class BridgeOrchestrator {
         timeoutSec,
       })
 
-      if (!res.ok) {
-        task.status = 'failed'
-        task.reason = res.needsLogin ? 'needs_login' : 'dispatch_failed'
-        task.error = res.error ?? '向 Gemini 网页版派发失败'
-        task.finishedAt = this.now()
-        saveTask(task, this.stateDir)
-        await this.releaseSlotInternal(slot.id, null, true, task.id)
-        appendEvent(
-          { ts: this.now(), taskId, kind: 'task_failed', message: task.error },
-          this.stateDir,
-        )
-        return task
-      }
+      const webCommit = await withLock(
+        'slots',
+        () => {
+          const freshTask = loadTask(task.id, this.stateDir)
+          const freshSlots = loadSlots(this.stateDir)
+          const freshSlot = freshSlots.find((s) => s.id === slot.id)
+          if (
+            !freshTask ||
+            freshTask.status === 'cancelled' ||
+            freshTask.status === 'failed' ||
+            freshTask.status === 'done' ||
+            !freshSlot ||
+            freshSlot.currentTaskId !== task.id
+          ) {
+            return {
+              task: freshTask ?? task,
+              aborted: true,
+              stopSlot: res.ok && !res.done
+                ? { ...slot, taskSpaceName: res.taskSpaceName ?? slot.taskSpaceName }
+                : null,
+            }
+          }
+          const nowDone = this.now()
+          if (!res.ok) {
+            freshTask.status = 'failed'
+            freshTask.reason = res.needsLogin ? 'needs_login' : 'dispatch_failed'
+            freshTask.error = res.error ?? '向 Gemini 网页版派发失败'
+            freshTask.finishedAt = nowDone
+            saveTask(freshTask, this.stateDir)
+            freshSlot.currentTaskId = null
+            freshSlot.leasePid = null
+            freshSlot.leaseStartedAt = null
+            freshSlot.status = 'idle'
+            freshSlot.lastError = null
+            freshSlot.updatedAt = nowDone
+            saveSlots(freshSlots, this.stateDir)
+            appendEvent(
+              { ts: nowDone, taskId: freshTask.id, kind: 'task_failed', message: freshTask.error },
+              this.stateDir,
+            )
+            return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
+          }
 
-      if (res.taskSpaceName) {
-        task.taskSpaceName = res.taskSpaceName
-      }
-      if (res.convUrl) {
-        task.convId = res.convUrl
-      }
-      if (res.appliedModeLabel) {
-        task.appliedModeLabel = res.appliedModeLabel
-      }
+          if (res.taskSpaceName) freshTask.taskSpaceName = res.taskSpaceName
+          if (res.convUrl) freshTask.convId = res.convUrl
+          if (res.appliedModeLabel) freshTask.appliedModeLabel = res.appliedModeLabel
 
-      if (res.done && typeof res.responseText === 'string') {
-        atomicWriteFile(task.resultPath, `${res.responseText.trim()}\n`, 0o600)
-        task.resultPreview = readResultPreview(task.resultPath)
-        task.status = 'done'
-        task.startedAt = now
-        task.finishedAt = this.now()
-        saveTask(task, this.stateDir)
-        await this.releaseSlotInternal(slot.id, null, true, task.id)
-        appendEvent(
-          { ts: this.now(), taskId, kind: 'task_done', message: `网页版任务完成：「${task.title}」` },
-          this.stateDir,
-        )
-        return task
-      }
+          if (res.done && typeof res.responseText === 'string') {
+            atomicWriteFile(freshTask.resultPath, `${res.responseText.trim()}\n`, 0o600)
+            freshTask.resultPreview = readResultPreview(freshTask.resultPath)
+            freshTask.status = 'done'
+            freshTask.startedAt = now
+            freshTask.finishedAt = nowDone
+            saveTask(freshTask, this.stateDir)
+            freshSlot.currentTaskId = null
+            freshSlot.leasePid = null
+            freshSlot.leaseStartedAt = null
+            freshSlot.status = 'idle'
+            freshSlot.lastError = null
+            freshSlot.updatedAt = nowDone
+            saveSlots(freshSlots, this.stateDir)
+            appendEvent(
+              { ts: nowDone, taskId: freshTask.id, kind: 'task_done', message: `网页版任务完成：「${freshTask.title}」` },
+              this.stateDir,
+            )
+            return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
+          }
 
-      task.status = 'running'
-      task.startedAt = this.now()
-      saveTask(task, this.stateDir)
-      await this.updateSlot(slot.id, {
-        status: 'busy',
-        taskSpaceName: task.taskSpaceName,
-        convId: task.convId,
-        currentTaskId: task.id,
-      })
-      return task
+          freshTask.status = 'running'
+          freshTask.startedAt = nowDone
+          saveTask(freshTask, this.stateDir)
+          freshSlot.status = 'busy'
+          freshSlot.taskSpaceName = freshTask.taskSpaceName
+          freshSlot.convId = freshTask.convId
+          freshSlot.currentTaskId = freshTask.id
+          freshSlot.updatedAt = nowDone
+          saveSlots(freshSlots, this.stateDir)
+          return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
+        },
+        { stateDir: this.stateDir, label: `dispatch-commit-${task.id}` },
+      )
+      if (webCommit.aborted && webCommit.stopSlot) {
+        try {
+          await this.webDriver.stopTask(webCommit.stopSlot, config.egoServerName)
+        } catch {
+          // best-effort stop after concurrent cancel
+        }
+      }
+      return webCommit.task
     } catch (err) {
       if (
         savedTask &&
@@ -938,21 +1047,65 @@ export class BridgeOrchestrator {
           isFollowup: true,
           permission: activeTask.permissionEffective,
         })
-        if (!res.ok) {
-          activeTask.status = 'failed'
-          activeTask.error = res.error ?? '追问投递失败'
-          activeTask.reason = res.maybeSent ? 'maybe_sent' : 'dispatch_failed'
-          activeTask.maybeSent = Boolean(res.maybeSent)
-          activeTask.finishedAt = this.now()
-          saveTask(activeTask, this.stateDir)
-          await this.releaseSlotInternal(
-            slot.id,
-            res.maybeSent ? activeTask.error : null,
-            !res.maybeSent,
-            activeTask.id,
-          )
+        const fuCommit = await withLock(
+          'slots',
+          () => {
+            const freshTask = loadTask(activeTask.id, this.stateDir)
+            const freshSlots = loadSlots(this.stateDir)
+            const freshSlot = freshSlots.find((s) => s.id === slot.id)
+            if (
+              !freshTask ||
+              freshTask.status === 'cancelled' ||
+              freshTask.status === 'failed' ||
+              freshTask.status === 'done' ||
+              !freshSlot ||
+              freshSlot.currentTaskId !== activeTask.id
+            ) {
+              return {
+                task: freshTask ?? activeTask,
+                aborted: true,
+                stopSlot: res.ok ? { ...slot, convId: res.convId ?? slot.convId, convTitle: res.convTitle ?? slot.convTitle } : null,
+              }
+            }
+            if (!res.ok) {
+              const nowFail = this.now()
+              freshTask.status = 'failed'
+              freshTask.error = res.error ?? '追问投递失败'
+              freshTask.reason = res.maybeSent ? 'maybe_sent' : 'dispatch_failed'
+              freshTask.maybeSent = Boolean(res.maybeSent)
+              freshTask.finishedAt = nowFail
+              saveTask(freshTask, this.stateDir)
+              freshSlot.currentTaskId = null
+              freshSlot.leasePid = null
+              freshSlot.leaseStartedAt = null
+              if (res.maybeSent) {
+                freshSlot.status = 'error'
+                freshSlot.lastError = freshTask.error
+              } else {
+                freshSlot.status = 'idle'
+                if (!isPinnedAppSlotTitle(freshSlot.convTitle)) {
+                  freshSlot.convTitle = null
+                  freshSlot.convId = null
+                  freshSlot.mountDir = null
+                }
+                freshSlot.lastError = null
+              }
+              freshSlot.updatedAt = nowFail
+              saveSlots(freshSlots, this.stateDir)
+              return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
+            }
+            return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
+          },
+          { stateDir: this.stateDir, label: `followup-commit-${activeTask.id}` },
+        )
+        if (fuCommit.aborted && fuCommit.stopSlot) {
+          try {
+            await this.appDriver.stopTask(fuCommit.stopSlot)
+          } catch {
+            // best-effort stop after concurrent cancel
+          }
         }
-        return activeTask
+        return fuCommit.task
       }
 
       // Web followup ALWAYS opens a fresh clean session with prior context to avoid Gemini Web multi-turn SPA stalls.
@@ -970,29 +1123,75 @@ export class BridgeOrchestrator {
         egoServerName: reserved.config.egoServerName,
         timeoutSec: Math.max(60, Math.round((req.timeoutMin ?? 45) * 60)),
       })
-      if (!res.ok) {
-        activeTask.status = 'failed'
-        activeTask.error = res.error ?? '网页版追问失败'
-        activeTask.finishedAt = this.now()
-        saveTask(activeTask, this.stateDir)
-        await this.releaseSlotInternal(slot.id, null, true, activeTask.id)
-        return activeTask
-      }
-      if (res.taskSpaceName) activeTask.taskSpaceName = res.taskSpaceName
-      if (res.convUrl) activeTask.convId = res.convUrl
-      if (res.appliedModeLabel) activeTask.appliedModeLabel = res.appliedModeLabel
+      const webFuCommit = await withLock(
+        'slots',
+        () => {
+          const freshTask = loadTask(activeTask.id, this.stateDir)
+          const freshSlots = loadSlots(this.stateDir)
+          const freshSlot = freshSlots.find((s) => s.id === slot.id)
+          if (
+            !freshTask ||
+            freshTask.status === 'cancelled' ||
+            freshTask.status === 'failed' ||
+            freshTask.status === 'done' ||
+            !freshSlot ||
+            freshSlot.currentTaskId !== activeTask.id
+          ) {
+            return {
+              task: freshTask ?? activeTask,
+              aborted: true,
+              stopSlot: res.ok && !res.done
+                ? { ...slot, taskSpaceName: res.taskSpaceName ?? slot.taskSpaceName }
+                : null,
+            }
+          }
+          const nowFu = this.now()
+          if (!res.ok) {
+            freshTask.status = 'failed'
+            freshTask.error = res.error ?? '网页版追问失败'
+            freshTask.finishedAt = nowFu
+            saveTask(freshTask, this.stateDir)
+            freshSlot.currentTaskId = null
+            freshSlot.leasePid = null
+            freshSlot.leaseStartedAt = null
+            freshSlot.status = 'idle'
+            freshSlot.lastError = null
+            freshSlot.updatedAt = nowFu
+            saveSlots(freshSlots, this.stateDir)
+            return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
+          }
+          if (res.taskSpaceName) freshTask.taskSpaceName = res.taskSpaceName
+          if (res.convUrl) freshTask.convId = res.convUrl
+          if (res.appliedModeLabel) freshTask.appliedModeLabel = res.appliedModeLabel
 
-      if (res.done && typeof res.responseText === 'string') {
-        atomicWriteFile(activeTask.resultPath, `${res.responseText.trim()}\n`, 0o600)
-        activeTask.resultPreview = readResultPreview(activeTask.resultPath)
-        activeTask.status = 'done'
-        activeTask.finishedAt = this.now()
-        saveTask(activeTask, this.stateDir)
-        await this.releaseSlotInternal(slot.id, null, true, activeTask.id)
-      } else {
-        saveTask(activeTask, this.stateDir)
+          if (res.done && typeof res.responseText === 'string') {
+            atomicWriteFile(freshTask.resultPath, `${res.responseText.trim()}\n`, 0o600)
+            freshTask.resultPreview = readResultPreview(freshTask.resultPath)
+            freshTask.status = 'done'
+            freshTask.finishedAt = nowFu
+            saveTask(freshTask, this.stateDir)
+            freshSlot.currentTaskId = null
+            freshSlot.leasePid = null
+            freshSlot.leaseStartedAt = null
+            freshSlot.status = 'idle'
+            freshSlot.lastError = null
+            freshSlot.updatedAt = nowFu
+            saveSlots(freshSlots, this.stateDir)
+          } else {
+            saveTask(freshTask, this.stateDir)
+          }
+          return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
+        },
+        { stateDir: this.stateDir, label: `followup-commit-${activeTask.id}` },
+      )
+      if (webFuCommit.aborted && webFuCommit.stopSlot) {
+        try {
+          await this.webDriver.stopTask(webFuCommit.stopSlot, reserved.config.egoServerName)
+        } catch {
+          // best-effort stop after concurrent cancel
+        }
       }
-      return activeTask
+      return webFuCommit.task
     } catch (err) {
       await withLock(
         'slots',
@@ -1121,9 +1320,10 @@ export class BridgeOrchestrator {
         ...slot,
         mountDir: slot.mountDir ?? task.mountDir,
       }
+      const livePerm = resolveEffectivePermission(config.defaultPermission, task.permissionRequested)
       const pollRes = await this.appDriver.poll(
         pollSlot,
-        task.permissionEffective,
+        livePerm.effective,
         task.projectDir,
       )
       const outcome = await withLock(
@@ -1150,6 +1350,14 @@ export class BridgeOrchestrator {
           const now = this.now()
           let taskDirty = false
           let slotsDirty = false
+          if (
+            freshTask.permissionEffective !== livePerm.effective ||
+            freshTask.permissionClamped !== livePerm.clamped
+          ) {
+            freshTask.permissionEffective = livePerm.effective
+            freshTask.permissionClamped = livePerm.clamped
+            taskDirty = true
+          }
           if (pollRes.convTitle && pollRes.convTitle !== freshTask.convTitle) {
             freshTask.convTitle = pollRes.convTitle
             freshSlot.convTitle = pollRes.convTitle
@@ -1180,14 +1388,19 @@ export class BridgeOrchestrator {
             const firstApproval = freshTask.status !== 'needs_approval'
             const nextPrompt = pollRes.approvalPrompt ?? 'Gemini.app 正在等待操作确认'
             const nextReason = pollRes.approvalReason ?? '需要人工审批'
+            const promptChanged =
+              !firstApproval && freshTask.approvalPrompt !== null && freshTask.approvalPrompt !== nextPrompt
             if (
               firstApproval ||
               freshTask.approvalRequiredAt === null ||
-              freshTask.approvalPrompt !== nextPrompt ||
+              promptChanged ||
               freshTask.approvalReason !== nextReason
             ) {
               freshTask.status = 'needs_approval'
-              freshTask.approvalRequiredAt = freshTask.approvalRequiredAt ?? now
+              freshTask.approvalRequiredAt =
+                firstApproval || promptChanged || freshTask.approvalRequiredAt === null
+                  ? now
+                  : freshTask.approvalRequiredAt
               freshTask.approvalPrompt = nextPrompt
               freshTask.approvalReason = nextReason
               taskDirty = true
@@ -1236,7 +1449,7 @@ export class BridgeOrchestrator {
             return { task: freshTask, stopSlot: null as SlotRecord | null }
           }
 
-          if (freshTask.status === 'needs_approval' && !pollRes.needsApproval) {
+          if (freshTask.status === 'needs_approval' && pollRes.reachable && !pollRes.needsApproval) {
             freshTask.status = 'running'
             freshTask.approvalRequiredAt = null
             freshTask.approvalPrompt = null
@@ -1383,12 +1596,29 @@ export class BridgeOrchestrator {
 
   async pollUntilSettled(taskId: string, timeoutMin = 45): Promise<TaskRecord> {
     const config = loadConfig(this.stateDir)
+    const initialResultPath = loadTask(taskId, this.stateDir)?.resultPath ?? null
     let lastTick = this.now()
     let deadline = lastTick + Math.max(1, timeoutMin) * 60 * 1000
     while (true) {
-      const task = await this.pollOnce(taskId)
+      let task: TaskRecord | null = null
+      try {
+        task = await this.pollOnce(taskId)
+      } catch (err) {
+        if (err instanceof BridgeError && err.code === 'task_not_found') {
+          throw err
+        }
+        const tickNow = this.now()
+        if (tickNow >= deadline) {
+          throw err
+        }
+        await this.sleep(config.pollIntervalMs)
+        continue
+      }
       if (!task) {
         throw new BridgeError('task_not_found', `未找到任务：${taskId}`)
+      }
+      if (initialResultPath && task.resultPath !== initialResultPath) {
+        return task
       }
       if (task.status === 'done' || task.status === 'failed' || task.status === 'cancelled') {
         return task
@@ -1488,15 +1718,22 @@ export class BridgeOrchestrator {
           return { task: freshTask, ownedSlot: null as SlotRecord | null }
         }
         const freshSlots = loadSlots(this.stateDir)
+        const now = this.now()
         const ownedSlot =
           freshSlots.find((s) => s.id === freshTask.slotId && s.currentTaskId === taskId) ?? null
+        if (ownedSlot) {
+          ownedSlot.leasePid = process.pid
+          ownedSlot.leaseStartedAt = now
+          ownedSlot.updatedAt = now
+          saveSlots(freshSlots, this.stateDir)
+        }
         freshTask.status = 'cancelled'
         freshTask.reason = 'user_cancelled'
-        freshTask.finishedAt = this.now()
+        freshTask.finishedAt = now
         freshTask.resultPreview = readResultPreview(freshTask.resultPath)
         saveTask(freshTask, this.stateDir)
         appendEvent(
-          { ts: this.now(), taskId, kind: 'task_cancelled', message: `已中止任务：「${freshTask.title}」` },
+          { ts: now, taskId, kind: 'task_cancelled', message: `已中止任务：「${freshTask.title}」` },
           this.stateDir,
         )
         return { task: freshTask, ownedSlot: ownedSlot ? { ...ownedSlot } : null }

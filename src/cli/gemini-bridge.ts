@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { captureCallerContext } from '../core/caller.ts'
 import { isPermissionLevel, loadConfig, saveConfig } from '../core/config.ts'
+import { isBridgeLanguage } from '../core/i18n.ts'
 import { runDoctor } from '../core/doctor.ts'
 import { readResultText } from '../core/handoff.ts'
 import {
@@ -69,6 +70,7 @@ const VALUE_FLAGS = new Set([
   'count',
   'release',
   'set-permission',
+  'set-language',
   'set-model',
   'set-effort',
   'set-app-slots',
@@ -237,7 +239,7 @@ function printUsage(): void {
 
   doctor          运行环境体检 [--json]
   config          查看或更新配置
-    [--set-permission <level>] [--set-model <auto|fast|thinking|pro>] [--set-effort <low|medium|high|xhigh>]
+    [--set-language <zh|en>] [--set-permission <level>] [--set-model <auto|fast|thinking|pro>] [--set-effort <low|medium|high|xhigh>]
     [--set-model-keywords <fast=...,pro=...>] [--set-app-slots <1-10>] [--set-web-slots <1-10>] [--set-approval-timeout <0-240>] [--json]
 `
   process.stdout.write(text)
@@ -284,6 +286,13 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
     if (cmd === 'config') {
       const patch: Record<string, unknown> = {}
       const current = loadConfig()
+      const setLang = strFlag(flags, 'set-language')
+      if (setLang) {
+        if (!isBridgeLanguage(setLang)) {
+          throw new BridgeError('invalid_params', `非法语言：${setLang}（可选 zh|en）`)
+        }
+        patch.language = setLang
+      }
       const setPerm = strFlag(flags, 'set-permission')
       if (setPerm) {
         if (!isPermissionLevel(setPerm)) {
@@ -325,6 +334,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       if (asJson) {
         printJson(updated)
       } else {
+        process.stdout.write(`界面语言: ${updated.language}\n`)
         process.stdout.write(`默认权限: ${updated.defaultPermission}\n`)
         process.stdout.write(`默认模型/思考等级: ${updated.defaultModel} / ${updated.defaultThinkingLevel}\n`)
         process.stdout.write(`并发槽位: App ${updated.maxAppSlots} + Web ${updated.maxWebSlots}\n`)

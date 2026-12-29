@@ -1,0 +1,641 @@
+// Pure TypeScript i18n module — MUST NOT import any Node built-in modules
+// because it is shared by the browser-like Orca panel sandbox and the Node CLI/worker.
+
+export type BridgeLanguage = 'zh' | 'en'
+
+export function isBridgeLanguage(value: unknown): value is BridgeLanguage {
+  return value === 'zh' || value === 'en'
+}
+
+export function normalizeLanguage(
+  value: unknown,
+  fallback: BridgeLanguage = 'zh',
+): BridgeLanguage {
+  return isBridgeLanguage(value) ? value : fallback
+}
+
+export interface UiStrings {
+  // Header & global
+  defaultPermissionLabel: string
+  permissionAsk: string
+  permissionSafeAuto: string
+  permissionFullAccess: string
+  langToggleLabel: string
+  langToggleTooltip: string
+  refreshLabel: string
+  refreshTooltip: string
+  dismiss: string
+
+  // Loading & init error
+  loadStateErrorTitle: string
+  retry: string
+  loadingStateLabel: string
+  loadingTasksLabel: string
+
+  // Tabs
+  tabsAriaLabel: string
+  tabTasks: string
+  tabSlots: string
+  tabEnv: string
+
+  // Approval banner
+  approvalBannerTitle: (count: number) => string
+  approvalBannerFallback: string
+  approvalBannerTimeoutHint: (min: number) => string
+  approvalBannerNoTimeoutHint: string
+  focusGeminiToApprove: string
+  stopTask: string
+
+  // Tasks section
+  emptyTasksTitle: string
+  emptyTasksDesc: string
+  sectionNeedsApproval: (count: number) => string
+  sectionActive: (count: number) => string
+  sectionRecent: (visible: number, total: number) => string
+  showMoreFinished: (count: number) => string
+  collapseFinished: string
+
+  // Status labels
+  statusNeedsApproval: string
+  statusRunning: string
+  statusQueued: string
+  statusDone: string
+  statusCancelled: string
+  statusFailed: string
+
+  // Slot labels
+  slotIdle: string
+  slotBusy: string
+  slotNeedsApproval: string
+  slotError: string
+  slotUninitialized: string
+  slotAppTitle: (index: number) => string
+  slotWebTitle: (index: number) => string
+  slotsIntro: (total: number) => string
+  slotsEmptyTitle: string
+  slotsEmptyDesc: string
+  slotsListLabel: string
+  releaseSlot: string
+
+  // Doctor status
+  doctorOk: string
+  doctorWarn: string
+  doctorFail: string
+
+  // Target labels
+  targetWebTask: (idx?: string) => string
+  targetWebChat: (idx?: string) => string
+  targetAppSlot: (idx?: string) => string
+
+  // Task card
+  overflowedToWeb: string
+  taskInfoLabel: string
+  kvCarrier: string
+  kvModelEffort: string
+  actualLabel: string
+  kvWorkType: string
+  kvProject: string
+  kvCaller: string
+  externalCli: string
+  kvResultFile: string
+  cardApprovalTitle: string
+  cardApprovalFallback: string
+  autoStopLossLabel: string
+  noStopLossHint: string
+  runningSpinnerLabel: string
+  stop: string
+  execErrorTitle: string
+  loadingFullResultLabel: string
+  fullResultLoadErrorTitle: string
+  windowPrefix: (start: string, end: string, total: string) => string
+  loadedPrefix: (loaded: string, total: string) => string
+  backToStart: string
+  loadingShort: string
+  loadNextWindowBtn: (loaded: string, total: string) => string
+  loadMoreBtn: (loaded: string, total: string) => string
+  noResultYet: string
+  collapseResult: string
+  viewLiveOutput: string
+  loadFullResult: string
+  jumpToSession: string
+  openWorkspace: string
+  jumpTerminalTooltip: string
+  jumpBotTooltip: (repo: string) => string
+  jumpWorkspaceTooltip: string
+  openResult: string
+  copyPath: string
+  exportFullResult: string
+
+  // Environment & resources tab
+  resourcesHeading: string
+  pruneHistory: string
+  telemetryCardTitle: string
+  telemetryDescWithMem: (rssMb: number, pct: number, disk: string) => string
+  telemetryDescNoMem: (disk: string) => string
+  telemetryKvLabel: string
+  memMcpLabel: string
+  memPollersLabel: string
+  procCount: (n: number) => string
+  instanceCount: (n: number) => string
+  storageTasksVal: (count: number, size: string) => string
+  storageDirsVal: (count: number, size: string) => string
+  storageProjectsLabel: string
+  storageProjectsVal: (count: number, size: string) => string
+  eventsRotationLabel: (pctText: string) => string
+  retentionHint: string
+  telemetryEmptyTitle: string
+  telemetryEmptyDesc: string
+  doctorHeading: string
+  rerunDoctor: string
+  doctorEmptyTitle: string
+  doctorEmptyDesc: string
+  safetyCardTitle: string
+  safetyKvLabel: string
+  kvDefaultPermission: string
+  kvLanguage: string
+  languageValueZh: string
+  languageValueEn: string
+  kvDefaultModel: string
+  kvDefaultEffort: string
+  kvModelMenuKeywords: string
+  kvSlotLimits: string
+  kvApprovalTimeout: string
+  approvalTimeoutMinVal: (min: number) => string
+  approvalTimeoutOff: string
+  kvConnectedFolders: string
+  safetyFooter: string
+
+  // Action feedback
+  refreshFailed: (err: string) => string
+  permissionChangeFailed: (err: string) => string
+  languageChangeFailed: (err: string) => string
+  focusGeminiFailed: (err: string) => string
+  focusCallerSuccessDefault: string
+  focusCallerNotFoundDefault: string
+  focusCallerFailed: (err: string) => string
+  openResultSuccessDefault: string
+  openResultFailed: (err: string) => string
+  copyPathSuccess: (shortPath: string) => string
+  copyPathFailed: (err: string) => string
+  pruneSuccess: (tasks: number, webDirs: number, appDirs: number, kept: number) => string
+  pruneFailed: (err: string) => string
+  cancelFailed: (err: string) => string
+  releaseSlotFailed: (err: string) => string
+  doctorFailed: (err: string) => string
+  readResultFailed: (err: string) => string
+  loadMoreFailed: (err: string) => string
+  waitingFirstOutput: string
+  emptyResultFallback: string
+  exportReadFailed: (err: string) => string
+  exportEmpty: string
+  exportTooLarge: (maxMb: number) => string
+  exportFailed: (err: string) => string
+  unknownError: string
+
+  // Worker status bar / notifications / messages
+  statusBarApproval: (count: number) => string
+  statusBarApprovalTooltip: (count: number) => string
+  statusBarRunning: (count: number) => string
+  statusBarIdle: string
+  notifyApprovalTitle: (title: string) => string
+  notifyApprovalFallback: string
+  notifyApprovalWithTimeout: (prompt: string, min: number) => string
+  notifyApprovalNoTimeout: (prompt: string) => string
+  workerFallbackHistoryMsg: string
+  workerFullExportTooLarge: string
+  workerTaskNotFound: (id: string) => string
+  workerNoCaller: string
+  workerJumpedTerminal: string
+  workerJumpedBot: (repo: string) => string
+  workerOpenedWorkspace: string
+  workerCannotJump: string
+  workerNoResultPath: (id: string) => string
+  workerResultMissing: (path: string) => string
+  workerOpenedInEditor: string
+  workerRevealedInFolder: string
+  workerOpenFailed: (err: string) => string
+  workerCopyFailed: string
+  workerSettingUpdateFailed: (err: string) => string
+  workerOpenPanelFailed: (err: string) => string
+  workerOpenPanelSummary: (appBusy: number, appTotal: number, webBusy: number, webTotal: number, pending: number) => string
+  workerDoctorOk: string
+  workerDoctorWarn: string
+  workerFocusOk: string
+  workerFocusFailed: (err: string) => string
+}
+
+const ZH_STRINGS: UiStrings = {
+  defaultPermissionLabel: '默认权限档位',
+  permissionAsk: '请求批准',
+  permissionSafeAuto: '替我批准',
+  permissionFullAccess: '完全访问',
+  langToggleLabel: 'EN',
+  langToggleTooltip: 'Switch control panel to English',
+  refreshLabel: '刷新状态',
+  refreshTooltip: '刷新任务与槽位状态',
+  dismiss: '关闭',
+
+  loadStateErrorTitle: '无法读取 Gemini Bridge 状态',
+  retry: '重试',
+  loadingStateLabel: '正在读取 Gemini Bridge 状态',
+  loadingTasksLabel: '正在加载任务列表',
+
+  tabsAriaLabel: 'Gemini Bridge 视图',
+  tabTasks: '任务',
+  tabSlots: '槽位',
+  tabEnv: '环境与资源',
+
+  approvalBannerTitle: (n) => `有 ${n} 个任务等待你在 Gemini 中确认`,
+  approvalBannerFallback: '请确认操作',
+  approvalBannerTimeoutHint: (min) => `超过 ${min} 分钟未处理将自动中止并返回已有进度。`,
+  approvalBannerNoTimeoutHint: '已关闭审批自动止损，任务将持续保留进度等你确认或手动停止。',
+  focusGeminiToApprove: '切去 Gemini 审批',
+  stopTask: '停止任务',
+
+  emptyTasksTitle: '暂无 Gemini 任务',
+  emptyTasksDesc: '在 AGY、Codex 或 Claude 中通过 gemini-bridge MCP 派发，例如：「让 Gemini 调研缓存方案对比」或「给 parser.ts 补单元测试」。',
+  sectionNeedsApproval: (n) => `待审批 (${n})`,
+  sectionActive: (n) => `进行中 (${n})`,
+  sectionRecent: (visible, total) => (total > visible ? `最近完成 (${visible}/${total})` : `最近完成 (${total})`),
+  showMoreFinished: (n) => `展开其余 ${n} 条`,
+  collapseFinished: '收起至最近 12 条',
+
+  statusNeedsApproval: '待审批',
+  statusRunning: '进行中',
+  statusQueued: '排队中',
+  statusDone: '已完成',
+  statusCancelled: '已停止',
+  statusFailed: '失败',
+
+  slotIdle: '空闲',
+  slotBusy: '忙碌',
+  slotNeedsApproval: '待审批',
+  slotError: '异常',
+  slotUninitialized: '待初始化',
+  slotAppTitle: (i) => `App 槽位 #${i}`,
+  slotWebTitle: (i) => `网页版槽位 #${i}`,
+  slotsIntro: (total) => `支持 App 与网页版各 1–10 槽（当前合计 ${total} 槽），可在 Orca Settings 调整。`,
+  slotsEmptyTitle: '尚无槽位记录',
+  slotsEmptyDesc: '点击右上角刷新按钮同步槽位状态。',
+  slotsListLabel: '槽位列表',
+  releaseSlot: '释放槽位',
+
+  doctorOk: '正常',
+  doctorWarn: '待完善',
+  doctorFail: '缺失',
+
+  targetWebTask: (idx) => (idx ? `网页任务 #${idx}` : '网页任务'),
+  targetWebChat: (idx) => (idx ? `网页版 #${idx}` : '网页版'),
+  targetAppSlot: (idx) => (idx ? `App 槽#${idx}` : 'App'),
+
+  overflowedToWeb: '已溢出网页版',
+  taskInfoLabel: '任务信息',
+  kvCarrier: '载体',
+  kvModelEffort: '模型 / 思考',
+  actualLabel: '实际',
+  kvWorkType: '任务档位',
+  kvProject: '项目',
+  kvCaller: '发起会话',
+  externalCli: '外部 CLI',
+  kvResultFile: '结果文件',
+  cardApprovalTitle: '等待你在 Gemini 中确认',
+  cardApprovalFallback: 'Gemini.app 正在等待操作许可',
+  autoStopLossLabel: '自动止损时间：',
+  noStopLossHint: '已关闭审批自动止损（持续等待人工确认或手动停止）',
+  runningSpinnerLabel: '正在执行',
+  stop: '停止',
+  execErrorTitle: '执行异常',
+  loadingFullResultLabel: '正在加载完整结果',
+  fullResultLoadErrorTitle: '完整结果加载失败',
+  windowPrefix: (start, end, total) => `当前窗口：${start}–${end} / ${total}`,
+  loadedPrefix: (loaded, total) => `已流式加载 ${loaded} / ${total}`,
+  backToStart: '回到开头',
+  loadingShort: '加载中…',
+  loadNextWindowBtn: (loaded, total) => `加载下一段（释放前段 · ${loaded} / ${total}）`,
+  loadMoreBtn: (loaded, total) => `继续流式加载（已读 ${loaded} / ${total}）`,
+  noResultYet: '尚无 result.md 内容输出。',
+  collapseResult: '收起结果',
+  viewLiveOutput: '实时查看输出',
+  loadFullResult: '加载完整结果',
+  jumpToSession: '跳回主会话',
+  openWorkspace: '打开所在工作区',
+  jumpTerminalTooltip: '聚焦发起任务的终端面板',
+  jumpBotTooltip: (repo) => `直接切回 ${repo} 的对应支线会话`,
+  jumpWorkspaceTooltip: '当前发起方为普通聊天会话，将打开其所在工作区',
+  openResult: '打开结果',
+  copyPath: '复制路径',
+  exportFullResult: '导出完整结果',
+
+  resourcesHeading: '资源与存储监控',
+  pruneHistory: '清理过期历史',
+  telemetryCardTitle: '本机会话内存与磁盘占用',
+  telemetryDescWithMem: (rssMb, pct, disk) => `总内存 RSS ${rssMb} MB（占系统 ${pct}%）· 总磁盘 ${disk}`,
+  telemetryDescNoMem: (disk) => `总磁盘 ${disk}（当前环境未采集进程 RSS）`,
+  telemetryKvLabel: '内存与存储明细',
+  memMcpLabel: 'MCP 常驻',
+  memPollersLabel: '后台轮询',
+  procCount: (n) => `${n} 进程`,
+  instanceCount: (n) => `${n} 实例`,
+  storageTasksVal: (count, size) => `${count} 条 · ${size}`,
+  storageDirsVal: (count, size) => `${count} 目录 · ${size}`,
+  storageProjectsLabel: '项目 .gemini-bridge/',
+  storageProjectsVal: (count, size) => `${count} 项目 · ${size}`,
+  eventsRotationLabel: (pctText) => `events.jsonl 轮转水位（${pctText}）`,
+  retentionHint: '默认保留最近 14 天且最多 200 条终态任务；events.jsonl 满 5 MB 自动轮转。',
+  telemetryEmptyTitle: '暂无资源采样',
+  telemetryEmptyDesc: '点击右上角刷新按钮采样进程内存与磁盘占用。',
+  doctorHeading: '环境自检',
+  rerunDoctor: '重新检查',
+  doctorEmptyTitle: '尚未运行体检',
+  doctorEmptyDesc: '点击「重新检查」核实 Gemini.app 关联目录、后台驱动权限与槽位状态。',
+  safetyCardTitle: '安全策略与默认档位',
+  safetyKvLabel: '当前策略',
+  kvDefaultPermission: '默认权限',
+  kvLanguage: '界面语言',
+  languageValueZh: '简体中文',
+  languageValueEn: 'English',
+  kvDefaultModel: '默认模型',
+  kvDefaultEffort: '默认思考',
+  kvModelMenuKeywords: '菜单关键词',
+  kvSlotLimits: '并发槽位',
+  kvApprovalTimeout: '审批止损',
+  approvalTimeoutMinVal: (min) => `${min} 分钟`,
+  approvalTimeoutOff: '已关闭（持续等待）',
+  kvConnectedFolders: '已关联目录',
+  safetyFooter:
+    '打开 Orca 设置 → 插件 → Gemini Bridge 可调整模型档位、权限与并发上限。默认权限为请求批准（ask），自动放行（safe_auto / full_access）需手动开启；主控 Agent 只能降权，不能越权提权。',
+
+  refreshFailed: (err) => `刷新失败：${err}`,
+  permissionChangeFailed: (err) => `切换权限失败：${err}`,
+  languageChangeFailed: (err) => `切换语言失败：${err}`,
+  focusGeminiFailed: (err) => `未能切到 Gemini.app：${err}`,
+  focusCallerSuccessDefault: '已跳回发起任务的主会话',
+  focusCallerNotFoundDefault: '未找到可跳转的主会话',
+  focusCallerFailed: (err) => `跳回主会话失败：${err}`,
+  openResultSuccessDefault: '已打开结果文件',
+  openResultFailed: (err) => `打开结果文件失败：${err}`,
+  copyPathSuccess: (p) => `已复制结果路径：${p}`,
+  copyPathFailed: (err) => `复制路径失败：${err}`,
+  pruneSuccess: (tasks, webDirs, appDirs, kept) =>
+    `已清理过期历史：任务 ${tasks} 条、task-files ${webDirs} 个、项目目录 ${appDirs} 个（保留 ${kept} 条）`,
+  pruneFailed: (err) => `清理失败：${err}`,
+  cancelFailed: (err) => `停止失败：${err}`,
+  releaseSlotFailed: (err) => `释放槽位失败：${err}`,
+  doctorFailed: (err) => `体检失败：${err}`,
+  readResultFailed: (err) => `读取结果失败：${err}`,
+  loadMoreFailed: (err) => `继续加载失败：${err}`,
+  waitingFirstOutput: '正在等待首段输出写入 result.md，写入后将自动实时展示…',
+  emptyResultFallback: 'result.md 尚未生成或为空',
+  exportReadFailed: (err) => `导出前读取失败：${err}`,
+  exportEmpty: '当前任务暂无可导出的 result.md 内容',
+  exportTooLarge: (maxMb) => `结果文件超过 ${maxMb} MB 导出上限，请点击「打开结果」或「复制路径」直接查看源文件`,
+  exportFailed: (err) => `导出失败：${err}`,
+  unknownError: '未知错误',
+
+  statusBarApproval: (n) => `Gemini 待审批 (${n})`,
+  statusBarApprovalTooltip: (n) => `有 ${n} 个任务等待在 Gemini 中确认，点击打开任务面板`,
+  statusBarRunning: (n) => `Gemini 运行中 (${n})`,
+  statusBarIdle: 'Gemini 空闲',
+  notifyApprovalTitle: (title) => `Gemini 任务等待审批：${title}`,
+  notifyApprovalFallback: '请切到 Gemini.app 确认操作',
+  notifyApprovalWithTimeout: (prompt, min) => `${prompt}（超过 ${min} 分钟将自动中止）`,
+  notifyApprovalNoTimeout: (prompt) => `${prompt}（已关闭自动止损，将保留进度等待确认）`,
+  workerFallbackHistoryMsg: '当前轮尚未写入 result.md，已展示最近一轮历史结果',
+  workerFullExportTooLarge: '结果文件超过 512 KB 单次直读上限，请使用分片流式读取或直接打开源文件',
+  workerTaskNotFound: (id) => `未找到任务：${id}`,
+  workerNoCaller: '该任务未记录主会话信息（可能是旧任务或外部 CLI 发起）',
+  workerJumpedTerminal: '已切回发起任务的终端面板',
+  workerJumpedBot: (repo) => `已跳回 ${repo} 对应会话`,
+  workerOpenedWorkspace: '已打开所在工作区',
+  workerCannotJump: '当前任务缺少可跳转的终端或工作区信息',
+  workerNoResultPath: (id) => `未找到任务或结果路径：${id}`,
+  workerResultMissing: (p) => `结果文件尚未生成：${p}`,
+  workerOpenedInEditor: '已在编辑器中打开结果文件',
+  workerRevealedInFolder: '已在文件管理器中定位结果文件',
+  workerOpenFailed: (err) => `打开结果文件失败：${err}`,
+  workerCopyFailed: '复制失败，请手动选中结果路径',
+  workerSettingUpdateFailed: (err) => `更新 Orca 设置失败：${err}`,
+  workerOpenPanelFailed: (err) => `未能打开「Gemini 任务」面板：${err}（请确认已打开任意工作区）`,
+  workerOpenPanelSummary: (ab, at, wb, wt, p) =>
+    `Gemini Bridge：App ${ab}/${at} · Web ${wb}/${wt} · 待审批 ${p}`,
+  workerDoctorOk: '环境自检通过',
+  workerDoctorWarn: '环境自检发现待处理项，请在侧边栏查看',
+  workerFocusOk: '已切到 Gemini.app',
+  workerFocusFailed: (err) => `切换失败：${err}`,
+}
+
+const EN_STRINGS: UiStrings = {
+  defaultPermissionLabel: 'Default permission',
+  permissionAsk: 'Ask',
+  permissionSafeAuto: 'Safe Auto',
+  permissionFullAccess: 'Full Access',
+  langToggleLabel: '中文',
+  langToggleTooltip: '切换控制面板为简体中文',
+  refreshLabel: 'Refresh',
+  refreshTooltip: 'Refresh tasks and slot status',
+  dismiss: 'Dismiss',
+
+  loadStateErrorTitle: 'Failed to load Gemini Bridge state',
+  retry: 'Retry',
+  loadingStateLabel: 'Loading Gemini Bridge state',
+  loadingTasksLabel: 'Loading tasks',
+
+  tabsAriaLabel: 'Gemini Bridge Views',
+  tabTasks: 'Tasks',
+  tabSlots: 'Slots',
+  tabEnv: 'Environment',
+
+  approvalBannerTitle: (n) =>
+    n === 1
+      ? '1 task waiting for your confirmation in Gemini'
+      : `${n} tasks waiting for your confirmation in Gemini`,
+  approvalBannerFallback: 'Please confirm this action',
+  approvalBannerTimeoutHint: (min) =>
+    `Auto-stops after ${min} min without approval and returns partial progress.`,
+  approvalBannerNoTimeoutHint:
+    'Approval timeout is disabled; progress is kept until you confirm or stop the task.',
+  focusGeminiToApprove: 'Open Gemini to Approve',
+  stopTask: 'Stop Task',
+
+  emptyTasksTitle: 'No Gemini tasks yet',
+  emptyTasksDesc:
+    'Dispatch via gemini-bridge MCP from AGY, Codex, or Claude (e.g. "Ask Gemini to compare caching options" or "Add unit tests for parser.ts").',
+  sectionNeedsApproval: (n) => `Needs Approval (${n})`,
+  sectionActive: (n) => `Active (${n})`,
+  sectionRecent: (visible, total) => (total > visible ? `Recent (${visible}/${total})` : `Recent (${total})`),
+  showMoreFinished: (n) => `Show ${n} more`,
+  collapseFinished: 'Show recent 12',
+
+  statusNeedsApproval: 'Needs Approval',
+  statusRunning: 'Running',
+  statusQueued: 'Queued',
+  statusDone: 'Done',
+  statusCancelled: 'Stopped',
+  statusFailed: 'Failed',
+
+  slotIdle: 'Idle',
+  slotBusy: 'Busy',
+  slotNeedsApproval: 'Needs Approval',
+  slotError: 'Error',
+  slotUninitialized: 'Uninitialized',
+  slotAppTitle: (i) => `App Slot #${i}`,
+  slotWebTitle: (i) => `Web Slot #${i}`,
+  slotsIntro: (total) =>
+    `Supports 1–10 slots each for App and Web (${total} total). Adjust in Orca Settings.`,
+  slotsEmptyTitle: 'No slots found',
+  slotsEmptyDesc: 'Click Refresh in the top-right corner to sync slot status.',
+  slotsListLabel: 'Slot list',
+  releaseSlot: 'Release Slot',
+
+  doctorOk: 'OK',
+  doctorWarn: 'Warn',
+  doctorFail: 'Missing',
+
+  targetWebTask: (idx) => (idx ? `Web Task #${idx}` : 'Web Task'),
+  targetWebChat: (idx) => (idx ? `Web #${idx}` : 'Web'),
+  targetAppSlot: (idx) => (idx ? `App Slot #${idx}` : 'App'),
+
+  overflowedToWeb: 'Overflowed to Web',
+  taskInfoLabel: 'Task details',
+  kvCarrier: 'Carrier',
+  kvModelEffort: 'Model / Effort',
+  actualLabel: 'actual',
+  kvWorkType: 'Work Type',
+  kvProject: 'Project',
+  kvCaller: 'Caller',
+  externalCli: 'External CLI',
+  kvResultFile: 'Result File',
+  cardApprovalTitle: 'Waiting for your confirmation in Gemini',
+  cardApprovalFallback: 'Gemini.app is waiting for action approval',
+  autoStopLossLabel: 'Auto-stop at: ',
+  noStopLossHint: 'Approval timeout disabled (waiting for manual confirmation or stop)',
+  runningSpinnerLabel: 'Running',
+  stop: 'Stop',
+  execErrorTitle: 'Execution Error',
+  loadingFullResultLabel: 'Loading full result',
+  fullResultLoadErrorTitle: 'Failed to load full result',
+  windowPrefix: (start, end, total) => `Window: ${start}–${end} / ${total}`,
+  loadedPrefix: (loaded, total) => `Loaded ${loaded} / ${total}`,
+  backToStart: 'Back to Start',
+  loadingShort: 'Loading…',
+  loadNextWindowBtn: (loaded, total) => `Load next window (drop earlier · ${loaded} / ${total})`,
+  loadMoreBtn: (loaded, total) => `Load more (${loaded} / ${total})`,
+  noResultYet: 'No result.md output yet.',
+  collapseResult: 'Collapse',
+  viewLiveOutput: 'View Live Output',
+  loadFullResult: 'Load Full Result',
+  jumpToSession: 'Jump to Session',
+  openWorkspace: 'Open Workspace',
+  jumpTerminalTooltip: 'Focus the terminal pane that dispatched this task',
+  jumpBotTooltip: (repo) => `Jump back to the ${repo} branch chat`,
+  jumpWorkspaceTooltip: 'Caller is a regular chat session; opens its workspace',
+  openResult: 'Open Result',
+  copyPath: 'Copy Path',
+  exportFullResult: 'Export Result',
+
+  resourcesHeading: 'Resources & Storage',
+  pruneHistory: 'Prune History',
+  telemetryCardTitle: 'Local Session Memory & Disk',
+  telemetryDescWithMem: (rssMb, pct, disk) =>
+    `Total RSS ${rssMb} MB (${pct}% of RAM) · Disk ${disk}`,
+  telemetryDescNoMem: (disk) => `Disk ${disk} (process RSS unavailable on this platform)`,
+  telemetryKvLabel: 'Memory and storage breakdown',
+  memMcpLabel: 'MCP Servers',
+  memPollersLabel: 'Background Pollers',
+  procCount: (n) => `${n} proc`,
+  instanceCount: (n) => `${n} inst`,
+  storageTasksVal: (count, size) => `${count} items · ${size}`,
+  storageDirsVal: (count, size) => `${count} dirs · ${size}`,
+  storageProjectsLabel: 'Project .gemini-bridge/',
+  storageProjectsVal: (count, size) => `${count} projects · ${size}`,
+  eventsRotationLabel: (pctText) => `events.jsonl rotation (${pctText})`,
+  retentionHint: 'Keeps last 14 days and up to 200 finished tasks; events.jsonl rotates at 5 MB.',
+  telemetryEmptyTitle: 'No resource sample yet',
+  telemetryEmptyDesc: 'Click Refresh to sample process memory and disk usage.',
+  doctorHeading: 'Environment Check',
+  rerunDoctor: 'Re-run Check',
+  doctorEmptyTitle: 'Not checked yet',
+  doctorEmptyDesc: 'Click "Re-run Check" to verify Gemini.app folders, driver access, and slots.',
+  safetyCardTitle: 'Safety Policy & Defaults',
+  safetyKvLabel: 'Current policy',
+  kvDefaultPermission: 'Default Permission',
+  kvLanguage: 'Language',
+  languageValueZh: '简体中文',
+  languageValueEn: 'English',
+  kvDefaultModel: 'Default Model',
+  kvDefaultEffort: 'Default Effort',
+  kvModelMenuKeywords: 'Menu Keywords',
+  kvSlotLimits: 'Slot Limits',
+  kvApprovalTimeout: 'Approval Timeout',
+  approvalTimeoutMinVal: (min) => `${min} min`,
+  approvalTimeoutOff: 'Disabled (wait indefinitely)',
+  kvConnectedFolders: 'Connected Folders',
+  safetyFooter:
+    'Open Orca Settings → Plugins → Gemini Bridge to adjust model, permissions, and slot limits. Default permission is Ask; auto-approval (safe_auto / full_access) is opt-in. Calling agents can only downgrade permissions, never elevate.',
+
+  refreshFailed: (err) => `Refresh failed: ${err}`,
+  permissionChangeFailed: (err) => `Failed to change permission: ${err}`,
+  languageChangeFailed: (err) => `Failed to change language: ${err}`,
+  focusGeminiFailed: (err) => `Failed to focus Gemini.app: ${err}`,
+  focusCallerSuccessDefault: 'Focused caller session',
+  focusCallerNotFoundDefault: 'No caller session found to focus',
+  focusCallerFailed: (err) => `Failed to focus caller: ${err}`,
+  openResultSuccessDefault: 'Opened result file',
+  openResultFailed: (err) => `Failed to open result file: ${err}`,
+  copyPathSuccess: (p) => `Copied path: ${p}`,
+  copyPathFailed: (err) => `Failed to copy path: ${err}`,
+  pruneSuccess: (tasks, webDirs, appDirs, kept) =>
+    `Pruned history: ${tasks} tasks, ${webDirs} task-files dirs, ${appDirs} project dirs (${kept} kept)`,
+  pruneFailed: (err) => `Prune failed: ${err}`,
+  cancelFailed: (err) => `Stop failed: ${err}`,
+  releaseSlotFailed: (err) => `Failed to release slot: ${err}`,
+  doctorFailed: (err) => `Check failed: ${err}`,
+  readResultFailed: (err) => `Failed to read result: ${err}`,
+  loadMoreFailed: (err) => `Failed to load more: ${err}`,
+  waitingFirstOutput: 'Waiting for first output in result.md…',
+  emptyResultFallback: 'result.md has not been generated yet or is empty',
+  exportReadFailed: (err) => `Export read failed: ${err}`,
+  exportEmpty: 'No result.md content available to export',
+  exportTooLarge: (maxMb) =>
+    `Result exceeds the ${maxMb} MB export limit. Use "Open Result" or "Copy Path" to inspect the file directly.`,
+  exportFailed: (err) => `Export failed: ${err}`,
+  unknownError: 'Unknown error',
+
+  statusBarApproval: (n) => `Gemini Approval (${n})`,
+  statusBarApprovalTooltip: (n) =>
+    `${n} task(s) waiting for confirmation in Gemini. Click to open panel.`,
+  statusBarRunning: (n) => `Gemini Running (${n})`,
+  statusBarIdle: 'Gemini Idle',
+  notifyApprovalTitle: (title) => `Gemini approval needed: ${title}`,
+  notifyApprovalFallback: 'Open Gemini.app to confirm this action',
+  notifyApprovalWithTimeout: (prompt, min) => `${prompt} (auto-stops after ${min} min)`,
+  notifyApprovalNoTimeout: (prompt) => `${prompt} (timeout disabled; waiting for your action)`,
+  workerFallbackHistoryMsg: 'Current turn has not written result.md yet; showing previous turn result',
+  workerFullExportTooLarge:
+    'Result exceeds the 512 KB single-call limit. Use chunked streaming or open the file directly.',
+  workerTaskNotFound: (id) => `Task not found: ${id}`,
+  workerNoCaller: 'Caller info was not recorded for this task (older task or external CLI)',
+  workerJumpedTerminal: 'Focused the dispatching terminal pane',
+  workerJumpedBot: (repo) => `Switched to the ${repo} branch chat`,
+  workerOpenedWorkspace: 'Opened caller workspace',
+  workerCannotJump: 'Task lacks terminal or workspace info to jump back to',
+  workerNoResultPath: (id) => `Task or result path not found: ${id}`,
+  workerResultMissing: (p) => `Result file does not exist yet: ${p}`,
+  workerOpenedInEditor: 'Opened result file in editor',
+  workerRevealedInFolder: 'Revealed result file in file manager',
+  workerOpenFailed: (err) => `Failed to open result file: ${err}`,
+  workerCopyFailed: 'Copy failed; please select the result path manually',
+  workerSettingUpdateFailed: (err) => `Failed to update Orca setting: ${err}`,
+  workerOpenPanelFailed: (err) =>
+    `Failed to open "Gemini Tasks" panel: ${err} (ensure a workspace is open)`,
+  workerOpenPanelSummary: (ab, at, wb, wt, p) =>
+    `Gemini Bridge: App ${ab}/${at} · Web ${wb}/${wt} · Pending ${p}`,
+  workerDoctorOk: 'Environment check passed',
+  workerDoctorWarn: 'Environment check found items needing attention; see sidebar panel',
+  workerFocusOk: 'Switched to Gemini.app',
+  workerFocusFailed: (err) => `Switch failed: ${err}`,
+}
+
+export function t(lang?: BridgeLanguage | null): UiStrings {
+  return lang === 'en' ? EN_STRINGS : ZH_STRINGS
+}
