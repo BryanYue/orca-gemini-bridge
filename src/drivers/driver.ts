@@ -66,6 +66,7 @@ export interface WebDispatchOutput {
   appliedModeLabel?: string | null
   responseText?: string | null
   done?: boolean
+  maybeSent?: boolean
   error?: string
   needsLogin?: boolean
 }

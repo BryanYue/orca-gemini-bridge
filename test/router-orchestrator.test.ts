@@ -1098,3 +1098,91 @@ test('releaseSlot refuses active tasks, pollOnce applies live permission & promp
     env.cleanup()
   }
 })
+
+test('web maybeSent marks slot error, failed app stopTask marks slot error, and cancelled followup is never rolled back', async () => {
+  const env = createMockEnv()
+  try {
+    // 1. Web dispatch returning maybeSent: true marks task.maybeSent and slot error
+    const webMaybeOrch = new BridgeOrchestrator({
+      stateDir: env.stateDir,
+      appDriver: env.orch.appDriver,
+      webDriver: {
+        async dispatch() {
+          return { ok: false, maybeSent: true, error: 'WEB_MAYBE_SENT' }
+        },
+        async poll() {
+          return { reachable: true, busy: false, done: false }
+        },
+        async stopTask() {
+          return true
+        },
+      },
+    })
+    const webTask = await webMaybeOrch.startTask({ briefText: 'web maybe', target: 'web' })
+    assert.equal(webTask.status, 'failed')
+    assert.equal(webTask.maybeSent, true)
+    assert.equal(webTask.reason, 'maybe_sent')
+    assert.equal(loadSlots(env.stateDir).find((s) => s.id === webTask.slotId)?.status, 'error')
+
+    // 2. App cancel() where stopTask returns false marks slot error instead of idle
+    const unstoppedOrch = new BridgeOrchestrator({
+      stateDir: env.stateDir,
+      appDriver: {
+        async dispatch() {
+          return { ok: true, convTitle: 'Unstopped Chat' }
+        },
+        async poll() {
+          return { reachable: true, busy: true, needsApproval: false }
+        },
+        async stopTask() {
+          return false
+        },
+        async focusWindow() {
+          return { ok: true }
+        },
+      },
+      webDriver: env.orch.webDriver,
+    })
+    const appTask = await unstoppedOrch.startTask({
+      briefText: 'cannot confirm stop',
+      projectDir: env.projDir,
+      target: 'app',
+    })
+    const cancelled = await unstoppedOrch.cancel(appTask.id)
+    assert.equal(cancelled.status, 'cancelled')
+    assert.equal(loadSlots(env.stateDir).find((s) => s.id === appTask.slotId)?.status, 'error')
+
+    // 3. Concurrent cancel during startFollowup exception must NOT restore task to done
+    await env.orch.releaseSlot(webTask.slotId!)
+    const doneWeb = await env.orch.startTask({ briefText: 'seed web', target: 'web' })
+    assert.equal(doneWeb.status, 'done')
+    let releaseThrow!: () => void
+    const throwGate = new Promise<void>((resolve) => {
+      releaseThrow = resolve
+    })
+    const fuRaceOrch = new BridgeOrchestrator({
+      stateDir: env.stateDir,
+      appDriver: env.orch.appDriver,
+      webDriver: {
+        async dispatch() {
+          await throwGate
+          throw new Error('simulated followup crash')
+        },
+        async poll() {
+          return { reachable: true, busy: false, done: false }
+        },
+        async stopTask() {
+          return true
+        },
+      },
+    })
+    const fuPromise = fuRaceOrch.startFollowup({ taskId: doneWeb.id, text: 'race fu' })
+    await new Promise((r) => setTimeout(r, 20))
+    await fuRaceOrch.cancel(doneWeb.id)
+    releaseThrow()
+    await assert.rejects(() => fuPromise, /simulated followup crash/)
+    assert.equal(loadTask(doneWeb.id, env.stateDir)?.status, 'cancelled')
+  } finally {
+    env.cleanup()
+  }
+})

@@ -443,43 +443,49 @@ test('buildWebDispatchScript fails cleanly when task mode or send clicks all fai
     ...args: string[]
   ) => (...vals: unknown[]) => Promise<void>
 
-  const runScript = async (webMode: 'chat' | 'task') => {
+  const runScript = async (webMode: 'chat' | 'task', opts?: { sendFound?: boolean; dialog?: boolean; taskSelected?: boolean }) => {
     const logs: string[] = []
     const script = buildWebDispatchScript({
       taskSpaceName: 'gemini-bridge-web-1',
-      prompt: 'hello',
+      prompt: 'hello world',
       isFollowup: false,
       webMode,
     })
+    assert.equal(script.includes('eval('), false)
     const fakePage = {
       goto: async () => {},
       snapshot: async () => '问问 Gemini',
       fill: async () => true,
       click: async () => {
+        if (opts?.sendFound) return
         throw new Error('button unavailable')
       },
-      evaluate: async (_fn: unknown, arg?: Record<string, unknown>) => {
-        if (arg && typeof arg.src === 'string') {
+      evaluate: async (fn: unknown) => {
+        const src = String(fn)
+        if (src.includes('markTargets')) {
           return {
             needsLogin: false,
             composerFound: true,
             composerInShadow: false,
-            composerLabel: '问问 Gemini',
-            composerText: 'hello',
-            sendFound: false,
+            composerLabel: opts?.taskSelected ? '描述任务' : '问问 Gemini',
+            composerText: 'hello world',
+            sendFound: Boolean(opts?.sendFound),
             sendInShadow: false,
             pickerFound: false,
             pickerInShadow: false,
             pickerLabel: '',
             taskFound: false,
             taskInShadow: false,
-            taskSelected: false,
+            taskSelected: Boolean(opts?.taskSelected),
             stopFound: false,
             busy: false,
             url: 'https://gemini.google.com/app',
           }
         }
-        if (arg && typeof arg.baseSrc === 'string' && typeof arg.extSrc === 'string') {
+        if (src.includes('[role="dialog"]')) {
+          return { found: Boolean(opts?.dialog) }
+        }
+        if (src.includes('promptAppeared')) {
           return {
             submitted: false,
             url: 'https://gemini.google.com/app',
@@ -489,11 +495,10 @@ test('buildWebDispatchScript fails cleanly when task mode or send clicks all fai
             promptAppeared: false,
           }
         }
-        if (arg && typeof arg.baseSrc === 'string') {
+        if (src.includes('prevBlockSignatures')) {
           return { prevCount: 0, prevLastText: '', prevBlockSignatures: [] }
         }
-        const src = String(_fn)
-        if (src.includes('data-gb-composer') && !src.includes('focus')) return 'hello'
+        if (src.includes('needle')) return { ok: true, text: 'hello world' }
         if (src.includes('location.href')) return 'https://gemini.google.com/app'
         return false
       },
@@ -510,13 +515,27 @@ test('buildWebDispatchScript fails cleanly when task mode or send clicks all fai
       (fn: () => void) => fn(),
       fakeConsole,
     )
-    return parseEgoJsonResult<{ ok: boolean; error?: string }>(logs.join('\n'))
+    return parseEgoJsonResult<{ ok: boolean; maybeSent?: boolean; error?: string }>(logs.join('\n'))
   }
 
   const chatRes = await runScript('chat')
   assert.equal(chatRes?.ok, false)
+  assert.equal(chatRes?.maybeSent, false)
+
   const taskRes = await runScript('task')
   assert.equal(taskRes?.ok, false)
+  assert.equal(taskRes?.maybeSent, false)
+
+  // Fail-closed: send clicked but submission never confirmed -> ok: false, maybeSent: true
+  const maybeSentRes = await runScript('chat', { sendFound: true })
+  assert.equal(maybeSentRes?.ok, false)
+  assert.equal(maybeSentRes?.maybeSent, true)
+
+  // Blocking dialog (e.g. Task mode onboarding consent modal) -> ok: false, maybeSent: false
+  const dialogRes = await runScript('chat', { sendFound: true, dialog: true })
+  assert.equal(dialogRes?.ok, false)
+  assert.equal(dialogRes?.maybeSent, false)
+  assert.match(dialogRes?.error ?? '', /对话框/)
 })
 
 test('GeminiAppDriver captures newly created sidebar conversation title after unbound dispatch', async () => {
@@ -923,6 +942,9 @@ test('GeminiAppDriver stopTask denies pending confirmation then clicks Stop and 
 
 test('cleanAppliedModeLabel strips accessible picker phrasing cleanly', () => {
   assert.equal(cleanAppliedModeLabel('打开模式选择器，当前模式为“Helium 中”'), 'Helium 中')
+  assert.equal(cleanAppliedModeLabel('開啟模式挑選器，目前為「自動」模式'), '自動')
+  assert.equal(cleanAppliedModeLabel('已选模型：Helium'), 'Helium')
+  assert.equal(cleanAppliedModeLabel('Helium keyboard_arrow_down'), 'Helium')
   assert.equal(cleanAppliedModeLabel('Open mode picker, current mode is "Pro High"'), 'Pro High')
   assert.equal(cleanAppliedModeLabel('Helium\n中'), 'Helium 中')
   assert.equal(cleanAppliedModeLabel('   '), null)
@@ -1552,4 +1574,239 @@ test('Route 1 guards thinking placeholders, uses 3-read stability for structural
   assert.doesNotThrow(() => new AsyncFunction('listTaskSpaces', 'createTaskSpace', 'claimTaskSpace', 'takeOverTaskSpace', 'useTaskSpace', 'setTimeout', 'console', dispatchScript))
   assert.doesNotThrow(() => new AsyncFunction('listTaskSpaces', 'claimTaskSpace', 'takeOverTaskSpace', 'useTaskSpace', 'console', pollScript))
   assert.doesNotThrow(() => new AsyncFunction('listTaskSpaces', 'claimTaskSpace', 'takeOverTaskSpace', 'useTaskSpace', 'console', stopScript))
+})
+
+test('new x9f619 UI extracts model-response cleanly without content_copy/edit in both Tier 1 and unlabeled Tier 2', () => {
+  const prompt = 'HTTP 404 是什么意思？'
+  const answer = 'HTTP 状态码 404 表示服务器未找到请求的资源（Not Found）。'
+  const buildTree = (withTestIds: boolean) => {
+    const dt = (k: string, v: string): Record<string, string> => (withTestIds ? { [k]: v } : {})
+    const userActions = mEl(
+      'div',
+      [
+        mEl('button', [mEl('span', [mTxt('content_copy')])], {
+          attrs: dt('data-testid', 'user-turn-copy-button'),
+        }),
+        mEl('button', [mEl('span', [mTxt('edit')])], {
+          attrs: dt('data-testid', 'user-turn-edit-button'),
+        }),
+      ],
+      { className: 'x9f619', attrs: dt('data-testid', 'user-turn-actions') },
+    )
+    const responseBar = mEl(
+      'div',
+      [
+        mEl('button', [mEl('span', [mTxt('content_copy')])], {
+          attrs: dt('data-testid', 'response-copy-button'),
+        }),
+      ],
+      {
+        className: 'x9f619',
+        attrs: { role: 'toolbar', ...dt('data-testid', 'chat-response-action-bar') },
+      },
+    )
+    const doc = makeMockDoc([
+      mEl('main', [
+        mEl(
+          'article',
+          [
+            mEl(
+              'div',
+              [
+                mEl(
+                  'section',
+                  [
+                    mEl(
+                      'div',
+                      [mEl('div', [mEl('p', [mTxt(prompt)])], { attrs: dt('data-testid', 'user-prompt-content') })],
+                      { className: 'x9f619', attrs: dt('data-testid', 'user-prompt-bubble') },
+                    ),
+                    userActions,
+                  ],
+                  { className: 'x9f619', attrs: { 'aria-label': '你', ...dt('data-test-id', 'user-query') } },
+                ),
+                mEl(
+                  'section',
+                  [
+                    mEl('div', [mEl('div', [mEl('div', [mEl('div', [mEl('p', [mTxt(answer)])])])])]),
+                    responseBar,
+                  ],
+                  { className: 'x9f619', attrs: { 'aria-label': 'Gemini', ...dt('data-test-id', 'model-response') } },
+                ),
+              ],
+              { className: 'x9f619', attrs: dt('data-testid', 'latest-turn-exchange') },
+            ),
+          ],
+          { attrs: { 'aria-label': '对话' } },
+        ),
+        mEl('div', [
+          mEl('div', [], {
+            attrs: { role: 'textbox', contenteditable: 'true', 'aria-label': '问问 Gemini', ...dt('data-testid', 'prompt-input') },
+            rect: { left: 100, top: 720, right: 800, bottom: 780, width: 700, height: 60 },
+          }),
+          mEl('button', [mTxt('Helium keyboard_arrow_down')], {
+            attrs: { 'aria-label': '已选模型：Helium', 'aria-haspopup': 'menu', ...dt('data-test-id', 'bard-mode-menu-button') },
+          }),
+        ]),
+      ]),
+    ])
+    return { doc, userActions }
+  }
+
+  // 1. With data-test-id attributes -> Tier 1 selector mode
+  const tagged = buildTree(true)
+  const inspected = inspectGeminiWebPage(tagged.doc, { markTargets: true })
+  assert.equal(inspected.needsLogin, false)
+  assert.equal(inspected.composerFound, true)
+  assert.equal(inspected.pickerFound, true)
+  assert.equal(cleanAppliedModeLabel(inspected.pickerLabel), 'Helium')
+  assert.equal(serializeGeminiMessageElement(tagged.userActions), '')
+
+  const base = captureGeminiWebBaseline(tagged.doc, serializeGeminiMessageElement)
+  assert.equal(base.prevCount, 1)
+  const tier1 = extractGeminiWebState(
+    tagged.doc,
+    { prevCount: 0, prevLastText: '', ...makePromptAnchor(prompt) },
+    serializeGeminiMessageElement,
+  )
+  assert.equal(tier1.source, 'selector')
+  assert.equal(tier1.text, answer)
+  assert.equal(tier1.text.includes('content_copy'), false)
+  assert.equal(tier1.text.includes('edit'), false)
+
+  // 2. With ALL data-test-id / data-testid attributes stripped -> Tier 2 structural fallback
+  const stripped = buildTree(false)
+  assert.equal(serializeGeminiMessageElement(stripped.userActions), '')
+  const tier2 = extractGeminiWebState(
+    stripped.doc,
+    { prevCount: 0, prevLastText: '', prevBlockSignatures: [], ...makePromptAnchor(prompt) },
+    serializeGeminiMessageElement,
+  )
+  assert.equal(tier2.source, 'structural')
+  assert.equal(tier2.text, answer)
+  assert.equal(tier2.text.includes('content_copy'), false)
+  assert.equal(tier2.text.includes('edit'), false)
+})
+
+test('v0.1.3 hardening: CSP-safe scripts, side-nav exclusion inside main, toolbar stability, and cross-process poll persistence', async () => {
+  // 1. Zero eval() in all generated browser scripts
+  const dScript = buildWebDispatchScript({ taskSpaceName: 's1', prompt: 'hi', isFollowup: false, webMode: 'task' })
+  const pScript = buildWebPollScript('s1')
+  const sScript = buildWebStopScript('s1')
+  assert.equal(dScript.includes('eval('), false)
+  assert.equal(pScript.includes('eval('), false)
+  assert.equal(sScript.includes('eval('), false)
+  assert.equal(sScript.includes('about:blank'), true)
+
+  // 2. side-nav inside <main> is completely excluded from baseline and Tier 2 extraction
+  const sideNavPre = makeMockDoc([
+    mEl('main', [
+      mEl('div', [
+        mEl('div', [mEl('span', [mTxt('Old History Title')], { attrs: { 'data-test-id': 'conversation-title' } })], {
+          attrs: { 'data-test-id': 'conversation' },
+        }),
+      ], { attrs: { 'data-test-id': 'side-nav' } }),
+      mEl('div', [
+        mEl('div', [], { attrs: { role: 'textbox', contenteditable: 'true', 'data-test-id': 'prompt-input' } }),
+      ]),
+    ]),
+  ])
+  const sideNavBase = captureGeminiWebBaseline(sideNavPre, serializeGeminiMessageElement)
+  assert.equal(sideNavBase.prevBlockSignatures.some((s: string) => s.includes('Old History Title')), false)
+  const sideNavPost = makeMockDoc([
+    mEl('main', [
+      mEl('div', [
+        mEl('div', [mEl('span', [mTxt('Brand New Sidebar Chat Title')], { attrs: { 'data-test-id': 'conversation-title' } })], {
+          attrs: { 'data-test-id': 'conversation' },
+        }),
+      ], { attrs: { 'data-test-id': 'side-nav' } }),
+      mEl('div', [mEl('p', [mTxt('Actual reply body')])]),
+      mEl('div', [
+        mEl('div', [], { attrs: { role: 'textbox', contenteditable: 'true', 'data-test-id': 'prompt-input' } }),
+      ]),
+    ]),
+  ])
+  const sideNavState = extractGeminiWebState(
+    sideNavPost,
+    { ...sideNavBase, ...makePromptAnchor('Unmatched prompt text') },
+    serializeGeminiMessageElement,
+  )
+  assert.equal(sideNavState.text, 'Actual reply body')
+  assert.equal(sideNavState.text.includes('Brand New Sidebar Chat Title'), false)
+
+  // 3. Cross-process poll stability persistence via .web-baseline.json + toolbar threshold
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'gb-web-persist-'))
+  try {
+    const resultPath = path.join(tmpDir, 'result.md')
+    const slot: SlotRecord = {
+      id: 'web-1',
+      target: 'web',
+      index: 1,
+      status: 'busy',
+      convTitle: null,
+      convId: null,
+      mountDir: null,
+      taskSpaceName: 'gemini-bridge-web-1',
+      currentTaskId: 'w-persist',
+      leasePid: null,
+      leaseStartedAt: null,
+      lastError: null,
+      updatedAt: 0,
+    }
+    const runnerNoToolbar = {
+      async runScript() {
+        return {
+          ok: true,
+          stdout: '__GEMINI_BRIDGE_JSON__:{"reachable":true,"busy":false,"source":"selector","hasResponseToolbar":false,"responseText":"部分正文"}',
+          stderr: '',
+        }
+      },
+    }
+    const dispatchRunner = {
+      async runScript() {
+        return {
+          ok: true,
+          stdout: '__GEMINI_BRIDGE_JSON__:{"ok":true,"taskSpaceName":"gemini-bridge-web-1","convUrl":"https://gemini.google.com/app/1","prevCount":0,"prevLastText":"","prevBlockSignatures":[]}',
+          stderr: '',
+        }
+      },
+    }
+    await new GeminiWebDriver({ runner: dispatchRunner }).dispatch({
+      taskId: 'w-persist',
+      slot,
+      prompt: 'hi',
+      resultPath,
+      isFollowup: false,
+      egoServerName: '',
+      timeoutSec: 30,
+    })
+
+    // Fresh GeminiWebDriver instance per poll (simulating separate CLI poll processes)
+    // hasResponseToolbar: false requires 3 identical reads
+    const r1 = await new GeminiWebDriver({ runner: runnerNoToolbar }).poll(slot, resultPath, '')
+    const r2 = await new GeminiWebDriver({ runner: runnerNoToolbar }).poll(slot, resultPath, '')
+    const r3 = await new GeminiWebDriver({ runner: runnerNoToolbar }).poll(slot, resultPath, '')
+    assert.equal(r1.done, false)
+    assert.equal(r2.done, false)
+    assert.equal(r3.done, true)
+    assert.equal(r3.responseText, '部分正文')
+
+    // With hasResponseToolbar: true -> completes on 2nd identical read across fresh instances
+    const runnerWithToolbar = {
+      async runScript() {
+        return {
+          ok: true,
+          stdout: '__GEMINI_BRIDGE_JSON__:{"reachable":true,"busy":false,"source":"selector","hasResponseToolbar":true,"responseText":"完整正文"}',
+          stderr: '',
+        }
+      },
+    }
+    const t1 = await new GeminiWebDriver({ runner: runnerWithToolbar }).poll(slot, resultPath, '')
+    const t2 = await new GeminiWebDriver({ runner: runnerWithToolbar }).poll(slot, resultPath, '')
+    assert.equal(t1.done, false)
+    assert.equal(t2.done, true)
+    assert.equal(t2.responseText, '完整正文')
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
 })

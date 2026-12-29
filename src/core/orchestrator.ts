@@ -267,6 +267,7 @@ export class BridgeOrchestrator {
     preferredSlotId?: string | null,
     preferredMountDir?: string | null,
     requirePreferredSlot = false,
+    bindTaskId?: string | null,
   ): Promise<SlotRecord | null> {
     return withLock(
       'slots',
@@ -309,6 +310,7 @@ export class BridgeOrchestrator {
         if (!picked) return null
 
         picked.status = 'busy'
+        picked.currentTaskId = bindTaskId ?? null
         picked.leasePid = process.pid
         picked.leaseStartedAt = this.now()
         picked.lastError = null
@@ -511,17 +513,18 @@ export class BridgeOrchestrator {
       defaultThinkingLevel: config.defaultThinkingLevel,
     })
 
+    const taskId = generateTaskId(new Date(this.now()))
     let chosenTarget: TargetKind = route.target
     let overflowedFromApp = false
     let slot: SlotRecord | null = null
 
     const deadline = this.now() + config.queueTimeoutSec * 1000
     while (!slot) {
-      slot = await this.acquireSlot(chosenTarget, null, canonicalDir)
+      slot = await this.acquireSlot(chosenTarget, null, canonicalDir, false, taskId)
       if (slot) break
 
       if (chosenTarget === 'app' && canOverflowToWeb(route, config)) {
-        const webSlot = await this.acquireSlot('web')
+        const webSlot = await this.acquireSlot('web', null, null, false, taskId)
         if (webSlot) {
           slot = webSlot
           chosenTarget = 'web'
@@ -542,7 +545,6 @@ export class BridgeOrchestrator {
 
     let savedTask: TaskRecord | null = null
     try {
-      const taskId = generateTaskId(new Date(this.now()))
       const title = extractTaskTitle(briefText)
       const files =
         chosenTarget === 'app' && canonicalDir && !overflowedFromApp
@@ -618,7 +620,6 @@ export class BridgeOrchestrator {
 
       saveTask(task, this.stateDir)
       savedTask = task
-      await this.updateSlot(slot.id, { currentTaskId: taskId })
       appendEvent(
         {
           ts: now,
@@ -779,15 +780,21 @@ export class BridgeOrchestrator {
           const nowDone = this.now()
           if (!res.ok) {
             freshTask.status = 'failed'
-            freshTask.reason = res.needsLogin ? 'needs_login' : 'dispatch_failed'
+            freshTask.reason = res.maybeSent ? 'maybe_sent' : res.needsLogin ? 'needs_login' : 'dispatch_failed'
+            freshTask.maybeSent = Boolean(res.maybeSent)
             freshTask.error = res.error ?? '向 Gemini 网页版派发失败'
             freshTask.finishedAt = nowDone
             saveTask(freshTask, this.stateDir)
             freshSlot.currentTaskId = null
             freshSlot.leasePid = null
             freshSlot.leaseStartedAt = null
-            freshSlot.status = 'idle'
-            freshSlot.lastError = null
+            if (res.maybeSent) {
+              freshSlot.status = 'error'
+              freshSlot.lastError = freshTask.error
+            } else {
+              freshSlot.status = 'idle'
+              freshSlot.lastError = null
+            }
             freshSlot.updatedAt = nowDone
             saveSlots(freshSlots, this.stateDir)
             appendEvent(
@@ -856,7 +863,7 @@ export class BridgeOrchestrator {
         savedTask.finishedAt = this.now()
         saveTask(savedTask, this.stateDir)
       }
-      await this.releaseSlotInternal(slot.id, null, true, savedTask?.id ?? null)
+      await this.releaseSlotInternal(slot.id, null, true, taskId)
       throw err
     }
   }
@@ -1171,14 +1178,21 @@ export class BridgeOrchestrator {
           const nowFu = this.now()
           if (!res.ok) {
             freshTask.status = 'failed'
+            freshTask.reason = res.maybeSent ? 'maybe_sent' : res.needsLogin ? 'needs_login' : 'dispatch_failed'
+            freshTask.maybeSent = Boolean(res.maybeSent)
             freshTask.error = res.error ?? '网页版追问失败'
             freshTask.finishedAt = nowFu
             saveTask(freshTask, this.stateDir)
             freshSlot.currentTaskId = null
             freshSlot.leasePid = null
             freshSlot.leaseStartedAt = null
-            freshSlot.status = 'idle'
-            freshSlot.lastError = null
+            if (res.maybeSent) {
+              freshSlot.status = 'error'
+              freshSlot.lastError = freshTask.error
+            } else {
+              freshSlot.status = 'idle'
+              freshSlot.lastError = null
+            }
             freshSlot.updatedAt = nowFu
             saveSlots(freshSlots, this.stateDir)
             return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
@@ -1219,7 +1233,10 @@ export class BridgeOrchestrator {
       await withLock(
         'slots',
         () => {
-          saveTask(prevTaskState, this.stateDir)
+          const currentTask = loadTask(prevTaskState.id, this.stateDir)
+          if (!currentTask || currentTask.status !== 'cancelled') {
+            saveTask(prevTaskState, this.stateDir)
+          }
           const slots = loadSlots(this.stateDir)
           const curSlot = slots.find((s) => s.id === slot.id)
           if (curSlot && curSlot.currentTaskId === prevTaskState.id) {
@@ -1691,16 +1708,26 @@ export class BridgeOrchestrator {
           { stateDir: this.stateDir, label: `poll-timeout-${taskId}` },
         )
         if (timedOut.ownedSlot) {
+          let stopped = false
           try {
             if (timedOut.task.target === 'app') {
-              await this.appDriver.stopTask(timedOut.ownedSlot)
+              stopped = await this.appDriver.stopTask(timedOut.ownedSlot)
             } else {
-              await this.webDriver.stopTask(timedOut.ownedSlot, config.egoServerName)
+              stopped = await this.webDriver.stopTask(timedOut.ownedSlot, config.egoServerName)
             }
           } catch {
-            // still release slot
+            stopped = false
           }
-          await this.releaseSlotInternal(timedOut.ownedSlot.id, null, true, taskId)
+          await this.releaseSlotInternal(
+            timedOut.ownedSlot.id,
+            stopped
+              ? null
+              : timedOut.task.target === 'app'
+                ? '未能确认停止 Gemini.app 任务，请检查对话后手动释放槽位'
+                : '未能确认停止 Gemini 网页版任务，请检查浏览器后手动释放槽位',
+            stopped,
+            taskId,
+          )
         }
         return timedOut.task
       }
@@ -1771,16 +1798,26 @@ export class BridgeOrchestrator {
     )
 
     if (result.ownedSlot) {
+      let stopped = false
       try {
         if (result.task.target === 'app') {
-          await this.appDriver.stopTask(result.ownedSlot)
+          stopped = await this.appDriver.stopTask(result.ownedSlot)
         } else {
-          await this.webDriver.stopTask(result.ownedSlot, config.egoServerName)
+          stopped = await this.webDriver.stopTask(result.ownedSlot, config.egoServerName)
         }
       } catch {
-        // still mark cancelled and free slot
+        stopped = false
       }
-      await this.releaseSlotInternal(result.ownedSlot.id, null, true, taskId)
+      await this.releaseSlotInternal(
+        result.ownedSlot.id,
+        stopped
+          ? null
+          : result.task.target === 'app'
+            ? '未能确认停止 Gemini.app 任务，请检查对话后手动释放槽位'
+            : '未能确认停止 Gemini 网页版任务，请检查浏览器后手动释放槽位',
+        stopped,
+        taskId,
+      )
     }
     return result.task
   }

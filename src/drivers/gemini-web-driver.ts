@@ -29,6 +29,9 @@ export interface WebBaselineState {
   promptSnippet?: string
   promptNorm?: string
   prevBlockSignatures?: string[]
+  lastSeenText?: string
+  stableCount?: number
+  unreachableStreak?: number
 }
 
 export interface PromptAnchor {
@@ -82,6 +85,13 @@ function loadBaseline(resultPath: string): WebBaselineState | null {
       if (typeof raw.promptNorm === 'string') state.promptNorm = raw.promptNorm
       if (Array.isArray(raw.prevBlockSignatures)) {
         state.prevBlockSignatures = raw.prevBlockSignatures.filter((s): s is string => typeof s === 'string')
+      }
+      if (typeof raw.lastSeenText === 'string') state.lastSeenText = raw.lastSeenText
+      if (typeof raw.stableCount === 'number' && Number.isFinite(raw.stableCount)) {
+        state.stableCount = raw.stableCount
+      }
+      if (typeof raw.unreachableStreak === 'number' && Number.isFinite(raw.unreachableStreak)) {
+        state.unreachableStreak = raw.unreachableStreak
       }
       return state
     }
@@ -175,19 +185,32 @@ function parseEgoFromStreams<T>(stdout: string, stderr: string): T | null {
 
 export function cleanAppliedModeLabel(raw: string | null | undefined): string | null {
   if (!raw || typeof raw !== 'string') return null
+  const stripIcons = (s: string) =>
+    s
+      .replace(/\b(?:keyboard_arrow_down|keyboard_arrow_right|expand_more|arrow_drop_down|check_small|check)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
   const collapsed = raw.replace(/\s+/g, ' ').trim()
   if (!collapsed) return null
   const zhMatch = collapsed.match(/当前模式为\s*[“"「『]?([^”"」』]+)[”"」』]?/)
   if (zhMatch && zhMatch[1]?.trim()) {
-    return zhMatch[1].trim()
+    return stripIcons(zhMatch[1]) || null
+  }
+  const twMatch = collapsed.match(/目前為\s*[“"「『]?([^”"」』]+?)[”"」』]?(?:\s*模式)?(?:$|[，,。])/)
+  if (twMatch && twMatch[1]?.trim()) {
+    return stripIcons(twMatch[1]) || null
+  }
+  const selectedMatch = collapsed.match(/(?:已选模型|已選模型|Selected model)\s*[：:]\s*(.+)$/i)
+  if (selectedMatch && selectedMatch[1]?.trim()) {
+    return stripIcons(selectedMatch[1]) || null
   }
   const enMatch = collapsed.match(/current mode is\s*[“"']?([^”"']+)[”"']?/i)
   if (enMatch && enMatch[1]?.trim()) {
-    return enMatch[1].trim()
+    return stripIcons(enMatch[1]) || null
   }
-  const stripped = collapsed
-    .replace(/^(?:打开模式选择器|Open mode picker)[，,：:\s-]*/i, '')
-    .trim()
+  const stripped = stripIcons(
+    collapsed.replace(/^(?:打开模式选择器|開啟模式挑選器|Open mode picker)[，,：:\s-]*/i, ''),
+  )
   return stripped || null
 }
 
@@ -195,6 +218,7 @@ export function cleanAppliedModeLabel(raw: string | null | undefined): string | 
 // Keep body free of external helpers and TypeScript-only expressions.
 export function serializeGeminiMessageElement(root: any): string {
   if (!root) return ''
+  var skippedAny = false
   function isSkippedElement(el: any) {
     var tag = (el.tagName || '').toUpperCase()
     if (
@@ -206,6 +230,25 @@ export function serializeGeminiMessageElement(root: any): string {
       tag === 'NOSCRIPT'
     ) {
       return true
+    }
+    if (typeof el.getAttribute === 'function') {
+      var role = String(el.getAttribute('role') || '').toLowerCase()
+      if (
+        role === 'toolbar' ||
+        role === 'button' ||
+        role === 'menu' ||
+        role === 'menubar' ||
+        role === 'tablist'
+      ) {
+        return true
+      }
+      var dtid = String(el.getAttribute('data-testid') || el.getAttribute('data-test-id') || '')
+      if (
+        dtid &&
+        /(?:turn-actions|action-bar|copy-button|edit-button|actions-menu|user-query)$/i.test(dtid)
+      ) {
+        return true
+      }
     }
     var cls = typeof el.className === 'string' ? el.className : ''
     if (
@@ -393,7 +436,10 @@ export function serializeGeminiMessageElement(root: any): string {
       return String(node.nodeValue || '').replace(/\r\n/g, '\n')
     }
     if (node.nodeType !== 1) return ''
-    if (isSkippedElement(node)) return ''
+    if (isSkippedElement(node)) {
+      skippedAny = true
+      return ''
+    }
     var tag = (node.tagName || '').toUpperCase()
     if (tag === 'CODE-BLOCK' || tag === 'PRE') {
       return renderCodeBlock(node)
@@ -490,7 +536,7 @@ export function serializeGeminiMessageElement(root: any): string {
     }
   }
   var result = cleaned.join('\n').trim()
-  if (!result) {
+  if (!result && !skippedAny) {
     return String(root.innerText || root.textContent || '').trim()
   }
   return result
@@ -669,6 +715,28 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
     return !el || tag === 'MAIN' || tag === 'BODY' || tag === 'HTML' || role === 'main'
   }
 
+  function isSidebarNode(el: any): boolean {
+    if (!el) return false
+    var t = getTag(el)
+    if (t === 'BARD-SIDENAV' || t === 'SIDE-NAVIGATION' || t === 'NAV' || t === 'ASIDE') return true
+    var r = getAttr(el, 'role').toLowerCase()
+    if (r === 'navigation' || r === 'complementary') return true
+    var dt = (getAttr(el, 'data-test-id') || getAttr(el, 'data-testid')).toLowerCase()
+    if (
+      dt === 'side-nav' ||
+      dt === 'bard-sidenav' ||
+      dt === 'chat-history' ||
+      dt === 'conversation' ||
+      dt === 'side-nav-close-button' ||
+      dt === 'side-nav-sparkle-button' ||
+      dt === 'new-chat-button' ||
+      dt === 'actions-menu-button'
+    ) {
+      return true
+    }
+    return false
+  }
+
   var rootNode = doc && doc.body ? doc.body : doc
   var allEls = deepElements(rootNode)
 
@@ -696,7 +764,7 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
   var mainScope = mainEl || rootNode
   var innerHeight = doc && doc.defaultView && doc.defaultView.innerHeight ? doc.defaultView.innerHeight : 0
 
-  var promptLabelRe = /为\s*Gemini\s*输入提示|问问\s*Gemini|描述任务|接下来做什么|Enter a prompt|Ask Gemini|Describe a task|Message Gemini/i
+  var promptLabelRe = /为\s*Gemini\s*输入提示|請輸入\s*Gemini\s*提示詞|问问\s*Gemini|問問\s*Gemini|描述任务|描述任務|接下来做什么|Enter a prompt|Ask Gemini|Describe a task|Message Gemini/i
   var searchOnlyRe = /^(?:search|搜索|查找)(?:\s|$)/i
   var composer: any = null
   var bestScore = -1
@@ -721,8 +789,9 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
       hasAncestorMatch(cand, function (a: any) {
         var at = getTag(a)
         var ar = getAttr(a, 'role').toLowerCase()
-        return at === 'NAV' || at === 'ASIDE' || at === 'HEADER' || ar === 'navigation' || ar === 'banner' || ar === 'complementary' || ar === 'dialog' || ar === 'menu' || ar === 'listbox' || ar === 'search'
-      })
+        return isSidebarNode(a) || at === 'HEADER' || ar === 'banner' || ar === 'dialog' || ar === 'menu' || ar === 'listbox' || ar === 'search'
+      }) ||
+      isSidebarNode(cand)
     ) {
       continue
     }
@@ -749,6 +818,8 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
       }
     }
     if (candLabel && promptLabelRe.test(candLabel)) score += 25
+    var candDtid = (getAttr(cand, 'data-test-id') || getAttr(cand, 'data-testid')).toLowerCase()
+    if (candDtid === 'prompt-input') score += 25
     if (score > bestScore) {
       bestScore = score
       composer = cand
@@ -801,8 +872,9 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
   }
 
   var sendBtn: any = null
-  var sendLabelRe = /发送|提交|Send|Submit/i
-  var sendExcludeRe = /停止|Stop|取消|Cancel|麦克风|Mic|语音|Voice|上传|Upload|Attach|附加|添加|Add/i
+  var sendLabelRe = /发送|發送|提交|Send|Submit/i
+  var sendDtidRe = /(?:send|submit)/i
+  var sendExcludeRe = /停止|Stop|取消|Cancel|麦克风|麥克風|Mic|语音|語音|Voice|上传|上傳|Upload|Attach|附加|添加|Add|^(?:mic|plus|search|side_nav|more_vert|more_horiz|settings|filter_alt|gemini_chat_temp|keyboard_arrow_down)$/i
   if (composerRoot) {
     var rootEls = deepElements(composerRoot)
     var sendFallback: any = null
@@ -811,8 +883,9 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
       var sEl = rootEls[si]
       if (!isButtonLike(sEl) || isDisabled(sEl) || !isVisible(sEl, 8, 8)) continue
       var sInfo = (getLabel(sEl) + ' ' + getText(sEl)).trim()
-      if (sendExcludeRe.test(sInfo)) continue
-      if (sInfo && sendLabelRe.test(sInfo)) {
+      var sDtid = (getAttr(sEl, 'data-testid') || getAttr(sEl, 'data-test-id')).toLowerCase()
+      if (sendExcludeRe.test(sInfo) || sendExcludeRe.test(getText(sEl))) continue
+      if ((sInfo && sendLabelRe.test(sInfo)) || (sDtid && sendDtidRe.test(sDtid) && !/stop|cancel/i.test(sDtid))) {
         sendBtn = sEl
         break
       }
@@ -822,7 +895,7 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
       if (sType === 'submit') {
         sendFallback = sEl
         sendFallbackX = Number.MAX_SAFE_INTEGER
-      } else if (!hasPopup && !hasExp && !/模式|Mode|对话|Chat|任务|Task|自动|Auto|Fast|Flash|Pro|Thinking|思考/i.test(sInfo)) {
+      } else if (!hasPopup && !hasExp && !/模式|Mode|对话|對話|Chat|任务|任務|Task|自动|自動|Auto|Fast|Flash|Pro|Thinking|思考|Helium|Neon|Carbon/i.test(sInfo)) {
         var rightX = si
         if (typeof sEl.getBoundingClientRect === 'function') {
           try {
@@ -840,18 +913,43 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
     }
     if (!sendBtn) sendBtn = sendFallback
   }
+  if (!sendBtn) {
+    var mainSendEls = deepElements(mainScope)
+    for (var msi = 0; msi < mainSendEls.length; msi += 1) {
+      var msEl = mainSendEls[msi]
+      if (!isButtonLike(msEl) || isDisabled(msEl) || !isVisible(msEl, 8, 8)) continue
+      if (isSidebarNode(msEl) || hasAncestorMatch(msEl, isSidebarNode)) continue
+      var msDtid = (getAttr(msEl, 'data-test-id') || getAttr(msEl, 'data-testid')).toLowerCase()
+      if (msDtid === 'send-button') {
+        sendBtn = msEl
+        break
+      }
+    }
+  }
 
   var pickerBtn: any = null
-  var pickerExactRe = /^(?:打开模式选择器|Open mode picker)/i
-  var pickerHintRe = /Gemini|自动|Auto|Fast|Flash|Thinking|Pro|快速|思考|模式/i
-  var profileExcludeRe = /Google\s*账号|Google\s*Account|头像|avatar|profile|个人资料|设置|Settings/i
-  for (var pi = 0; pi < allEls.length; pi += 1) {
-    var pEl = allEls[pi]
-    if (!isButtonLike(pEl) || isDisabled(pEl) || !isVisible(pEl, 8, 8)) continue
-    var pAria = getAttr(pEl, 'aria-label').trim()
-    if (pickerExactRe.test(pAria)) {
-      pickerBtn = pEl
+  var pickerExactRe = /^(?:打开模式选择器|開啟模式挑選器|Open mode picker|已选模型|已選模型|Selected model)/i
+  var pickerHintRe = /Gemini|Helium|Neon|Carbon|自动|自動|Auto|Fast|Flash|Thinking|Pro|快速|思考|模式|模型/i
+  var profileExcludeRe = /Google\s*账号|Google\s*Account|Google\s*帳戶|头像|avatar|profile|个人资料|设置|Settings/i
+  for (var pi0 = 0; pi0 < allEls.length; pi0 += 1) {
+    var pEl0 = allEls[pi0]
+    if (!isButtonLike(pEl0) || isDisabled(pEl0) || !isVisible(pEl0, 8, 8)) continue
+    var pDtid = (getAttr(pEl0, 'data-test-id') || getAttr(pEl0, 'data-testid')).toLowerCase()
+    if (isSidebarNode(pEl0) || hasAncestorMatch(pEl0, isSidebarNode)) continue
+    if (pDtid === 'bard-mode-menu-button') {
+      pickerBtn = pEl0
       break
+    }
+  }
+  if (!pickerBtn) {
+    for (var pi = 0; pi < allEls.length; pi += 1) {
+      var pEl = allEls[pi]
+      if (!isButtonLike(pEl) || isDisabled(pEl) || !isVisible(pEl, 8, 8)) continue
+      var pAria = getAttr(pEl, 'aria-label').trim()
+      if (pickerExactRe.test(pAria)) {
+        pickerBtn = pEl
+        break
+      }
     }
   }
   if (!pickerBtn) {
@@ -859,13 +957,10 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
       var pEl2 = allEls[pi2]
       if (!isButtonLike(pEl2) || isDisabled(pEl2) || !isVisible(pEl2, 8, 8)) continue
       var pHp = getAttr(pEl2, 'aria-haspopup').toLowerCase()
-      if (pHp !== 'menu' && pHp !== 'listbox') continue
+      if (pHp !== 'menu' && pHp !== 'listbox' && pHp !== 'true') continue
       if (
-        hasAncestorMatch(pEl2, function (a: any) {
-          var at = getTag(a)
-          var ar = getAttr(a, 'role').toLowerCase()
-          return at === 'NAV' || at === 'ASIDE' || ar === 'navigation' || ar === 'complementary'
-        })
+        isSidebarNode(pEl2) ||
+        hasAncestorMatch(pEl2, isSidebarNode)
       ) {
         continue
       }
@@ -890,11 +985,8 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
       if (!isButtonLike(tEl) && tRole !== 'tab' && tRole !== 'radio') continue
       if (!isVisible(tEl, 8, 8)) continue
       if (
-        hasAncestorMatch(tEl, function (a: any) {
-          var at = getTag(a)
-          var ar = getAttr(a, 'role').toLowerCase()
-          return at === 'NAV' || at === 'ASIDE' || ar === 'navigation' || ar === 'complementary'
-        })
+        isSidebarNode(tEl) ||
+        hasAncestorMatch(tEl, isSidebarNode)
       ) {
         continue
       }
@@ -914,6 +1006,7 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
   var stopBtn: any = null
   var stopExactRe = /^(?:停止|停止回答|停止生成|Stop|Stop generating|Stop response|Cancel generation|Interrupt)$/i
   var stopAriaRe = /停止回答|停止生成|Stop generating|Stop response|Cancel generation|Interrupt/i
+  var stopDtidRe = /(?:^|[-_])(stop|cancel-generation)(?:$|[-_])/i
   var stopLooseRe = /停止|Stop/i
   var stopScopeEls = composerRoot ? deepElements(composerRoot) : []
   for (var sti = 0; sti < stopScopeEls.length; sti += 1) {
@@ -921,7 +1014,8 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
     if (!isButtonLike(stEl) || isDisabled(stEl) || !isVisible(stEl, 8, 8)) continue
     var stAria = getAttr(stEl, 'aria-label').trim()
     var stText = getText(stEl)
-    if (stopLooseRe.test(stAria) || stopLooseRe.test(stText)) {
+    var stDtid = (getAttr(stEl, 'data-testid') || getAttr(stEl, 'data-test-id')).toLowerCase()
+    if (stopLooseRe.test(stAria) || stopLooseRe.test(stText) || (stDtid && stopDtidRe.test(stDtid))) {
       stopBtn = stEl
       break
     }
@@ -932,16 +1026,18 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
       var stEl2 = mainStopEls[sti2]
       if (!isButtonLike(stEl2) || isDisabled(stEl2) || !isVisible(stEl2, 8, 8)) continue
       if (
+        isSidebarNode(stEl2) ||
         hasAncestorMatch(stEl2, function (a: any) {
           var at = getTag(a)
-          return at === 'PRE' || at === 'CODE'
+          return at === 'PRE' || at === 'CODE' || isSidebarNode(a)
         })
       ) {
         continue
       }
       var stAria2 = getAttr(stEl2, 'aria-label').trim()
       var stText2 = getText(stEl2)
-      if (stopAriaRe.test(stAria2) || stopExactRe.test(stAria2) || stopExactRe.test(stText2)) {
+      var stDtid2 = (getAttr(stEl2, 'data-testid') || getAttr(stEl2, 'data-test-id')).toLowerCase()
+      if (stopAriaRe.test(stAria2) || stopExactRe.test(stAria2) || stopExactRe.test(stText2) || (stDtid2 && stopDtidRe.test(stDtid2))) {
         stopBtn = stEl2
         break
       }
@@ -1084,12 +1180,52 @@ export function captureGeminiWebBaseline(doc: any, serializeFn?: any): any {
     return String(el.innerText || el.textContent || '').trim()
   }
 
+  function isSidebarNode(el: any): boolean {
+    if (!el) return false
+    var t = getTag(el)
+    if (t === 'BARD-SIDENAV' || t === 'SIDE-NAVIGATION' || t === 'NAV' || t === 'ASIDE') return true
+    var r = getAttr(el, 'role').toLowerCase()
+    if (r === 'navigation' || r === 'complementary') return true
+    var dt = (getAttr(el, 'data-test-id') || getAttr(el, 'data-testid')).toLowerCase()
+    if (
+      dt === 'side-nav' ||
+      dt === 'bard-sidenav' ||
+      dt === 'chat-history' ||
+      dt === 'conversation' ||
+      dt === 'side-nav-close-button' ||
+      dt === 'side-nav-sparkle-button' ||
+      dt === 'new-chat-button' ||
+      dt === 'actions-menu-button'
+    ) {
+      return true
+    }
+    return false
+  }
+
+  function isActionNode(el: any): boolean {
+    if (!el) return false
+    var t = getTag(el)
+    var r = getAttr(el, 'role').toLowerCase()
+    if (t === 'BUTTON' || r === 'button' || r === 'toolbar') return true
+    var dt = getAttr(el, 'data-testid') || getAttr(el, 'data-test-id')
+    if (dt && /(?:turn-actions|action-bar|copy-button|edit-button|actions-menu)$/i.test(dt)) return true
+    return false
+  }
+
   function isExcluded(el: any, comp: any, compRoot: any): boolean {
     if (!el) return true
     if (excludedTags[getTag(el)]) return true
+    if (isActionNode(el) || isSidebarNode(el)) return true
     if (el.hidden || getAttr(el, 'aria-hidden') === 'true') return true
     var role = getAttr(el, 'role').toLowerCase()
     if (excludedRoles[role]) return true
+    var anc = getParent(el)
+    var ag = 0
+    while (anc && ag < 30) {
+      if (excludedTags[getTag(anc)] || isActionNode(anc) || isSidebarNode(anc) || excludedRoles[getAttr(anc, 'role').toLowerCase()]) return true
+      anc = getParent(anc)
+      ag += 1
+    }
     if (comp && (el === comp || containsDeep(el, comp) || containsDeep(comp, el))) return true
     if (compRoot && (el === compRoot || containsDeep(el, compRoot) || containsDeep(compRoot, el))) return true
     return false
@@ -1163,6 +1299,9 @@ export function captureGeminiWebBaseline(doc: any, serializeFn?: any): any {
     return getTag(e) === 'MESSAGE-CONTENT'
   })
   var group2 = matchSelectorList(allEls, function (e: any) {
+    return getAttr(e, 'data-test-id') === 'model-response' || getAttr(e, 'data-testid') === 'model-response'
+  })
+  var group3 = matchSelectorList(allEls, function (e: any) {
     var cls = typeof e.className === 'string' ? e.className : ''
     if (/(?:^|\s)(?:model-response-text|response-content)(?:\s|$)/.test(cls)) return true
     if (/(?:^|\s)markdown(?:\s|$)/.test(cls)) {
@@ -1176,12 +1315,12 @@ export function captureGeminiWebBaseline(doc: any, serializeFn?: any): any {
     }
     return false
   })
-  var group3 = matchSelectorList(allEls, function (e: any) {
+  var group4 = matchSelectorList(allEls, function (e: any) {
     var roleAttr = getAttr(e, 'data-message-author-role').toLowerCase()
     var turnRole = getAttr(e, 'data-turn-role').toLowerCase()
     return roleAttr === 'model' || roleAttr === 'assistant' || turnRole === 'model'
   })
-  var tier1 = group1.length > 0 ? group1 : group2.length > 0 ? group2 : group3
+  var tier1 = group1.length > 0 ? group1 : group2.length > 0 ? group2 : group3.length > 0 ? group3 : group4
   var last = tier1.length > 0 ? tier1[tier1.length - 1] : null
 
   var mainScope = mainEl || rootNode
@@ -1458,6 +1597,9 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     return getTag(e) === 'MESSAGE-CONTENT'
   })
   var g2 = filterEls(allEls, function (e: any) {
+    return getAttr(e, 'data-test-id') === 'model-response' || getAttr(e, 'data-testid') === 'model-response'
+  })
+  var g3 = filterEls(allEls, function (e: any) {
     var cls = typeof e.className === 'string' ? e.className : ''
     if (/(?:^|\s)(?:model-response-text|response-content)(?:\s|$)/.test(cls)) return true
     if (/(?:^|\s)markdown(?:\s|$)/.test(cls)) {
@@ -1467,25 +1609,97 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     }
     return false
   })
-  var g3 = filterEls(allEls, function (e: any) {
+  var g4 = filterEls(allEls, function (e: any) {
     var roleAttr = getAttr(e, 'data-message-author-role').toLowerCase()
     var turnRole = getAttr(e, 'data-turn-role').toLowerCase()
     return roleAttr === 'model' || roleAttr === 'assistant' || turnRole === 'model'
   })
-  var tier1 = g1.length > 0 ? g1 : g2.length > 0 ? g2 : g3
+  var tier1 = g1.length > 0 ? g1 : g2.length > 0 ? g2 : g3.length > 0 ? g3 : g4
   if (tier1.length > 0) {
     var last = tier1[tier1.length - 1]
+    var toolbarScope: any = last
+    if (getTag(last) === 'MESSAGE-CONTENT') {
+      var mrAnc = getParent(last)
+      var mg = 0
+      while (mrAnc && mg < 6) {
+        var mt = getTag(mrAnc)
+        var md = getAttr(mrAnc, 'data-test-id') || getAttr(mrAnc, 'data-testid')
+        if (mt === 'MODEL-RESPONSE' || md === 'model-response') {
+          toolbarScope = mrAnc
+          break
+        }
+        mrAnc = getParent(mrAnc)
+        mg += 1
+      }
+    }
+    var hasResponseToolbar = false
+    if (toolbarScope) {
+      var tbEls = deepElements(toolbarScope)
+      for (var tbi = 0; tbi < tbEls.length; tbi += 1) {
+        var tbEl = tbEls[tbi]
+        if (!isVisible(tbEl)) continue
+        var tbRole = getAttr(tbEl, 'role').toLowerCase()
+        var tbDt = (getAttr(tbEl, 'data-testid') || getAttr(tbEl, 'data-test-id')).toLowerCase()
+        if (
+          tbRole === 'toolbar' ||
+          tbDt === 'chat-response-action-bar' ||
+          tbDt === 'response-copy-button'
+        ) {
+          hasResponseToolbar = true
+          break
+        }
+      }
+    }
     return {
       busy: busy,
       responseCount: tier1.length,
       text: last ? toMd(last) : '',
       source: 'selector',
+      hasResponseToolbar: hasResponseToolbar,
     }
+  }
+
+  function isSidebarNode(el: any): boolean {
+    if (!el) return false
+    var t = getTag(el)
+    if (t === 'BARD-SIDENAV' || t === 'SIDE-NAVIGATION' || t === 'NAV' || t === 'ASIDE') return true
+    var r = getAttr(el, 'role').toLowerCase()
+    if (r === 'navigation' || r === 'complementary') return true
+    var dt = (getAttr(el, 'data-test-id') || getAttr(el, 'data-testid')).toLowerCase()
+    if (
+      dt === 'side-nav' ||
+      dt === 'bard-sidenav' ||
+      dt === 'chat-history' ||
+      dt === 'conversation' ||
+      dt === 'side-nav-close-button' ||
+      dt === 'side-nav-sparkle-button' ||
+      dt === 'new-chat-button' ||
+      dt === 'actions-menu-button'
+    ) {
+      return true
+    }
+    return false
+  }
+
+  function isActionNode(el: any): boolean {
+    if (!el) return false
+    var t = getTag(el)
+    var r = getAttr(el, 'role').toLowerCase()
+    if (t === 'BUTTON' || r === 'button' || r === 'toolbar') return true
+    var dt = getAttr(el, 'data-testid') || getAttr(el, 'data-test-id')
+    if (dt && /(?:turn-actions|action-bar|copy-button|edit-button|actions-menu)$/i.test(dt)) return true
+    return false
+  }
+
+  function isUserQueryNode(el: any): boolean {
+    if (!el) return false
+    return getAttr(el, 'data-test-id') === 'user-query' || getAttr(el, 'data-testid') === 'user-query'
   }
 
   function isExcluded(el: any): boolean {
     if (!el || el === mainScope) return true
     if (excludedTags[getTag(el)]) return true
+    if (isActionNode(el) || isSidebarNode(el)) return true
     if (!isVisible(el)) return true
     var r = getAttr(el, 'role').toLowerCase()
     if (excludedRoles[r]) return true
@@ -1493,13 +1707,19 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
       hasAncestorMatch(el, function (a: any) {
         var at = getTag(a)
         var ar = getAttr(a, 'role').toLowerCase()
-        return Boolean(excludedTags[at] || excludedRoles[ar])
+        return Boolean(excludedTags[at] || excludedRoles[ar] || isActionNode(a) || isSidebarNode(a))
       })
     ) {
       return true
     }
     if (comp && (el === comp || containsDeep(el, comp) || containsDeep(comp, el))) return true
     if (compRoot && (el === compRoot || containsDeep(el, compRoot) || containsDeep(compRoot, el))) return true
+    return false
+  }
+
+  function isResponseExcluded(el: any): boolean {
+    if (isExcluded(el)) return true
+    if (isUserQueryNode(el) || hasAncestorMatch(el, isUserQueryNode)) return true
     return false
   }
 
@@ -1571,7 +1791,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
       var parts: string[] = []
       var sib = cur.nextElementSibling || null
       while (sib) {
-        if (!isExcluded(sib)) {
+        if (!isResponseExcluded(sib)) {
           var sibNorm = getText(sib)
           if (sibNorm && !isPromptEcho(sibNorm) && !matchesBaseSig(sibNorm)) {
             var sibMd = toMd(sib)
@@ -1596,7 +1816,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
       var kids = getElementChildren(node)
       for (var k = 0; k < kids.length; k += 1) {
         var ch = kids[k]
-        if (!ch || excludedTags[getTag(ch)]) continue
+        if (!ch || excludedTags[getTag(ch)] || isActionNode(ch) || isUserQueryNode(ch) || isSidebarNode(ch)) continue
         if (!isVisible(ch)) continue
         var cr = getAttr(ch, 'role').toLowerCase()
         if (excludedRoles[cr]) continue
@@ -1631,7 +1851,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
           if (dEl === ch) continue
           var dTag = getTag(dEl)
           var dRole = getAttr(dEl, 'role').toLowerCase()
-          if (dTag === 'NAV' || dTag === 'ASIDE' || dTag === 'HEADER' || dTag === 'FORM' || excludedRoles[dRole]) {
+          if (dTag === 'NAV' || dTag === 'ASIDE' || dTag === 'HEADER' || dTag === 'FORM' || excludedRoles[dRole] || isSidebarNode(dEl)) {
             hasExcludedDesc = true
             break
           }
@@ -1669,6 +1889,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     responseCount: extracted ? 1 : 0,
     text: extracted,
     source: 'structural',
+    hasResponseToolbar: false,
   }
 }
 
@@ -1720,16 +1941,40 @@ function emit(obj) {
   console.log(MARKER + JSON.stringify(obj));
 }
 
-const INSPECT_FN = ${inspectGeminiWebPage.toString()};
-const BASELINE_FN = ${captureGeminiWebBaseline.toString()};
-const EXTRACT_FN = ${extractGeminiWebState.toString()};
-const SERIALIZE_FN = ${serializeGeminiMessageElement.toString()};
+function formatDiag(inspection, url) {
+  let host = 'unknown';
+  try {
+    host = url ? new URL(url).hostname : 'unknown';
+  } catch {
+    host = 'unknown';
+  }
+  const c = inspection && inspection.composerFound ? 1 : 0;
+  const s = inspection && inspection.sendFound ? 1 : 0;
+  const t = inspection && inspection.taskFound ? 1 : 0;
+  const ts = inspection && inspection.taskSelected ? 1 : 0;
+  const b = inspection && inspection.busy ? 1 : 0;
+  return '[diag: host=' + host + ' composer=' + c + ' send=' + s + ' task=' + t + ' taskSelected=' + ts + ' busy=' + b + ']';
+}
 
 async function inspectPage(page, markTargets) {
-  return await page.evaluate(({ src, mark }) => {
-    const fn = eval('(' + src + ')');
+  return await page.evaluate((mark) => {
+    const fn = ${inspectGeminiWebPage.toString()};
     return fn(document, { markTargets: mark });
-  }, { src: INSPECT_FN.toString(), mark: Boolean(markTargets) }).catch(() => null);
+  }, Boolean(markTargets)).catch(() => null);
+}
+
+async function detectBlockingDialog(page) {
+  return await page.evaluate(() => {
+    const dialogs = Array.from(document.querySelectorAll('[role="dialog"], dialog[open]'));
+    for (const d of dialogs) {
+      if (!d || d.hidden || d.getAttribute('aria-hidden') === 'true') continue;
+      const r = typeof d.getBoundingClientRect === 'function' ? d.getBoundingClientRect() : null;
+      if (r && (r.width < 120 || r.height < 80)) continue;
+      const txt = String(d.innerText || d.textContent || '').replace(/\\s+/g, ' ').trim();
+      if (txt.length > 0) return { found: true };
+    }
+    return { found: false };
+  }).catch(() => ({ found: false }));
 }
 
 async function cleanupMarkers(page) {
@@ -1781,13 +2026,14 @@ async function selectModelAndThinking(page, pickerInfo) {
       const ok = await clickMarked(page, 'data-gb-picker', pickerInfo.pickerInShadow);
       if (ok) return true;
     }
-    return await page.click('loc=css:button[aria-label^="打开模式选择器"]').then(() => true)
-      .catch(() => page.click('loc=css:button[aria-label^="Open mode picker"]').then(() => true).catch(() => false));
+    return await page.click('loc=css:[data-test-id="bard-mode-menu-button"]').then(() => true)
+      .catch(() => page.click('loc=css:button[aria-label^="打开模式选择器"]').then(() => true)
+        .catch(() => page.click('loc=css:button[aria-label^="Open mode picker"]').then(() => true).catch(() => false)));
   };
 
   if (MODEL_KEYWORDS.length > 0) {
     const curLabel = (pickerInfo && pickerInfo.pickerLabel) || await page.evaluate(() => {
-      const btn = document.querySelector('button[aria-label^="打开模式选择器"], button[aria-label^="Open mode picker"]');
+      const btn = document.querySelector('[data-test-id="bard-mode-menu-button"], [data-testid="bard-mode-menu-button"], button[aria-label^="打开模式选择器"], button[aria-label^="Open mode picker"]');
       return btn ? (btn.getAttribute('aria-label') || btn.innerText || '') : '';
     }).catch(() => '');
     const lowerCur = String(curLabel).toLowerCase();
@@ -1798,11 +2044,12 @@ async function selectModelAndThinking(page, pickerInfo) {
         await new Promise((r) => setTimeout(r, 400));
         await page.evaluate((kws) => {
           const items = Array.from(document.querySelectorAll('[role="menuitemradio"], [role="option"]'));
+          const stripIcons = (s) => String(s || '').replace(/\\b(?:check_small|check|done|radio_button_checked)\\b/gi, ' ').replace(/\\s+/g, ' ').trim();
           for (const kw of kws) {
             const target = kw.toLowerCase();
             const hit = items.find((el) => {
-              const firstLine = (el.innerText || '').trim().split(/\\r?\\n/)[0] || '';
-              return firstLine.toLowerCase().includes(target);
+              const cleaned = stripIcons(el.innerText || el.textContent || '');
+              return cleaned.toLowerCase().includes(target);
             });
             if (hit) {
               hit.click();
@@ -1819,14 +2066,23 @@ async function selectModelAndThinking(page, pickerInfo) {
     const opened = await openPicker();
     if (opened) {
       await new Promise((r) => setTimeout(r, 350));
-      const clickedSub = await page.click('text=思考等级').then(() => true)
+      const clickedSub = await page.evaluate(() => {
+        const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"]'));
+        const hit = items.find((el) => /思考等级|思考層級|Thinking level/i.test(el.innerText || el.textContent || ''));
+        if (hit) {
+          hit.click();
+          return true;
+        }
+        return false;
+      }).catch(() => false) || await page.click('text=思考等级').then(() => true)
         .catch(() => page.click('text=Thinking level').then(() => true).catch(() => false));
       if (clickedSub) {
         await new Promise((r) => setTimeout(r, 400));
         await page.evaluate(({ zh, en }) => {
           const items = Array.from(document.querySelectorAll('[role="menuitemradio"], [role="option"]'));
+          const stripIcons = (s) => String(s || '').replace(/\\b(?:check_small|check|done|radio_button_checked)\\b/gi, ' ').replace(/\\s+/g, ' ').trim();
           const hit = items.find((el) => {
-            const firstToken = (el.innerText || '').trim().split(/\\s+/)[0] || '';
+            const firstToken = stripIcons(el.innerText || el.textContent || '').split(/\\s+/)[0] || '';
             return firstToken === zh || firstToken.toLowerCase() === en.toLowerCase();
           });
           if (hit) hit.click();
@@ -1839,12 +2095,8 @@ async function selectModelAndThinking(page, pickerInfo) {
   }
 }
 
-async function fillComposer(page, text, inShadow) {
-  let filled = false;
-  if (!inShadow) {
-    filled = await page.fill('loc=css:[data-gb-composer="1"]', text).then(() => true).catch(() => false);
-  }
-  const verify = async () => await page.evaluate(() => {
+async function fillComposer(page, text, inShadow, anchorSnip) {
+  const verify = async () => await page.evaluate((snip) => {
     const findDeep = (root) => {
       const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
       for (const el of list) {
@@ -1857,11 +2109,60 @@ async function fillComposer(page, text, inShadow) {
       return null;
     };
     const el = findDeep(document);
-    if (!el) return '';
-    return String(typeof el.value === 'string' ? el.value : el.innerText || el.textContent || '').trim();
-  }).catch(() => '');
+    if (!el) return { ok: false, text: '' };
+    const raw = String(typeof el.value === 'string' ? el.value : el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+    if (!raw) return { ok: false, text: '' };
+    const needle = String(snip || '').replace(/\\s+/g, ' ').trim().slice(0, 24);
+    return { ok: needle ? raw.indexOf(needle) !== -1 : raw.length > 0, text: raw };
+  }, anchorSnip).catch(() => ({ ok: false, text: '' }));
 
-  if (filled && (await verify()).length > 0) return true;
+  // Clear any persisted draft before inserting the new prompt.
+  await page.evaluate(() => {
+    const findDeep = (root) => {
+      const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
+      for (const el of list) {
+        if (el.getAttribute && el.getAttribute('data-gb-composer') === '1') return el;
+        if (el.shadowRoot) {
+          const hit = findDeep(el.shadowRoot);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
+    const el = findDeep(document);
+    if (!el) return;
+    if (typeof el.focus === 'function') el.focus();
+    const tag = el.tagName ? el.tagName.toUpperCase() : '';
+    if (tag === 'TEXTAREA' || tag === 'INPUT') {
+      el.value = '';
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      return;
+    }
+    try {
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (sel && document.createRange) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      if (document.execCommand) {
+        document.execCommand('delete', false);
+      }
+    } catch (err) {
+      // ignore selection errors
+    }
+    if (String(el.innerText || el.textContent || '').trim()) {
+      el.textContent = '';
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    }
+  }).catch(() => {});
+
+  let filled = false;
+  if (!inShadow) {
+    filled = await page.fill('loc=css:[data-gb-composer="1"]', text).then(() => true).catch(() => false);
+  }
+  if (filled && (await verify()).ok) return true;
 
   const fallbackOk = await page.evaluate((value) => {
     const findDeep = (root) => {
@@ -1911,13 +2212,13 @@ async function fillComposer(page, text, inShadow) {
     return String(el.innerText || el.textContent || '').trim().length > 0;
   }, text).catch(() => false);
 
-  return Boolean(fallbackOk || (await verify()).length > 0);
+  return (await verify()).ok;
 }
 
 async function probeSubmission(page, checkUrl, baseline, anchor) {
-  return await page.evaluate(({ baseSrc, extSrc, serSrc, prevBase, prevAnchor, initialUrl }) => {
-    const extractFn = eval('(' + extSrc + ')');
-    const serFn = eval('(' + serSrc + ')');
+  return await page.evaluate(({ prevBase, prevAnchor, initialUrl }) => {
+    const extractFn = ${extractGeminiWebState.toString()};
+    const serFn = ${serializeGeminiMessageElement.toString()};
     const st = extractFn(document, Object.assign({}, prevBase, prevAnchor), serFn);
     const findDeep = (root) => {
       const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
@@ -1951,9 +2252,6 @@ async function probeSubmission(page, checkUrl, baseline, anchor) {
       promptAppeared,
     };
   }, {
-    baseSrc: BASELINE_FN.toString(),
-    extSrc: EXTRACT_FN.toString(),
-    serSrc: SERIALIZE_FN.toString(),
     prevBase: baseline,
     prevAnchor: anchor,
     initialUrl: checkUrl,
@@ -1989,9 +2287,9 @@ try {
 
   const checkUrl = (inspection && inspection.url) || await page.evaluate(() => location.href).catch(() => "");
   if (checkUrl.includes("accounts.google.com") || (inspection && inspection.needsLogin)) {
-    emit({ ok: false, needsLogin: true, error: "ego-browser 中的 Gemini 网页版未登录，请先在 ego lite 打开 gemini.google.com 登录个人账号" });
+    emit({ ok: false, needsLogin: true, maybeSent: false, error: "ego-browser 中的 Gemini 网页版未登录，请先在 ego lite 打开 gemini.google.com 登录个人账号 " + formatDiag(inspection, checkUrl) });
   } else if (!inspection || !inspection.composerFound) {
-    emit({ ok: false, error: "未在 Gemini 网页版找到输入框（页面可能仍在加载或结构已变化）" });
+    emit({ ok: false, maybeSent: false, error: "未在 Gemini 网页版找到输入框（页面可能仍在加载或结构已变化） " + formatDiag(inspection, checkUrl) });
   } else {
     let taskReady = true;
     if (WEB_MODE === "task") {
@@ -2002,40 +2300,42 @@ try {
         await new Promise((r) => setTimeout(r, 500));
         if (taskClicked) {
           inspection = await inspectPage(page, true) || inspection;
-          taskReady = Boolean(inspection.taskSelected || /描述任务|Describe a task|任务/i.test(inspection.composerLabel || ''));
-          if (!taskReady) taskReady = true;
+          taskReady = Boolean(inspection.taskSelected || /描述任务|Describe a task|描述任務/i.test(inspection.composerLabel || ''));
         } else {
           taskReady = false;
         }
       } else {
-        taskReady = /描述任务|Describe a task/i.test(inspection.composerLabel || '');
+        taskReady = /描述任务|Describe a task|描述任務/i.test(inspection.composerLabel || '');
       }
     }
 
     if (!taskReady) {
       await cleanupMarkers(page);
-      emit({ ok: false, error: "未能切换到 Gemini 网页版「任务」模式（未找到任务按钮）" });
+      emit({ ok: false, maybeSent: false, error: "未能切换到 Gemini 网页版「任务」模式（未确认任务模式激活） " + formatDiag(inspection, checkUrl) });
     } else {
       await selectModelAndThinking(page, inspection);
       inspection = await inspectPage(page, true) || inspection;
 
-      const baseline = await page.evaluate(({ baseSrc, serSrc }) => {
-        const baseFn = eval('(' + baseSrc + ')');
-        const serFn = eval('(' + serSrc + ')');
+      const baseline = await page.evaluate(() => {
+        const baseFn = ${captureGeminiWebBaseline.toString()};
+        const serFn = ${serializeGeminiMessageElement.toString()};
         return baseFn(document, serFn);
-      }, { baseSrc: BASELINE_FN.toString(), serSrc: SERIALIZE_FN.toString() }).catch(() => ({
+      }).catch(() => ({
         prevCount: 0,
         prevLastText: "",
         prevBlockSignatures: [],
       }));
 
-      const filled = await fillComposer(page, PROMPT, Boolean(inspection.composerInShadow));
+      const filled = await fillComposer(page, PROMPT, Boolean(inspection.composerInShadow), PROMPT_ANCHOR.promptSnippet);
       if (!filled) {
         await cleanupMarkers(page);
-        emit({ ok: false, error: "未能将提示词写入 Gemini 网页版输入框" });
+        emit({ ok: false, maybeSent: false, error: "未能将提示词写入 Gemini 网页版输入框 " + formatDiag(inspection, checkUrl) });
       } else {
-        await new Promise((r) => setTimeout(r, 350));
-        inspection = await inspectPage(page, true) || inspection;
+        for (let w = 0; w < 4; w++) {
+          await new Promise((r) => setTimeout(r, 250));
+          inspection = await inspectPage(page, true) || inspection;
+          if (inspection.sendFound) break;
+        }
 
         let clicked = false;
         if (inspection.sendFound) {
@@ -2058,8 +2358,14 @@ try {
           }
         }
 
+        let dialogHit = false;
+        if (!submitted) {
+          const dlg = await detectBlockingDialog(page);
+          dialogHit = Boolean(dlg && dlg.found);
+        }
+
         let enterPressed = false;
-        if (!clicked || !submitted) {
+        if (!dialogHit && (!clicked || !submitted)) {
           await page.evaluate(() => {
             const findDeep = (root) => {
               const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
@@ -2087,10 +2393,14 @@ try {
               }
             }
           }
+          if (!submitted) {
+            const dlg2 = await detectBlockingDialog(page);
+            dialogHit = Boolean(dlg2 && dlg2.found);
+          }
         }
 
         const appliedModeLabel = (inspection && inspection.pickerLabel) || await page.evaluate(() => {
-          const btn = document.querySelector('button[aria-label^="打开模式选择器"], button[aria-label^="Open mode picker"]');
+          const btn = document.querySelector('[data-test-id="bard-mode-menu-button"], [data-testid="bard-mode-menu-button"], button[aria-label^="打开模式选择器"], button[aria-label^="Open mode picker"]');
           if (!btn) return '';
           const text = (btn.innerText || '').replace(/\\s+/g, ' ').trim();
           return text || btn.getAttribute('aria-label') || '';
@@ -2098,8 +2408,26 @@ try {
 
         await cleanupMarkers(page);
 
-        if (!clicked && !enterPressed && !submitted) {
-          emit({ ok: false, error: "未能点击发送按钮且未检测到消息提交" });
+        if (!submitted) {
+          if (dialogHit) {
+            emit({
+              ok: false,
+              maybeSent: false,
+              error: "Gemini 网页版弹出确认/引导对话框，请在浏览器中手动处理后重试 " + formatDiag(inspection, convUrl),
+            });
+          } else if (clicked || enterPressed) {
+            emit({
+              ok: false,
+              maybeSent: true,
+              error: "已触发发送但未检测到消息提交 " + formatDiag(inspection, convUrl),
+            });
+          } else {
+            emit({
+              ok: false,
+              maybeSent: false,
+              error: "未能找到或点击发送按钮 " + formatDiag(inspection, convUrl),
+            });
+          }
         } else {
           emit({
             ok: true,
@@ -2116,7 +2444,7 @@ try {
     }
   }
 } catch (err) {
-  emit({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  emit({ ok: false, maybeSent: false, error: err instanceof Error ? err.message : String(err) });
 }
 `.trim()
 }
@@ -2130,8 +2458,6 @@ export function buildWebPollScript(
 const NAME = ${JSON.stringify(taskSpaceName)};
 const MARKER = ${JSON.stringify(marker)};
 const BASELINE = ${JSON.stringify(baseline ?? null)};
-const EXTRACT_FN = ${extractGeminiWebState.toString()};
-const SERIALIZE_FN = ${serializeGeminiMessageElement.toString()};
 
 function emit(obj) {
   console.log(MARKER + JSON.stringify(obj));
@@ -2149,18 +2475,19 @@ try {
     if (url.includes("accounts.google.com")) {
       emit({ reachable: true, busy: false, done: false, needsLogin: true, error: "Gemini 网页版登录态已失效" });
     } else {
-      const state = await page.evaluate(({ extSrc, serSrc, base }) => {
-        const extractFn = eval('(' + extSrc + ')');
-        const serFn = eval('(' + serSrc + ')');
+      const state = await page.evaluate((base) => {
+        const extractFn = ${extractGeminiWebState.toString()};
+        const serFn = ${serializeGeminiMessageElement.toString()};
         const res = extractFn(document, base, serFn);
         return {
           busy: Boolean(res && res.busy),
           responseCount: (res && res.responseCount) || 0,
           text: (res && res.text) || "",
           source: (res && res.source) || "selector",
+          hasResponseToolbar: Boolean(res && res.hasResponseToolbar),
           url: location.href,
         };
-      }, { extSrc: EXTRACT_FN.toString(), serSrc: SERIALIZE_FN.toString(), base: BASELINE });
+      }, BASELINE);
       emit({
         reachable: true,
         busy: Boolean(state.busy),
@@ -2168,6 +2495,7 @@ try {
         responseText: state.text || "",
         responseCount: state.responseCount || 0,
         source: state.source || "selector",
+        hasResponseToolbar: Boolean(state.hasResponseToolbar),
         convUrl: state.url || url,
       });
     }
@@ -2182,7 +2510,6 @@ export function buildWebStopScript(taskSpaceName: string, marker = RESULT_MARKER
   return `
 const NAME = ${JSON.stringify(taskSpaceName)};
 const MARKER = ${JSON.stringify(marker)};
-const INSPECT_FN = ${inspectGeminiWebPage.toString()};
 try {
   const spaces = await listTaskSpaces();
   const entry = spaces.find((s) => s.name === NAME);
@@ -2191,8 +2518,8 @@ try {
   } else {
     const task = ${buildTaskSpaceAcquireJs(false)};
     const page = task.page("p1");
-    const stopped = await page.evaluate((src) => {
-      const fn = eval('(' + src + ')');
+    const res = await page.evaluate(() => {
+      const fn = ${inspectGeminiWebPage.toString()};
       fn(document, { markTargets: true });
       const findDeep = (root) => {
         const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
@@ -2219,11 +2546,29 @@ try {
       if (stopBtn && typeof stopBtn.click === 'function') {
         stopBtn.click();
         clear(document);
-        return true;
+        return { clicked: true, url: location.href };
       }
       clear(document);
-      return false;
-    }, INSPECT_FN.toString());
+      return { clicked: false, url: location.href };
+    });
+
+    let stopped = false;
+    if (res && res.clicked) {
+      await new Promise((r) => setTimeout(r, 400));
+      const check = await page.evaluate(() => {
+        const fn = ${inspectGeminiWebPage.toString()};
+        const info = fn(document, { markTargets: false });
+        return { busy: Boolean(info && info.busy), url: location.href };
+      }).catch(() => ({ busy: false, url: '' }));
+      stopped = !check.busy;
+      if (!stopped && String(check.url || res.url || '').includes('/app/')) {
+        await page.goto("about:blank");
+        stopped = true;
+      }
+    } else if (String((res && res.url) || '').includes('/app/')) {
+      await page.goto("about:blank");
+      stopped = true;
+    }
     console.log(MARKER + JSON.stringify({ stopped: Boolean(stopped) }));
   }
 } catch {
@@ -2243,7 +2588,8 @@ export class GeminiWebDriver implements WebDriver {
 
   async dispatch(input: WebDispatchInput): Promise<WebDispatchOutput> {
     const spaceName = input.slot.taskSpaceName || `gemini-bridge-web-${input.slot.index}`
-    this.lastSeenText.delete(spaceName)
+    this.lastSeenText.delete(input.resultPath)
+    this.unreachableStreaks.delete(input.resultPath)
     const script = buildWebDispatchScript({
       taskSpaceName: spaceName,
       prompt: input.prompt,
@@ -2271,6 +2617,9 @@ export class GeminiWebDriver implements WebDriver {
           prevBlockSignatures: Array.isArray(parsed.prevBlockSignatures)
             ? parsed.prevBlockSignatures.filter((s): s is string => typeof s === 'string')
             : [],
+          lastSeenText: undefined,
+          stableCount: 0,
+          unreachableStreak: 0,
         })
       }
       return {
@@ -2280,12 +2629,14 @@ export class GeminiWebDriver implements WebDriver {
         appliedModeLabel: cleanAppliedModeLabel(parsed.appliedModeLabel),
         responseText: parsed.responseText,
         done: parsed.done,
+        maybeSent: parsed.maybeSent,
         error: parsed.error,
         needsLogin: parsed.needsLogin,
       }
     }
     return {
       ok: false,
+      maybeSent: false,
       error: res.stderr.trim() || res.stdout.trim() || 'ego-browser 返回无法解析',
     }
   }
@@ -2302,17 +2653,41 @@ export class GeminiWebDriver implements WebDriver {
       responseText?: string
       responseCount?: number
       source?: 'selector' | 'structural'
+      hasResponseToolbar?: boolean
       convUrl?: string | null
       error?: string | null
     }>(res.stdout, res.stderr)
 
+    const persistPollState = (patch: {
+      lastSeenText?: string | undefined
+      stableCount?: number
+      unreachableStreak?: number
+    }) => {
+      if (!baseline) return
+      saveBaseline(resultPath, {
+        ...baseline,
+        lastSeenText: patch.lastSeenText,
+        stableCount: patch.stableCount,
+        unreachableStreak: patch.unreachableStreak,
+      })
+    }
+
+    const currentStreak =
+      this.unreachableStreaks.get(resultPath) ?? baseline?.unreachableStreak ?? 0
+
     if (!parsed) {
-      const streak = (this.unreachableStreaks.get(resultPath) ?? 0) + 1
+      const streak = currentStreak + 1
       if (streak < 3) {
         this.unreachableStreaks.set(resultPath, streak)
+        persistPollState({
+          lastSeenText: this.lastSeenText.get(resultPath)?.text ?? baseline?.lastSeenText,
+          stableCount: this.lastSeenText.get(resultPath)?.stableCount ?? baseline?.stableCount ?? 0,
+          unreachableStreak: streak,
+        })
         return { reachable: true, busy: true, done: false }
       }
       this.unreachableStreaks.delete(resultPath)
+      persistPollState({ unreachableStreak: 0 })
       return {
         reachable: false,
         busy: false,
@@ -2322,6 +2697,8 @@ export class GeminiWebDriver implements WebDriver {
     }
     if (parsed.needsLogin) {
       this.unreachableStreaks.delete(resultPath)
+      this.lastSeenText.delete(resultPath)
+      persistPollState({ lastSeenText: undefined, stableCount: 0, unreachableStreak: 0 })
       return {
         reachable: parsed.reachable,
         busy: false,
@@ -2334,6 +2711,8 @@ export class GeminiWebDriver implements WebDriver {
       const msg = parsed.error ?? ''
       if (msg.includes('TaskSpace 不存在')) {
         this.unreachableStreaks.delete(resultPath)
+        this.lastSeenText.delete(resultPath)
+        persistPollState({ lastSeenText: undefined, stableCount: 0, unreachableStreak: 0 })
         return {
           reachable: false,
           busy: false,
@@ -2341,12 +2720,18 @@ export class GeminiWebDriver implements WebDriver {
           error: msg || null,
         }
       }
-      const streak = (this.unreachableStreaks.get(resultPath) ?? 0) + 1
+      const streak = currentStreak + 1
       if (streak < 3) {
         this.unreachableStreaks.set(resultPath, streak)
+        persistPollState({
+          lastSeenText: this.lastSeenText.get(resultPath)?.text ?? baseline?.lastSeenText,
+          stableCount: this.lastSeenText.get(resultPath)?.stableCount ?? baseline?.stableCount ?? 0,
+          unreachableStreak: streak,
+        })
         return { reachable: true, busy: true, done: false }
       }
       this.unreachableStreaks.delete(resultPath)
+      persistPollState({ unreachableStreak: 0 })
       return {
         reachable: false,
         busy: false,
@@ -2368,7 +2753,14 @@ export class GeminiWebDriver implements WebDriver {
 
     if (parsed.busy || !text || isStalePreviousReply) {
       if (text && !isStalePreviousReply) {
-        this.lastSeenText.set(spaceName, { text, stableCount: 0 })
+        this.lastSeenText.set(resultPath, { text, stableCount: 0 })
+        persistPollState({ lastSeenText: text, stableCount: 0, unreachableStreak: 0 })
+      } else if (currentStreak > 0) {
+        persistPollState({
+          lastSeenText: this.lastSeenText.get(resultPath)?.text ?? baseline?.lastSeenText,
+          stableCount: this.lastSeenText.get(resultPath)?.stableCount ?? baseline?.stableCount ?? 0,
+          unreachableStreak: 0,
+        })
       }
       return {
         reachable: true,
@@ -2379,13 +2771,21 @@ export class GeminiWebDriver implements WebDriver {
       }
     }
 
-    const stableThreshold = source === 'structural' ? 2 : 1
-    const prev = this.lastSeenText.get(spaceName)
+    // Require 2 reads when selector matches with confirmed toolbar (or omitted in legacy unit mocks);
+    // require 3 reads for structural fallback or selector matches without toolbar yet.
+    const stableThreshold =
+      source === 'selector' && parsed.hasResponseToolbar !== false ? 1 : 2
+    const prev =
+      this.lastSeenText.get(resultPath) ??
+      (baseline?.lastSeenText
+        ? { text: baseline.lastSeenText, stableCount: baseline.stableCount ?? 0 }
+        : undefined)
     if (prev && prev.text === text) {
       const nextCount = prev.stableCount + 1
-      this.lastSeenText.set(spaceName, { text, stableCount: nextCount })
+      this.lastSeenText.set(resultPath, { text, stableCount: nextCount })
       if (nextCount >= stableThreshold) {
-        this.lastSeenText.delete(spaceName)
+        this.lastSeenText.delete(resultPath)
+        persistPollState({ lastSeenText: undefined, stableCount: 0, unreachableStreak: 0 })
         return {
           reachable: true,
           busy: false,
@@ -2394,6 +2794,7 @@ export class GeminiWebDriver implements WebDriver {
           convUrl: parsed.convUrl ?? null,
         }
       }
+      persistPollState({ lastSeenText: text, stableCount: nextCount, unreachableStreak: 0 })
       return {
         reachable: true,
         busy: true,
@@ -2402,7 +2803,8 @@ export class GeminiWebDriver implements WebDriver {
         convUrl: parsed.convUrl ?? null,
       }
     }
-    this.lastSeenText.set(spaceName, { text, stableCount: 0 })
+    this.lastSeenText.set(resultPath, { text, stableCount: 0 })
+    persistPollState({ lastSeenText: text, stableCount: 0, unreachableStreak: 0 })
     return {
       reachable: true,
       busy: true,
