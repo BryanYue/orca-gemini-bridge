@@ -25,8 +25,12 @@ import {
   buildWebDispatchScript,
   buildWebPollScript,
   buildWebStopScript,
+  captureGeminiWebBaseline,
   cleanAppliedModeLabel,
+  extractGeminiWebState,
   GeminiWebDriver,
+  inspectGeminiWebPage,
+  makePromptAnchor,
   parseEgoJsonResult,
   serializeGeminiMessageElement,
 } from '../src/drivers/gemini-web-driver.ts'
@@ -449,16 +453,49 @@ test('buildWebDispatchScript fails cleanly when task mode or send clicks all fai
     })
     const fakePage = {
       goto: async () => {},
-      snapshot: async () => '为 Gemini 输入提示',
-      fill: async () => {},
+      snapshot: async () => '问问 Gemini',
+      fill: async () => true,
       click: async () => {
         throw new Error('button unavailable')
       },
-      evaluate: async (fn: unknown) => {
-        const src = String(fn)
-        if (src.includes('location.href') && !src.includes('hasStop')) return 'https://gemini.google.com/app'
-        if (src.includes('hasStop')) return { hasStop: false, msgCount: 0, hasBox: true, boxText: 'hello', url: 'https://gemini.google.com/app' }
-        return { prevCount: 0, prevLastText: '' }
+      evaluate: async (_fn: unknown, arg?: Record<string, unknown>) => {
+        if (arg && typeof arg.src === 'string') {
+          return {
+            needsLogin: false,
+            composerFound: true,
+            composerInShadow: false,
+            composerLabel: '问问 Gemini',
+            composerText: 'hello',
+            sendFound: false,
+            sendInShadow: false,
+            pickerFound: false,
+            pickerInShadow: false,
+            pickerLabel: '',
+            taskFound: false,
+            taskInShadow: false,
+            taskSelected: false,
+            stopFound: false,
+            busy: false,
+            url: 'https://gemini.google.com/app',
+          }
+        }
+        if (arg && typeof arg.baseSrc === 'string' && typeof arg.extSrc === 'string') {
+          return {
+            submitted: false,
+            url: 'https://gemini.google.com/app',
+            hasStop: false,
+            msgCount: 0,
+            composerCleared: false,
+            promptAppeared: false,
+          }
+        }
+        if (arg && typeof arg.baseSrc === 'string') {
+          return { prevCount: 0, prevLastText: '', prevBlockSignatures: [] }
+        }
+        const src = String(_fn)
+        if (src.includes('data-gb-composer') && !src.includes('focus')) return 'hello'
+        if (src.includes('location.href')) return 'https://gemini.google.com/app'
+        return false
       },
       keyboard: {
         press: async () => {
@@ -1114,4 +1151,405 @@ test('ask mode reads sidebar attention suffix without switching, web scripts han
   assert.equal(r1.reachable, true)
   assert.equal(r2.reachable, true)
   assert.equal(r3.reachable, false)
+})
+
+type MockDomNode = {
+  nodeType: number
+  tagName?: string
+  nodeValue?: string
+  className?: string
+  textContent?: string
+  innerText?: string
+  value?: string
+  hidden?: boolean
+  disabled?: boolean
+  readOnly?: boolean
+  attrs: Record<string, string>
+  style: Record<string, string>
+  childNodes: MockDomNode[]
+  children: MockDomNode[]
+  parentElement: MockDomNode | null
+  parentNode: MockDomNode | null
+  nextElementSibling: MockDomNode | null
+  shadowRoot: { host: MockDomNode; childNodes: MockDomNode[]; children: MockDomNode[] } | null
+  getAttribute: (name: string) => string | null
+  hasAttribute: (name: string) => boolean
+  setAttribute: (name: string, val: string) => void
+  removeAttribute: (name: string) => void
+  getRootNode: () => unknown
+  getBoundingClientRect?: () => { left: number; top: number; right: number; bottom: number; width: number; height: number }
+}
+
+function makeMockDoc(rootNodes: MockDomNode[], href = 'https://gemini.google.com/app') {
+  const linkTree = (node: MockDomNode, parent: MockDomNode | null, root: unknown) => {
+    node.parentElement = parent && parent.nodeType === 1 ? parent : null
+    node.parentNode = parent
+    node.getRootNode = () => root
+    const elemKids = node.childNodes.filter((c) => c.nodeType === 1)
+    node.children = elemKids
+    for (let i = 0; i < elemKids.length; i += 1) {
+      elemKids[i].nextElementSibling = elemKids[i + 1] ?? null
+      linkTree(elemKids[i], node, root)
+    }
+    if (node.shadowRoot) {
+      const sr = node.shadowRoot
+      sr.host = node
+      sr.children = sr.childNodes.filter((c) => c.nodeType === 1)
+      for (let j = 0; j < sr.children.length; j += 1) {
+        sr.children[j].nextElementSibling = sr.children[j + 1] ?? null
+        linkTree(sr.children[j], null, sr)
+      }
+    }
+  }
+  const collectText = (node: MockDomNode): string => {
+    if (node.nodeType === 3) return node.nodeValue ?? ''
+    if (node.shadowRoot && node.childNodes.length === 0) {
+      return node.shadowRoot.childNodes.map(collectText).join('')
+    }
+    return node.childNodes.map(collectText).join('')
+  }
+  const body = mEl('body', rootNodes)
+  const doc = {
+    location: { href },
+    defaultView: { innerHeight: 900 },
+    body,
+  }
+  linkTree(body, null, doc)
+  const refreshText = (node: MockDomNode) => {
+    if (node.nodeType === 1) {
+      node.childNodes.forEach(refreshText)
+      node.shadowRoot?.childNodes.forEach(refreshText)
+      const t = collectText(node)
+      node.textContent = t
+      node.innerText = t
+    }
+  }
+  refreshText(body)
+  return doc
+}
+
+function mTxt(text: string): MockDomNode {
+  return {
+    nodeType: 3,
+    nodeValue: text,
+    textContent: text,
+    innerText: text,
+    attrs: {},
+    style: {},
+    childNodes: [],
+    children: [],
+    parentElement: null,
+    parentNode: null,
+    nextElementSibling: null,
+    shadowRoot: null,
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    getRootNode: () => null,
+  }
+}
+
+function mEl(
+  tagName: string,
+  childNodes: MockDomNode[] = [],
+  opts?: {
+    className?: string
+    attrs?: Record<string, string>
+    disabled?: boolean
+    hidden?: boolean
+    shadowChildren?: MockDomNode[]
+    rect?: { left: number; top: number; right: number; bottom: number; width: number; height: number }
+  },
+): MockDomNode {
+  const attrs: Record<string, string> = { ...(opts?.attrs ?? {}) }
+  const node: MockDomNode = {
+    nodeType: 1,
+    tagName: tagName.toUpperCase(),
+    className: opts?.className ?? '',
+    disabled: opts?.disabled ?? false,
+    hidden: opts?.hidden ?? false,
+    attrs,
+    style: {},
+    childNodes,
+    children: [],
+    parentElement: null,
+    parentNode: null,
+    nextElementSibling: null,
+    shadowRoot: null,
+    getAttribute: (name) => (name in attrs ? attrs[name] : null),
+    hasAttribute: (name) => name in attrs,
+    setAttribute: (name, val) => {
+      attrs[name] = val
+    },
+    removeAttribute: (name) => {
+      delete attrs[name]
+    },
+    getRootNode: () => null,
+    getBoundingClientRect: opts?.rect ? () => opts.rect! : undefined,
+  }
+  if (opts?.shadowChildren) {
+    node.shadowRoot = {
+      host: node,
+      childNodes: opts.shadowChildren,
+      children: [],
+    }
+  }
+  return node
+}
+
+test('Route 1 handles redesigned Gemini Web UI with Ask Gemini composer, no message-content, and false login banner', () => {
+  const prompt = 'Compare mutex and rwlock for read-heavy cache'
+  const preDoc = makeMockDoc([
+    mEl('div', [mTxt('登录帮助中心')], { className: 'notice-banner' }),
+    mEl('main', [
+      mEl('header', [
+        mEl('button', [mTxt('Gemini 自动')], { attrs: { 'aria-haspopup': 'menu' } }),
+      ]),
+      mEl('div', [mTxt('今天想做点什么？')], { className: 'greeting' }),
+      mEl('div', [
+        mEl('div', [], {
+          attrs: { role: 'textbox', contenteditable: 'true', 'aria-label': '问问 Gemini' },
+          rect: { left: 100, top: 720, right: 800, bottom: 780, width: 700, height: 60 },
+        }),
+        mEl('button', [mTxt('对话')], { attrs: { role: 'tab', 'aria-selected': 'true' } }),
+        mEl('button', [mTxt('任务')], { attrs: { role: 'tab', 'aria-selected': 'false' } }),
+        mEl('button', [], {
+          attrs: { 'aria-label': '提交' },
+          rect: { left: 760, top: 740, right: 796, bottom: 776, width: 36, height: 36 },
+        }),
+      ]),
+    ]),
+  ])
+
+  const inspected = inspectGeminiWebPage(preDoc, { markTargets: true })
+  assert.equal(inspected.needsLogin, false)
+  assert.equal(inspected.composerFound, true)
+  assert.equal(inspected.sendFound, true)
+  assert.equal(inspected.taskFound, true)
+  assert.equal(inspected.pickerFound, true)
+  assert.equal(inspected.pickerLabel, 'Gemini 自动')
+
+  const baseline = captureGeminiWebBaseline(preDoc, serializeGeminiMessageElement)
+  const anchor = makePromptAnchor(prompt)
+  assert.equal(baseline.prevCount, 0)
+
+  const postDoc = makeMockDoc([
+    mEl('div', [mTxt('登录帮助中心')], { className: 'notice-banner' }),
+    mEl('main', [
+      mEl('header', [
+        mEl('button', [mTxt('Gemini 自动')], { attrs: { 'aria-haspopup': 'menu' } }),
+      ]),
+      mEl('div', [
+        mEl('div', [
+          mEl('div', [mEl('p', [mTxt(prompt)])], { className: 'new-user-bubble' }),
+          mEl(
+            'div',
+            [
+              mEl('p', [mTxt('Use '), mEl('strong', [mTxt('RWLock')]), mTxt(' for read-heavy workloads.')]),
+            ],
+            { className: 'new-ai-bubble' },
+          ),
+        ]),
+      ]),
+      mEl('div', [
+        mEl('div', [], {
+          attrs: { role: 'textbox', contenteditable: 'true', 'aria-label': '问问 Gemini' },
+          rect: { left: 100, top: 720, right: 800, bottom: 780, width: 700, height: 60 },
+        }),
+      ]),
+    ]),
+  ])
+
+  const state = extractGeminiWebState(postDoc, { ...baseline, ...anchor }, serializeGeminiMessageElement)
+  assert.equal(state.source, 'structural')
+  assert.equal(state.busy, false)
+  assert.equal(state.responseCount, 1)
+  assert.equal(state.text, 'Use **RWLock** for read-heavy workloads.')
+})
+
+test('Route 1 keeps classic selector mode with stale guard, handles multi-paragraph follow-ups, truncated prompt diff, shadow DOM, and login states', () => {
+  // 1. Classic Gemini Web UI uses selector mode and preserves stale guard
+  const classicPre = makeMockDoc([
+    mEl('main', [
+      mEl('message-content', [mEl('p', [mTxt('Old classic reply')])]),
+      mEl('div', [
+        mEl('div', [], { attrs: { role: 'textbox', contenteditable: 'true', 'aria-label': '为 Gemini 输入提示' } }),
+      ]),
+    ]),
+  ])
+  const classicBase = captureGeminiWebBaseline(classicPre, serializeGeminiMessageElement)
+  assert.equal(classicBase.prevCount, 1)
+  const classicSame = extractGeminiWebState(classicPre, { ...classicBase, ...makePromptAnchor('new q') }, serializeGeminiMessageElement)
+  assert.equal(classicSame.source, 'selector')
+  assert.equal(classicSame.responseCount, 1)
+  assert.equal(classicSame.text, 'Old classic reply')
+
+  // 2. Multi-paragraph follow-up turn on redesigned UI returns only Turn 2 reply
+  const turn2Prompt = 'Paragraph one of question two.\n\nParagraph two of question two.'
+  const fuPre = makeMockDoc([
+    mEl('main', [
+      mEl('div', [
+        mEl('div', [
+          mEl('div', [mEl('p', [mTxt('Turn 1 question')])]),
+          mEl('div', [mEl('p', [mTxt('Turn 1 answer')])]),
+        ]),
+      ]),
+      mEl('div', [mEl('textarea', [], { attrs: { 'aria-label': '问问 Gemini' } })]),
+    ]),
+  ])
+  const fuBase = captureGeminiWebBaseline(fuPre, serializeGeminiMessageElement)
+  const fuPost = makeMockDoc([
+    mEl('main', [
+      mEl('div', [
+        mEl('div', [
+          mEl('div', [mEl('p', [mTxt('Turn 1 question')])]),
+          mEl('div', [mEl('p', [mTxt('Turn 1 answer')])]),
+        ]),
+        mEl('div', [
+          mEl('div', [
+            mEl('p', [mTxt('Paragraph one of question two.')]),
+            mEl('p', [mTxt('Paragraph two of question two.')]),
+          ]),
+          mEl('div', [mEl('p', [mTxt('Turn 2 real reply.')])]),
+        ]),
+      ]),
+      mEl('div', [mEl('textarea', [], { attrs: { 'aria-label': '问问 Gemini' } })]),
+    ]),
+  ])
+  const fuState = extractGeminiWebState(fuPost, { ...fuBase, ...makePromptAnchor(turn2Prompt) }, serializeGeminiMessageElement)
+  assert.equal(fuState.source, 'structural')
+  assert.equal(fuState.text, 'Turn 2 real reply.')
+
+  // 3. Rewritten/truncated prompt falls back to Tier 2b block signature diff
+  const diffPre = makeMockDoc([
+    mEl('main', [
+      mEl('div', [mTxt('Gemini 自动')]),
+      mEl('div', [mTxt('对话')]),
+      mEl('div', [mTxt('任务')]),
+      mEl('div', [mTxt('Previous turn text')]),
+      mEl('div', [mEl('textarea', [])]),
+    ]),
+  ])
+  const diffBase = captureGeminiWebBaseline(diffPre, serializeGeminiMessageElement)
+  const diffPost = makeMockDoc([
+    mEl('main', [
+      mEl('div', [mTxt('Gemini 自动')]),
+      mEl('div', [mTxt('对话')]),
+      mEl('div', [mTxt('任务')]),
+      mEl('div', [mTxt('Previous turn text')]),
+      mEl('div', [mEl('p', [mTxt('Fresh diff reply after summary')])]),
+      mEl('div', [mEl('textarea', [])]),
+    ]),
+  ])
+  const diffState = extractGeminiWebState(
+    diffPost,
+    { ...diffBase, ...makePromptAnchor('Completely rewritten original user prompt that disappeared') },
+    serializeGeminiMessageElement,
+  )
+  assert.equal(diffState.source, 'structural')
+  assert.equal(diffState.text, 'Fresh diff reply after summary')
+
+  // 4. Open Shadow DOM composer and response
+  const shadowDoc = makeMockDoc([
+    mEl('main', [
+      mEl('gemini-turn', [], {
+        shadowChildren: [
+          mEl('div', [mEl('p', [mTxt('Shadow question')])]),
+          mEl('div', [mEl('p', [mTxt('Shadow answer')])]),
+        ],
+      }),
+      mEl('gemini-composer', [], {
+        shadowChildren: [
+          mEl('div', [], { attrs: { role: 'textbox', contenteditable: 'true' } }),
+          mEl('button', [mTxt('Send')], { attrs: { type: 'submit' } }),
+        ],
+      }),
+    ]),
+  ])
+  const shadowInspect = inspectGeminiWebPage(shadowDoc)
+  assert.equal(shadowInspect.composerFound, true)
+  assert.equal(shadowInspect.composerInShadow, true)
+  assert.equal(shadowInspect.sendFound, true)
+  assert.equal(shadowInspect.needsLogin, false)
+  const shadowState = extractGeminiWebState(shadowDoc, { prevCount: 0, prevLastText: '', ...makePromptAnchor('Shadow question') }, serializeGeminiMessageElement)
+  assert.equal(shadowState.source, 'structural')
+  assert.equal(shadowState.text, 'Shadow answer')
+
+  // 5. True logged-out vs missing-composer page
+  const loggedOutDoc = makeMockDoc([
+    mEl('header', [mEl('a', [mTxt('Sign in')], { attrs: { href: 'https://accounts.google.com/ServiceLogin' } })]),
+    mEl('main', [mEl('p', [mTxt('Welcome')])]),
+  ])
+  const loInspect = inspectGeminiWebPage(loggedOutDoc)
+  assert.equal(loInspect.needsLogin, true)
+  assert.equal(loInspect.composerFound, false)
+
+  const loadingDoc = makeMockDoc([mEl('main', [mEl('p', [mTxt('Loading workspace...')])])])
+  const loadInspect = inspectGeminiWebPage(loadingDoc)
+  assert.equal(loadInspect.needsLogin, false)
+  assert.equal(loadInspect.composerFound, false)
+})
+
+test('Route 1 guards thinking placeholders, uses 3-read stability for structural source, and emits valid JS scripts', async () => {
+  const thinkingDoc = makeMockDoc([
+    mEl('main', [
+      mEl('div', [mEl('p', [mTxt('Explain epoll')])]),
+      mEl('div', [mEl('p', [mTxt('正在思考...')])]),
+      mEl('div', [mEl('textarea', [])]),
+    ]),
+  ])
+  const thinkingState = extractGeminiWebState(
+    thinkingDoc,
+    { prevCount: 0, prevLastText: '', ...makePromptAnchor('Explain epoll') },
+    serializeGeminiMessageElement,
+  )
+  assert.equal(thinkingState.busy, true)
+  assert.equal(thinkingState.text, '')
+  assert.equal(thinkingState.source, 'structural')
+
+  const slot: SlotRecord = {
+    id: 'web-1',
+    target: 'web',
+    index: 1,
+    status: 'busy',
+    convTitle: null,
+    convId: null,
+    mountDir: null,
+    taskSpaceName: 'gemini-bridge-web-1',
+    currentTaskId: 'w-struct',
+    leasePid: null,
+    leaseStartedAt: null,
+    lastError: null,
+    updatedAt: 0,
+  }
+  const structDriver = new GeminiWebDriver({
+    runner: {
+      async runScript() {
+        return {
+          ok: true,
+          stdout: '__GEMINI_BRIDGE_JSON__:{"reachable":true,"busy":false,"source":"structural","responseText":"结构化结果"}',
+          stderr: '',
+        }
+      },
+    },
+  })
+  const s1 = await structDriver.poll(slot, '/tmp/nonexistent-struct-r.md', '')
+  const s2 = await structDriver.poll(slot, '/tmp/nonexistent-struct-r.md', '')
+  const s3 = await structDriver.poll(slot, '/tmp/nonexistent-struct-r.md', '')
+  assert.equal(s1.done, false)
+  assert.equal(s2.done, false)
+  assert.equal(s3.done, true)
+  assert.equal(s3.responseText, '结构化结果')
+
+  // Verify generated browser-side scripts compile with zero SyntaxError
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
+    ...args: string[]
+  ) => (...vals: unknown[]) => Promise<void>
+  const dispatchScript = buildWebDispatchScript({ taskSpaceName: 's1', prompt: 'hi', isFollowup: false, webMode: 'task', model: 'fast', thinkingLevel: 'medium' })
+  const pollScript = buildWebPollScript('s1', undefined, { prevCount: 0, prevLastText: '', ...makePromptAnchor('hi'), prevBlockSignatures: ['Gemini 自动'] })
+  const stopScript = buildWebStopScript('s1')
+  assert.doesNotThrow(() => new AsyncFunction('listTaskSpaces', 'createTaskSpace', 'claimTaskSpace', 'takeOverTaskSpace', 'useTaskSpace', 'setTimeout', 'console', dispatchScript))
+  assert.doesNotThrow(() => new AsyncFunction('listTaskSpaces', 'claimTaskSpace', 'takeOverTaskSpace', 'useTaskSpace', 'console', pollScript))
+  assert.doesNotThrow(() => new AsyncFunction('listTaskSpaces', 'claimTaskSpace', 'takeOverTaskSpace', 'useTaskSpace', 'console', stopScript))
 })

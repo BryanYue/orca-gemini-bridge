@@ -21,9 +21,37 @@ export interface EgoCommandRunner {
   }>
 }
 
-interface WebBaselineState {
+export interface WebBaselineState {
   prevCount: number
   prevLastText: string
+  promptFirstLine?: string
+  promptLastLine?: string
+  promptSnippet?: string
+  promptNorm?: string
+  prevBlockSignatures?: string[]
+}
+
+export interface PromptAnchor {
+  promptFirstLine: string
+  promptLastLine: string
+  promptSnippet: string
+  promptNorm: string
+}
+
+export function makePromptAnchor(prompt: string): PromptAnchor {
+  const norm = String(prompt || '').replace(/\s+/g, ' ').trim().slice(0, 2000)
+  const lines = String(prompt || '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[#>*\-\s]+/, '').replace(/\s+/g, ' ').trim())
+    .filter((line) => line.length > 0)
+  const first = (lines[0] ?? norm).slice(0, 64)
+  const last = (lines[lines.length - 1] ?? first).slice(0, 64)
+  return {
+    promptFirstLine: first,
+    promptLastLine: last,
+    promptSnippet: norm.slice(0, 64),
+    promptNorm: norm,
+  }
 }
 
 function getBaselinePath(resultPath: string): string {
@@ -44,7 +72,18 @@ function loadBaseline(resultPath: string): WebBaselineState | null {
     if (!existsSync(p)) return null
     const raw = JSON.parse(readFileSync(p, 'utf8')) as Partial<WebBaselineState>
     if (typeof raw.prevCount === 'number' && typeof raw.prevLastText === 'string') {
-      return { prevCount: raw.prevCount, prevLastText: raw.prevLastText }
+      const state: WebBaselineState = {
+        prevCount: raw.prevCount,
+        prevLastText: raw.prevLastText,
+      }
+      if (typeof raw.promptFirstLine === 'string') state.promptFirstLine = raw.promptFirstLine
+      if (typeof raw.promptLastLine === 'string') state.promptLastLine = raw.promptLastLine
+      if (typeof raw.promptSnippet === 'string') state.promptSnippet = raw.promptSnippet
+      if (typeof raw.promptNorm === 'string') state.promptNorm = raw.promptNorm
+      if (Array.isArray(raw.prevBlockSignatures)) {
+        state.prevBlockSignatures = raw.prevBlockSignatures.filter((s): s is string => typeof s === 'string')
+      }
+      return state
     }
     return null
   } catch {
@@ -329,6 +368,18 @@ export function serializeGeminiMessageElement(root: any): string {
 
   function renderChildren(el: any, depth: any) {
     var children = el.childNodes ? Array.from(el.childNodes) : []
+    var hasContent = false
+    for (var j = 0; j < children.length; j += 1) {
+      var ch: any = children[j]
+      if (!ch) continue
+      if (ch.nodeType === 1 || (ch.nodeType === 3 && String(ch.nodeValue || '').trim().length > 0)) {
+        hasContent = true
+        break
+      }
+    }
+    if (!hasContent && el.shadowRoot && el.shadowRoot.childNodes) {
+      children = Array.from(el.shadowRoot.childNodes)
+    }
     var out = ''
     for (var i = 0; i < children.length; i += 1) {
       out += renderNode(children[i], depth)
@@ -445,6 +496,1182 @@ export function serializeGeminiMessageElement(root: any): string {
   return result
 }
 
+// Self-contained structural page inspector injected into ego-browser page.evaluate via .toString().
+// Keep body free of external helpers and non-erasable TypeScript syntax.
+export function inspectGeminiWebPage(doc: any, options?: any): any {
+  var opts = options || {}
+  var markTargets = Boolean(opts.markTargets)
+  var skipTags: any = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1 }
+
+  function getAttr(el: any, name: any): string {
+    if (!el || typeof el.getAttribute !== 'function') return ''
+    var val = el.getAttribute(name)
+    return val == null ? '' : String(val)
+  }
+
+  function getTag(el: any): string {
+    return el && el.tagName ? String(el.tagName).toUpperCase() : ''
+  }
+
+  function getParent(el: any): any {
+    if (!el) return null
+    if (el.parentElement) return el.parentElement
+    if (el.parentNode && el.parentNode.nodeType === 1) return el.parentNode
+    if (typeof el.getRootNode === 'function') {
+      var root = el.getRootNode()
+      if (root && root.host) return root.host
+    }
+    return null
+  }
+
+  function isInShadow(el: any): boolean {
+    var cur = el
+    while (cur) {
+      if (typeof cur.getRootNode === 'function') {
+        var root = cur.getRootNode()
+        if (root && root.host) return true
+      }
+      cur = cur.parentElement || (cur.parentNode && cur.parentNode.nodeType === 1 ? cur.parentNode : null)
+    }
+    return false
+  }
+
+  function getChildren(node: any): any[] {
+    if (!node) return []
+    if (node.children) return Array.from(node.children)
+    if (node.childNodes) {
+      var list = Array.from(node.childNodes)
+      var out: any[] = []
+      for (var i = 0; i < list.length; i += 1) {
+        var ch: any = list[i]
+        if (ch && ch.nodeType === 1) out.push(ch)
+      }
+      return out
+    }
+    return []
+  }
+
+  function deepElements(root: any): any[] {
+    var out: any[] = []
+    if (!root) return out
+    var stack: any[] = [root]
+    var visited: any[] = []
+    while (stack.length > 0) {
+      var cur = stack.pop()
+      if (!cur) continue
+      if (visited.indexOf(cur) !== -1) continue
+      visited.push(cur)
+      var isElem = cur.nodeType === 1 || Boolean(cur.tagName)
+      if (isElem) {
+        if (skipTags[getTag(cur)]) continue
+        out.push(cur)
+      }
+      var kids: any[] = []
+      if (cur.shadowRoot) {
+        var sk = getChildren(cur.shadowRoot)
+        for (var s = 0; s < sk.length; s += 1) kids.push(sk[s])
+      }
+      var lk = getChildren(cur)
+      for (var k = 0; k < lk.length; k += 1) kids.push(lk[k])
+      for (var r = kids.length - 1; r >= 0; r -= 1) stack.push(kids[r])
+    }
+    return out
+  }
+
+  function containsDeep(container: any, target: any): boolean {
+    if (!container || !target) return false
+    var cur = target
+    var guard = 0
+    while (cur && guard < 80) {
+      if (cur === container) return true
+      cur = getParent(cur)
+      guard += 1
+    }
+    return false
+  }
+
+  function hasAncestorMatch(el: any, fn: any): boolean {
+    var cur = getParent(el)
+    var guard = 0
+    while (cur && guard < 60) {
+      if (fn(cur)) return true
+      cur = getParent(cur)
+      guard += 1
+    }
+    return false
+  }
+
+  function isVisible(el: any, minW: any, minH: any): boolean {
+    if (!el) return false
+    var cur = el
+    var guard = 0
+    var view = doc && doc.defaultView ? doc.defaultView : null
+    while (cur && guard < 60) {
+      if (cur.hidden) return false
+      if (getAttr(cur, 'aria-hidden') === 'true') return false
+      if (cur.style && (cur.style.display === 'none' || cur.style.visibility === 'hidden')) return false
+      if (view && typeof view.getComputedStyle === 'function') {
+        try {
+          var cs = view.getComputedStyle(cur)
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false
+        } catch (err) {
+          // ignore computed style errors
+        }
+      }
+      cur = getParent(cur)
+      guard += 1
+    }
+    if (typeof el.getBoundingClientRect === 'function') {
+      try {
+        var rect = el.getBoundingClientRect()
+        if (rect && typeof rect.width === 'number' && typeof rect.height === 'number') {
+          if (rect.width < minW || rect.height < minH) return false
+        }
+      } catch (err) {
+        // ignore rect errors
+      }
+    }
+    return true
+  }
+
+  function getLabel(el: any): string {
+    var parts = [
+      getAttr(el, 'aria-label'),
+      getAttr(el, 'placeholder'),
+      getAttr(el, 'data-placeholder'),
+      getAttr(el, 'title'),
+    ]
+    var joined = parts.join(' ').replace(/\s+/g, ' ').trim()
+    return joined
+  }
+
+  function getText(el: any): string {
+    if (!el) return ''
+    return String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()
+  }
+
+  function isDisabled(el: any): boolean {
+    if (!el) return true
+    if (el.disabled) return true
+    if (getAttr(el, 'aria-disabled') === 'true') return true
+    return false
+  }
+
+  function isButtonLike(el: any): boolean {
+    var tag = getTag(el)
+    var role = getAttr(el, 'role').toLowerCase()
+    return tag === 'BUTTON' || role === 'button'
+  }
+
+  function isMainOrBody(el: any): boolean {
+    var tag = getTag(el)
+    var role = getAttr(el, 'role').toLowerCase()
+    return !el || tag === 'MAIN' || tag === 'BODY' || tag === 'HTML' || role === 'main'
+  }
+
+  var rootNode = doc && doc.body ? doc.body : doc
+  var allEls = deepElements(rootNode)
+
+  if (markTargets) {
+    var markAttrs = ['data-gb-composer', 'data-gb-send', 'data-gb-picker', 'data-gb-task', 'data-gb-stop']
+    for (var mi = 0; mi < allEls.length; mi += 1) {
+      var mEl = allEls[mi]
+      if (typeof mEl.removeAttribute === 'function') {
+        for (var ma = 0; ma < markAttrs.length; ma += 1) {
+          if (getAttr(mEl, markAttrs[ma])) mEl.removeAttribute(markAttrs[ma])
+        }
+      }
+    }
+  }
+
+  var mainEl: any = null
+  for (var i = 0; i < allEls.length; i += 1) {
+    var tag0 = getTag(allEls[i])
+    var role0 = getAttr(allEls[i], 'role').toLowerCase()
+    if (tag0 === 'MAIN' || role0 === 'main') {
+      mainEl = allEls[i]
+      break
+    }
+  }
+  var mainScope = mainEl || rootNode
+  var innerHeight = doc && doc.defaultView && doc.defaultView.innerHeight ? doc.defaultView.innerHeight : 0
+
+  var promptLabelRe = /为\s*Gemini\s*输入提示|问问\s*Gemini|描述任务|接下来做什么|Enter a prompt|Ask Gemini|Describe a task|Message Gemini/i
+  var searchOnlyRe = /^(?:search|搜索|查找)(?:\s|$)/i
+  var composer: any = null
+  var bestScore = -1
+
+  for (var ci = 0; ci < allEls.length; ci += 1) {
+    var cand = allEls[ci]
+    var cTag = getTag(cand)
+    var cRole = getAttr(cand, 'role').toLowerCase()
+    var ce = getAttr(cand, 'contenteditable')
+    var hasCe = typeof cand.hasAttribute === 'function' ? cand.hasAttribute('contenteditable') : ce !== ''
+    var isEditable =
+      cTag === 'TEXTAREA' ||
+      cRole === 'textbox' ||
+      (hasCe && (ce === '' || ce.toLowerCase() === 'true' || ce.toLowerCase() === 'plaintext-only'))
+    if (!isEditable) continue
+    if (ce && ce.toLowerCase() === 'false') continue
+    if (cand.disabled || cand.readOnly || getAttr(cand, 'aria-disabled') === 'true' || getAttr(cand, 'aria-readonly') === 'true') continue
+    if (getAttr(cand, 'type').toLowerCase() === 'search' || cRole === 'searchbox') continue
+    var candLabel = getLabel(cand)
+    if (candLabel && searchOnlyRe.test(candLabel) && !promptLabelRe.test(candLabel)) continue
+    if (
+      hasAncestorMatch(cand, function (a: any) {
+        var at = getTag(a)
+        var ar = getAttr(a, 'role').toLowerCase()
+        return at === 'NAV' || at === 'ASIDE' || at === 'HEADER' || ar === 'navigation' || ar === 'banner' || ar === 'complementary' || ar === 'dialog' || ar === 'menu' || ar === 'listbox' || ar === 'search'
+      })
+    ) {
+      continue
+    }
+    if (!isVisible(cand, 40, 16)) continue
+
+    var score = 10
+    if (
+      (mainEl && containsDeep(mainEl, cand)) ||
+      hasAncestorMatch(cand, function (a: any) {
+        return getTag(a) === 'FORM' || getTag(a) === 'MAIN' || getAttr(a, 'role').toLowerCase() === 'main'
+      })
+    ) {
+      score += 30
+    }
+    if (typeof cand.getBoundingClientRect === 'function') {
+      try {
+        var r = cand.getBoundingClientRect()
+        if (r && typeof r.width === 'number' && typeof r.height === 'number') {
+          if (innerHeight > 0 && r.top + r.height / 2 >= innerHeight * 0.45) score += 20
+          score += Math.min(20, Math.floor((r.width * r.height) / 2500))
+        }
+      } catch (err) {
+        // ignore rect errors
+      }
+    }
+    if (candLabel && promptLabelRe.test(candLabel)) score += 25
+    if (score > bestScore) {
+      bestScore = score
+      composer = cand
+    }
+  }
+
+  var composerRoot: any = null
+  if (composer) {
+    var compTextLen = getText(composer).length
+    var curRoot = composer
+    for (var depth = 0; depth < 5; depth += 1) {
+      var parent = getParent(curRoot)
+      if (!parent || isMainOrBody(parent)) break
+      var pTextLen = getText(parent).length
+      var pEls = deepElements(parent)
+      var hasRichBlocks = 0
+      var hasBtn = false
+      for (var pe = 0; pe < pEls.length; pe += 1) {
+        var pt = getTag(pEls[pe])
+        if (pt === 'P' || pt === 'H1' || pt === 'H2' || pt === 'H3' || pt === 'PRE' || pt === 'TABLE') hasRichBlocks += 1
+        if (isButtonLike(pEls[pe])) hasBtn = true
+      }
+      if (pTextLen > compTextLen + 1200 && hasRichBlocks >= 2) break
+      curRoot = parent
+      composerRoot = parent
+      if (hasBtn && getTag(parent) === 'FORM') break
+    }
+    if (!composerRoot) composerRoot = getParent(composer) || composer
+  }
+
+  var href = doc && doc.location && doc.location.href ? String(doc.location.href) : ''
+  var needsLogin = false
+  if (href.indexOf('accounts.google.com') !== -1) {
+    needsLogin = true
+  } else if (!composer) {
+    var signInTextRe = /^(?:登录|立即登录|Sign in|Log in)$/i
+    for (var li = 0; li < allEls.length; li += 1) {
+      var lEl = allEls[li]
+      var lTag = getTag(lEl)
+      if (lTag !== 'A' && !isButtonLike(lEl)) continue
+      if (!isVisible(lEl, 10, 10)) continue
+      var lHref = getAttr(lEl, 'href')
+      var lText = getText(lEl)
+      var lLabel = getAttr(lEl, 'aria-label').trim()
+      if ((lTag === 'A' && lHref.indexOf('accounts.google.com') !== -1) || signInTextRe.test(lText) || signInTextRe.test(lLabel)) {
+        needsLogin = true
+        break
+      }
+    }
+  }
+
+  var sendBtn: any = null
+  var sendLabelRe = /发送|提交|Send|Submit/i
+  var sendExcludeRe = /停止|Stop|取消|Cancel|麦克风|Mic|语音|Voice|上传|Upload|Attach|附加|添加|Add/i
+  if (composerRoot) {
+    var rootEls = deepElements(composerRoot)
+    var sendFallback: any = null
+    var sendFallbackX = -1
+    for (var si = 0; si < rootEls.length; si += 1) {
+      var sEl = rootEls[si]
+      if (!isButtonLike(sEl) || isDisabled(sEl) || !isVisible(sEl, 8, 8)) continue
+      var sInfo = (getLabel(sEl) + ' ' + getText(sEl)).trim()
+      if (sendExcludeRe.test(sInfo)) continue
+      if (sInfo && sendLabelRe.test(sInfo)) {
+        sendBtn = sEl
+        break
+      }
+      var hasPopup = getAttr(sEl, 'aria-haspopup')
+      var hasExp = getAttr(sEl, 'aria-expanded')
+      var sType = getAttr(sEl, 'type').toLowerCase()
+      if (sType === 'submit') {
+        sendFallback = sEl
+        sendFallbackX = Number.MAX_SAFE_INTEGER
+      } else if (!hasPopup && !hasExp && !/模式|Mode|对话|Chat|任务|Task|自动|Auto|Fast|Flash|Pro|Thinking|思考/i.test(sInfo)) {
+        var rightX = si
+        if (typeof sEl.getBoundingClientRect === 'function') {
+          try {
+            var sr = sEl.getBoundingClientRect()
+            if (sr && typeof sr.right === 'number') rightX = sr.right
+          } catch (err) {
+            // keep index order fallback
+          }
+        }
+        if (rightX >= sendFallbackX) {
+          sendFallback = sEl
+          sendFallbackX = rightX
+        }
+      }
+    }
+    if (!sendBtn) sendBtn = sendFallback
+  }
+
+  var pickerBtn: any = null
+  var pickerExactRe = /^(?:打开模式选择器|Open mode picker)/i
+  var pickerHintRe = /Gemini|自动|Auto|Fast|Flash|Thinking|Pro|快速|思考|模式/i
+  var profileExcludeRe = /Google\s*账号|Google\s*Account|头像|avatar|profile|个人资料|设置|Settings/i
+  for (var pi = 0; pi < allEls.length; pi += 1) {
+    var pEl = allEls[pi]
+    if (!isButtonLike(pEl) || isDisabled(pEl) || !isVisible(pEl, 8, 8)) continue
+    var pAria = getAttr(pEl, 'aria-label').trim()
+    if (pickerExactRe.test(pAria)) {
+      pickerBtn = pEl
+      break
+    }
+  }
+  if (!pickerBtn) {
+    for (var pi2 = 0; pi2 < allEls.length; pi2 += 1) {
+      var pEl2 = allEls[pi2]
+      if (!isButtonLike(pEl2) || isDisabled(pEl2) || !isVisible(pEl2, 8, 8)) continue
+      var pHp = getAttr(pEl2, 'aria-haspopup').toLowerCase()
+      if (pHp !== 'menu' && pHp !== 'listbox') continue
+      if (
+        hasAncestorMatch(pEl2, function (a: any) {
+          var at = getTag(a)
+          var ar = getAttr(a, 'role').toLowerCase()
+          return at === 'NAV' || at === 'ASIDE' || ar === 'navigation' || ar === 'complementary'
+        })
+      ) {
+        continue
+      }
+      var pInfo = (getLabel(pEl2) + ' ' + getText(pEl2)).trim()
+      if (!pInfo || profileExcludeRe.test(pInfo)) continue
+      if (pickerHintRe.test(pInfo)) {
+        pickerBtn = pEl2
+        break
+      }
+    }
+  }
+
+  var taskBtn: any = null
+  var taskSelected = false
+  var taskNameRe = /^(?:任务|Task|Tasks)$/i
+  var taskScopes = composerRoot ? [composerRoot, mainScope] : [mainScope]
+  for (var tsi = 0; tsi < taskScopes.length && !taskBtn; tsi += 1) {
+    var tEls = deepElements(taskScopes[tsi])
+    for (var ti = 0; ti < tEls.length; ti += 1) {
+      var tEl = tEls[ti]
+      var tRole = getAttr(tEl, 'role').toLowerCase()
+      if (!isButtonLike(tEl) && tRole !== 'tab' && tRole !== 'radio') continue
+      if (!isVisible(tEl, 8, 8)) continue
+      if (
+        hasAncestorMatch(tEl, function (a: any) {
+          var at = getTag(a)
+          var ar = getAttr(a, 'role').toLowerCase()
+          return at === 'NAV' || at === 'ASIDE' || ar === 'navigation' || ar === 'complementary'
+        })
+      ) {
+        continue
+      }
+      var tText = getText(tEl)
+      var tAria = getAttr(tEl, 'aria-label').trim()
+      if (taskNameRe.test(tText) || taskNameRe.test(tAria)) {
+        taskBtn = tEl
+        taskSelected =
+          getAttr(tEl, 'aria-selected') === 'true' ||
+          getAttr(tEl, 'aria-pressed') === 'true' ||
+          getAttr(tEl, 'aria-checked') === 'true'
+        break
+      }
+    }
+  }
+
+  var stopBtn: any = null
+  var stopExactRe = /^(?:停止|停止回答|停止生成|Stop|Stop generating|Stop response|Cancel generation|Interrupt)$/i
+  var stopAriaRe = /停止回答|停止生成|Stop generating|Stop response|Cancel generation|Interrupt/i
+  var stopLooseRe = /停止|Stop/i
+  var stopScopeEls = composerRoot ? deepElements(composerRoot) : []
+  for (var sti = 0; sti < stopScopeEls.length; sti += 1) {
+    var stEl = stopScopeEls[sti]
+    if (!isButtonLike(stEl) || isDisabled(stEl) || !isVisible(stEl, 8, 8)) continue
+    var stAria = getAttr(stEl, 'aria-label').trim()
+    var stText = getText(stEl)
+    if (stopLooseRe.test(stAria) || stopLooseRe.test(stText)) {
+      stopBtn = stEl
+      break
+    }
+  }
+  if (!stopBtn) {
+    var mainStopEls = deepElements(mainScope)
+    for (var sti2 = 0; sti2 < mainStopEls.length; sti2 += 1) {
+      var stEl2 = mainStopEls[sti2]
+      if (!isButtonLike(stEl2) || isDisabled(stEl2) || !isVisible(stEl2, 8, 8)) continue
+      if (
+        hasAncestorMatch(stEl2, function (a: any) {
+          var at = getTag(a)
+          return at === 'PRE' || at === 'CODE'
+        })
+      ) {
+        continue
+      }
+      var stAria2 = getAttr(stEl2, 'aria-label').trim()
+      var stText2 = getText(stEl2)
+      if (stopAriaRe.test(stAria2) || stopExactRe.test(stAria2) || stopExactRe.test(stText2)) {
+        stopBtn = stEl2
+        break
+      }
+    }
+  }
+
+  var busy = Boolean(stopBtn)
+  if (!busy) {
+    var busyEls = deepElements(mainScope)
+    for (var bi = 0; bi < busyEls.length; bi += 1) {
+      var bEl = busyEls[bi]
+      var bRole = getAttr(bEl, 'role').toLowerCase()
+      if ((bRole === 'progressbar' || getAttr(bEl, 'aria-busy') === 'true') && isVisible(bEl, 4, 4)) {
+        busy = true
+        break
+      }
+    }
+  }
+
+  if (markTargets) {
+    if (composer && typeof composer.setAttribute === 'function') composer.setAttribute('data-gb-composer', '1')
+    if (sendBtn && typeof sendBtn.setAttribute === 'function') sendBtn.setAttribute('data-gb-send', '1')
+    if (pickerBtn && typeof pickerBtn.setAttribute === 'function') pickerBtn.setAttribute('data-gb-picker', '1')
+    if (taskBtn && typeof taskBtn.setAttribute === 'function') taskBtn.setAttribute('data-gb-task', '1')
+    if (stopBtn && typeof stopBtn.setAttribute === 'function') stopBtn.setAttribute('data-gb-stop', '1')
+  }
+
+  var composerText = ''
+  if (composer) {
+    composerText = String(typeof composer.value === 'string' ? composer.value : composer.innerText || composer.textContent || '').trim()
+  }
+
+  return {
+    needsLogin: needsLogin,
+    composerFound: Boolean(composer),
+    composerInShadow: composer ? isInShadow(composer) : false,
+    composerLabel: composer ? getLabel(composer) : '',
+    composerText: composerText,
+    sendFound: Boolean(sendBtn),
+    sendInShadow: sendBtn ? isInShadow(sendBtn) : false,
+    pickerFound: Boolean(pickerBtn),
+    pickerInShadow: pickerBtn ? isInShadow(pickerBtn) : false,
+    pickerLabel: pickerBtn ? (getText(pickerBtn) || getAttr(pickerBtn, 'aria-label')) : '',
+    taskFound: Boolean(taskBtn),
+    taskInShadow: taskBtn ? isInShadow(taskBtn) : false,
+    taskSelected: taskSelected,
+    stopFound: Boolean(stopBtn),
+    busy: busy,
+    url: href,
+  }
+}
+
+// Self-contained baseline snapshotter injected into ego-browser page.evaluate via .toString().
+export function captureGeminiWebBaseline(doc: any, serializeFn?: any): any {
+  var skipTags: any = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, BUTTON: 1, SVG: 1 }
+  var excludedTags: any = { NAV: 1, ASIDE: 1, HEADER: 1, FOOTER: 1, FORM: 1, SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, BUTTON: 1, SVG: 1 }
+  var excludedRoles: any = { navigation: 1, banner: 1, complementary: 1, dialog: 1, menu: 1, listbox: 1, tablist: 1, toolbar: 1 }
+
+  function getAttr(el: any, name: any): string {
+    if (!el || typeof el.getAttribute !== 'function') return ''
+    var val = el.getAttribute(name)
+    return val == null ? '' : String(val)
+  }
+
+  function getTag(el: any): string {
+    return el && el.tagName ? String(el.tagName).toUpperCase() : ''
+  }
+
+  function getParent(el: any): any {
+    if (!el) return null
+    if (el.parentElement) return el.parentElement
+    if (el.parentNode && el.parentNode.nodeType === 1) return el.parentNode
+    if (typeof el.getRootNode === 'function') {
+      var root = el.getRootNode()
+      if (root && root.host) return root.host
+    }
+    return null
+  }
+
+  function getChildren(node: any): any[] {
+    if (!node) return []
+    if (node.children) return Array.from(node.children)
+    if (node.childNodes) {
+      var list = Array.from(node.childNodes)
+      var out: any[] = []
+      for (var i = 0; i < list.length; i += 1) {
+        var ch: any = list[i]
+        if (ch && ch.nodeType === 1) out.push(ch)
+      }
+      return out
+    }
+    return []
+  }
+
+  function deepElements(root: any): any[] {
+    var out: any[] = []
+    if (!root) return out
+    var stack: any[] = [root]
+    var visited: any[] = []
+    while (stack.length > 0) {
+      var cur = stack.pop()
+      if (!cur || visited.indexOf(cur) !== -1) continue
+      visited.push(cur)
+      var isElem = cur.nodeType === 1 || Boolean(cur.tagName)
+      if (isElem) {
+        if (skipTags[getTag(cur)]) continue
+        out.push(cur)
+      }
+      var kids: any[] = []
+      if (cur.shadowRoot) {
+        var sk = getChildren(cur.shadowRoot)
+        for (var s = 0; s < sk.length; s += 1) kids.push(sk[s])
+      }
+      var lk = getChildren(cur)
+      for (var k = 0; k < lk.length; k += 1) kids.push(lk[k])
+      for (var r = kids.length - 1; r >= 0; r -= 1) stack.push(kids[r])
+    }
+    return out
+  }
+
+  function containsDeep(container: any, target: any): boolean {
+    if (!container || !target) return false
+    var cur = target
+    var guard = 0
+    while (cur && guard < 80) {
+      if (cur === container) return true
+      cur = getParent(cur)
+      guard += 1
+    }
+    return false
+  }
+
+  function normText(s: any): string {
+    return String(s || '').replace(/\s+/g, ' ').trim()
+  }
+
+  function toMd(el: any): string {
+    if (!el) return ''
+    if (typeof serializeFn === 'function') return String(serializeFn(el) || '').trim()
+    return String(el.innerText || el.textContent || '').trim()
+  }
+
+  function isExcluded(el: any, comp: any, compRoot: any): boolean {
+    if (!el) return true
+    if (excludedTags[getTag(el)]) return true
+    if (el.hidden || getAttr(el, 'aria-hidden') === 'true') return true
+    var role = getAttr(el, 'role').toLowerCase()
+    if (excludedRoles[role]) return true
+    if (comp && (el === comp || containsDeep(el, comp) || containsDeep(comp, el))) return true
+    if (compRoot && (el === compRoot || containsDeep(el, compRoot) || containsDeep(compRoot, el))) return true
+    return false
+  }
+
+  function matchSelectorList(els: any[], matcher: any): any[] {
+    var out: any[] = []
+    for (var i = 0; i < els.length; i += 1) {
+      if (matcher(els[i])) out.push(els[i])
+    }
+    return out
+  }
+
+  var rootNode = doc && doc.body ? doc.body : doc
+  var allEls = deepElements(rootNode)
+
+  var mainEl: any = null
+  var comp: any = null
+  for (var i = 0; i < allEls.length; i += 1) {
+    var el = allEls[i]
+    var tag = getTag(el)
+    var role = getAttr(el, 'role').toLowerCase()
+    if (!mainEl && (tag === 'MAIN' || role === 'main')) mainEl = el
+    if (!comp && getAttr(el, 'data-gb-composer') === '1') comp = el
+  }
+  if (!comp) {
+    for (var ci = 0; ci < allEls.length; ci += 1) {
+      var cEl = allEls[ci]
+      var ct = getTag(cEl)
+      var cr = getAttr(cEl, 'role').toLowerCase()
+      var hasCe = typeof cEl.hasAttribute === 'function'
+        ? cEl.hasAttribute('contenteditable')
+        : typeof cEl.getAttribute === 'function' && cEl.getAttribute('contenteditable') != null
+      var ce = hasCe ? getAttr(cEl, 'contenteditable').toLowerCase() : 'false'
+      if (ct === 'TEXTAREA' || cr === 'textbox' || (hasCe && (ce === '' || ce === 'true' || ce === 'plaintext-only'))) {
+        var cParent = getParent(cEl)
+        var inChrome = false
+        var pg = 0
+        while (cParent && pg < 30) {
+          var cpg = getTag(cParent)
+          if (cpg === 'NAV' || cpg === 'ASIDE' || cpg === 'HEADER') {
+            inChrome = true
+            break
+          }
+          cParent = getParent(cParent)
+          pg += 1
+        }
+        if (!inChrome) {
+          comp = cEl
+          break
+        }
+      }
+    }
+  }
+  var compRoot: any = null
+  if (comp) {
+    var curRoot = comp
+    var compLen = normText(comp.innerText || comp.textContent || '').length
+    for (var d = 0; d < 5; d += 1) {
+      var p = getParent(curRoot)
+      var pt = getTag(p)
+      var pr = getAttr(p, 'role').toLowerCase()
+      if (!p || pt === 'MAIN' || pt === 'BODY' || pt === 'HTML' || pr === 'main') break
+      if (normText(p.innerText || p.textContent || '').length > compLen + 1200) break
+      curRoot = p
+      compRoot = p
+    }
+  }
+
+  var group1 = matchSelectorList(allEls, function (e: any) {
+    return getTag(e) === 'MESSAGE-CONTENT'
+  })
+  var group2 = matchSelectorList(allEls, function (e: any) {
+    var cls = typeof e.className === 'string' ? e.className : ''
+    if (/(?:^|\s)(?:model-response-text|response-content)(?:\s|$)/.test(cls)) return true
+    if (/(?:^|\s)markdown(?:\s|$)/.test(cls)) {
+      var cur = getParent(e)
+      var g = 0
+      while (cur && g < 10) {
+        if (getTag(cur) === 'MODEL-RESPONSE') return true
+        cur = getParent(cur)
+        g += 1
+      }
+    }
+    return false
+  })
+  var group3 = matchSelectorList(allEls, function (e: any) {
+    var roleAttr = getAttr(e, 'data-message-author-role').toLowerCase()
+    var turnRole = getAttr(e, 'data-turn-role').toLowerCase()
+    return roleAttr === 'model' || roleAttr === 'assistant' || turnRole === 'model'
+  })
+  var tier1 = group1.length > 0 ? group1 : group2.length > 0 ? group2 : group3
+  var last = tier1.length > 0 ? tier1[tier1.length - 1] : null
+
+  var mainScope = mainEl || rootNode
+  var mainEls = deepElements(mainScope)
+  var sigs: string[] = []
+  var sigSet: any = {}
+  for (var bi = 0; bi < mainEls.length; bi += 1) {
+    var bEl = mainEls[bi]
+    if (bEl === mainScope) continue
+    if (isExcluded(bEl, comp, compRoot)) continue
+    var bt = normText(bEl.innerText || bEl.textContent || '')
+    if (!bt) continue
+    var sig = bt.slice(0, 120)
+    if (sigSet[sig]) continue
+    sigSet[sig] = 1
+    sigs.push(sig)
+  }
+  if (sigs.length > 60) {
+    sigs = sigs.slice(sigs.length - 60)
+  }
+
+  return {
+    prevCount: tier1.length,
+    prevLastText: last ? toMd(last) : '',
+    prevBlockSignatures: sigs,
+  }
+}
+
+// Self-contained structural response extractor injected into ego-browser page.evaluate via .toString().
+export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: any): any {
+  var base = baseline || null
+  var skipTags: any = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1 }
+  var excludedTags: any = { NAV: 1, ASIDE: 1, HEADER: 1, FOOTER: 1, FORM: 1, SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, BUTTON: 1, SVG: 1 }
+  var excludedRoles: any = { navigation: 1, banner: 1, complementary: 1, dialog: 1, menu: 1, listbox: 1, tablist: 1, toolbar: 1 }
+
+  function getAttr(el: any, name: any): string {
+    if (!el || typeof el.getAttribute !== 'function') return ''
+    var val = el.getAttribute(name)
+    return val == null ? '' : String(val)
+  }
+
+  function getTag(el: any): string {
+    return el && el.tagName ? String(el.tagName).toUpperCase() : ''
+  }
+
+  function getParent(el: any): any {
+    if (!el) return null
+    if (el.parentElement) return el.parentElement
+    if (el.parentNode && el.parentNode.nodeType === 1) return el.parentNode
+    if (typeof el.getRootNode === 'function') {
+      var root = el.getRootNode()
+      if (root && root.host) return root.host
+    }
+    return null
+  }
+
+  function getChildren(node: any): any[] {
+    if (!node) return []
+    if (node.children) return Array.from(node.children)
+    if (node.childNodes) {
+      var list = Array.from(node.childNodes)
+      var out: any[] = []
+      for (var i = 0; i < list.length; i += 1) {
+        var ch: any = list[i]
+        if (ch && ch.nodeType === 1) out.push(ch)
+      }
+      return out
+    }
+    return []
+  }
+
+  function getElementChildren(el: any): any[] {
+    if (!el) return []
+    var kids = getChildren(el)
+    if (kids.length === 0 && el.shadowRoot) {
+      kids = getChildren(el.shadowRoot)
+    }
+    return kids
+  }
+
+  function deepElements(root: any): any[] {
+    var out: any[] = []
+    if (!root) return out
+    var stack: any[] = [root]
+    var visited: any[] = []
+    while (stack.length > 0) {
+      var cur = stack.pop()
+      if (!cur || visited.indexOf(cur) !== -1) continue
+      visited.push(cur)
+      var isElem = cur.nodeType === 1 || Boolean(cur.tagName)
+      if (isElem) {
+        if (skipTags[getTag(cur)]) continue
+        out.push(cur)
+      }
+      var kids: any[] = []
+      if (cur.shadowRoot) {
+        var sk = getChildren(cur.shadowRoot)
+        for (var s = 0; s < sk.length; s += 1) kids.push(sk[s])
+      }
+      var lk = getChildren(cur)
+      for (var k = 0; k < lk.length; k += 1) kids.push(lk[k])
+      for (var r = kids.length - 1; r >= 0; r -= 1) stack.push(kids[r])
+    }
+    return out
+  }
+
+  function containsDeep(container: any, target: any): boolean {
+    if (!container || !target) return false
+    var cur = target
+    var guard = 0
+    while (cur && guard < 80) {
+      if (cur === container) return true
+      cur = getParent(cur)
+      guard += 1
+    }
+    return false
+  }
+
+  function hasAncestorMatch(el: any, fn: any): boolean {
+    var cur = getParent(el)
+    var guard = 0
+    while (cur && guard < 60) {
+      if (fn(cur)) return true
+      cur = getParent(cur)
+      guard += 1
+    }
+    return false
+  }
+
+  function isVisible(el: any): boolean {
+    if (!el) return false
+    var cur = el
+    var guard = 0
+    var view = doc && doc.defaultView ? doc.defaultView : null
+    while (cur && guard < 60) {
+      if (cur.hidden) return false
+      if (getAttr(cur, 'aria-hidden') === 'true') return false
+      if (cur.style && (cur.style.display === 'none' || cur.style.visibility === 'hidden')) return false
+      if (view && typeof view.getComputedStyle === 'function') {
+        try {
+          var cs = view.getComputedStyle(cur)
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false
+        } catch (err) {
+          // ignore computed style errors
+        }
+      }
+      cur = getParent(cur)
+      guard += 1
+    }
+    return true
+  }
+
+  function isButtonLike(el: any): boolean {
+    var tag = getTag(el)
+    var role = getAttr(el, 'role').toLowerCase()
+    return tag === 'BUTTON' || role === 'button'
+  }
+
+  function normText(s: any): string {
+    return String(s || '').replace(/\s+/g, ' ').trim()
+  }
+
+  function getText(el: any): string {
+    if (!el) return ''
+    return normText(el.innerText || el.textContent || '')
+  }
+
+  function toMd(el: any): string {
+    if (!el) return ''
+    if (typeof serializeFn === 'function') return String(serializeFn(el) || '').trim()
+    return String(el.innerText || el.textContent || '').trim()
+  }
+
+  var rootNode = doc && doc.body ? doc.body : doc
+  var allEls = deepElements(rootNode)
+  var mainEl: any = null
+  var comp: any = null
+  for (var i = 0; i < allEls.length; i += 1) {
+    var el = allEls[i]
+    var tag = getTag(el)
+    var role = getAttr(el, 'role').toLowerCase()
+    if (!mainEl && (tag === 'MAIN' || role === 'main')) mainEl = el
+    if (!comp && getAttr(el, 'data-gb-composer') === '1') comp = el
+  }
+  if (!comp) {
+    for (var ci = 0; ci < allEls.length; ci += 1) {
+      var cEl = allEls[ci]
+      var ct = getTag(cEl)
+      var cr = getAttr(cEl, 'role').toLowerCase()
+      var hasCe = typeof cEl.hasAttribute === 'function'
+        ? cEl.hasAttribute('contenteditable')
+        : typeof cEl.getAttribute === 'function' && cEl.getAttribute('contenteditable') != null
+      var ce = hasCe ? getAttr(cEl, 'contenteditable').toLowerCase() : 'false'
+      if (ct === 'TEXTAREA' || cr === 'textbox' || (hasCe && (ce === '' || ce === 'true' || ce === 'plaintext-only'))) {
+        if (
+          !hasAncestorMatch(cEl, function (a: any) {
+            var at = getTag(a)
+            return at === 'NAV' || at === 'ASIDE' || at === 'HEADER'
+          }) &&
+          isVisible(cEl)
+        ) {
+          comp = cEl
+          break
+        }
+      }
+    }
+  }
+  var compRoot: any = null
+  if (comp) {
+    var curRoot = comp
+    var compLen = getText(comp).length
+    for (var cd = 0; cd < 5; cd += 1) {
+      var cp = getParent(curRoot)
+      var cpt = getTag(cp)
+      var cpr = getAttr(cp, 'role').toLowerCase()
+      if (!cp || cpt === 'MAIN' || cpt === 'BODY' || cpt === 'HTML' || cpr === 'main') break
+      if (getText(cp).length > compLen + 1200) break
+      curRoot = cp
+      compRoot = cp
+    }
+  }
+
+  var mainScope = mainEl || rootNode
+  var mainEls = deepElements(mainScope)
+
+  var stopExactRe = /^(?:停止|停止回答|停止生成|Stop|Stop generating|Stop response|Cancel generation|Interrupt)$/i
+  var stopAriaRe = /停止回答|停止生成|Stop generating|Stop response|Cancel generation|Interrupt/i
+  var stopLooseRe = /停止|Stop/i
+  var busy = false
+  var compScopeEls = compRoot ? deepElements(compRoot) : []
+  for (var sb = 0; sb < compScopeEls.length; sb += 1) {
+    var sbEl = compScopeEls[sb]
+    if (!isButtonLike(sbEl) || sbEl.disabled || getAttr(sbEl, 'aria-disabled') === 'true' || !isVisible(sbEl)) continue
+    if (stopLooseRe.test(getAttr(sbEl, 'aria-label')) || stopLooseRe.test(getText(sbEl))) {
+      busy = true
+      break
+    }
+  }
+  if (!busy) {
+    for (var bi = 0; bi < mainEls.length; bi += 1) {
+      var bEl = mainEls[bi]
+      var bRole = getAttr(bEl, 'role').toLowerCase()
+      if ((bRole === 'progressbar' || getAttr(bEl, 'aria-busy') === 'true') && isVisible(bEl)) {
+        busy = true
+        break
+      }
+      if (!isButtonLike(bEl) || bEl.disabled || getAttr(bEl, 'aria-disabled') === 'true' || !isVisible(bEl)) continue
+      if (
+        hasAncestorMatch(bEl, function (a: any) {
+          var at = getTag(a)
+          return at === 'PRE' || at === 'CODE'
+        })
+      ) {
+        continue
+      }
+      var bAria = getAttr(bEl, 'aria-label').trim()
+      var bText = getText(bEl)
+      if (stopAriaRe.test(bAria) || stopExactRe.test(bAria) || stopExactRe.test(bText)) {
+        busy = true
+        break
+      }
+    }
+  }
+
+  function filterEls(els: any[], matcher: any): any[] {
+    var out: any[] = []
+    for (var i = 0; i < els.length; i += 1) {
+      if (matcher(els[i])) out.push(els[i])
+    }
+    return out
+  }
+
+  var g1 = filterEls(allEls, function (e: any) {
+    return getTag(e) === 'MESSAGE-CONTENT'
+  })
+  var g2 = filterEls(allEls, function (e: any) {
+    var cls = typeof e.className === 'string' ? e.className : ''
+    if (/(?:^|\s)(?:model-response-text|response-content)(?:\s|$)/.test(cls)) return true
+    if (/(?:^|\s)markdown(?:\s|$)/.test(cls)) {
+      return hasAncestorMatch(e, function (a: any) {
+        return getTag(a) === 'MODEL-RESPONSE'
+      })
+    }
+    return false
+  })
+  var g3 = filterEls(allEls, function (e: any) {
+    var roleAttr = getAttr(e, 'data-message-author-role').toLowerCase()
+    var turnRole = getAttr(e, 'data-turn-role').toLowerCase()
+    return roleAttr === 'model' || roleAttr === 'assistant' || turnRole === 'model'
+  })
+  var tier1 = g1.length > 0 ? g1 : g2.length > 0 ? g2 : g3
+  if (tier1.length > 0) {
+    var last = tier1[tier1.length - 1]
+    return {
+      busy: busy,
+      responseCount: tier1.length,
+      text: last ? toMd(last) : '',
+      source: 'selector',
+    }
+  }
+
+  function isExcluded(el: any): boolean {
+    if (!el || el === mainScope) return true
+    if (excludedTags[getTag(el)]) return true
+    if (!isVisible(el)) return true
+    var r = getAttr(el, 'role').toLowerCase()
+    if (excludedRoles[r]) return true
+    if (
+      hasAncestorMatch(el, function (a: any) {
+        var at = getTag(a)
+        var ar = getAttr(a, 'role').toLowerCase()
+        return Boolean(excludedTags[at] || excludedRoles[ar])
+      })
+    ) {
+      return true
+    }
+    if (comp && (el === comp || containsDeep(el, comp) || containsDeep(comp, el))) return true
+    if (compRoot && (el === compRoot || containsDeep(el, compRoot) || containsDeep(compRoot, el))) return true
+    return false
+  }
+
+  var baseSigs = base && Array.isArray(base.prevBlockSignatures) ? base.prevBlockSignatures : []
+  var baseSigMap: any = {}
+  for (var bs = 0; bs < baseSigs.length; bs += 1) {
+    baseSigMap[String(baseSigs[bs])] = 1
+  }
+  var promptNorm = base && typeof base.promptNorm === 'string' ? normText(base.promptNorm) : ''
+  var promptFirst = base && typeof base.promptFirstLine === 'string' ? normText(base.promptFirstLine) : ''
+  var promptLast = base && typeof base.promptLastLine === 'string' ? normText(base.promptLastLine) : ''
+  var promptSnippet = base && typeof base.promptSnippet === 'string' ? normText(base.promptSnippet) : ''
+
+  function matchesBaseSig(textNorm: any): boolean {
+    if (!textNorm || baseSigs.length === 0) return false
+    var sig = textNorm.slice(0, 120)
+    return Boolean(baseSigMap[sig])
+  }
+
+  function isPromptEcho(textNorm: any): boolean {
+    if (!promptNorm || !textNorm) return false
+    if (textNorm === promptNorm) return true
+    if (textNorm.length >= 12 && promptNorm.indexOf(textNorm) !== -1) return true
+    return false
+  }
+
+  function containsPromptAnchor(textNorm: any): boolean {
+    if (!textNorm) return false
+    if (promptFirst && promptFirst.length >= 6 && textNorm.indexOf(promptFirst) !== -1) return true
+    if (promptSnippet && promptSnippet.length >= 6 && textNorm.indexOf(promptSnippet) !== -1) return true
+    if (promptNorm && textNorm === promptNorm) return true
+    return false
+  }
+
+  var promptEl: any = null
+  if (promptFirst || promptSnippet || promptNorm) {
+    var bestBoth: any = null
+    var bestSingle: any = null
+    for (var pi = 0; pi < mainEls.length; pi += 1) {
+      var pEl = mainEls[pi]
+      if (isExcluded(pEl)) continue
+      var pt = getText(pEl)
+      if (!pt) continue
+      if (promptNorm && promptNorm.length < 6) {
+        if (pt === promptNorm) bestBoth = pEl
+        continue
+      }
+      var hasFirst = Boolean(promptFirst && pt.indexOf(promptFirst) !== -1)
+      var hasLast = Boolean(promptLast && pt.indexOf(promptLast) !== -1)
+      var hasSnip = Boolean(promptSnippet && pt.indexOf(promptSnippet) !== -1)
+      if (hasFirst && hasLast && promptFirst !== promptLast) {
+        if (!bestBoth || containsDeep(bestBoth, pEl) || (!containsDeep(pEl, bestBoth) && pi > 0)) {
+          bestBoth = pEl
+        }
+      } else if (hasFirst || hasSnip) {
+        if (!bestSingle || containsDeep(bestSingle, pEl) || (!containsDeep(pEl, bestSingle) && pi > 0)) {
+          bestSingle = pEl
+        }
+      }
+    }
+    promptEl = bestBoth || bestSingle
+  }
+
+  var extracted = ''
+  if (promptEl) {
+    var cur: any = promptEl
+    var levels = 0
+    while (cur && cur !== mainScope && levels < 20) {
+      var parts: string[] = []
+      var sib = cur.nextElementSibling || null
+      while (sib) {
+        if (!isExcluded(sib)) {
+          var sibNorm = getText(sib)
+          if (sibNorm && !isPromptEcho(sibNorm) && !matchesBaseSig(sibNorm)) {
+            var sibMd = toMd(sib)
+            if (sibMd) parts.push(sibMd)
+          }
+        }
+        sib = sib.nextElementSibling || null
+      }
+      if (parts.length > 0) {
+        extracted = parts.join('\n\n').trim()
+        break
+      }
+      cur = getParent(cur)
+      levels += 1
+    }
+  }
+
+  if (!extracted) {
+    var newBlocks: any[] = []
+    function collectNew(node: any): void {
+      if (!node) return
+      var kids = getElementChildren(node)
+      for (var k = 0; k < kids.length; k += 1) {
+        var ch = kids[k]
+        if (!ch || excludedTags[getTag(ch)]) continue
+        if (!isVisible(ch)) continue
+        var cr = getAttr(ch, 'role').toLowerCase()
+        if (excludedRoles[cr]) continue
+        var chText = getText(ch)
+        if (!chText) continue
+        var hasCompInside = Boolean((comp && (ch === comp || containsDeep(ch, comp))) || (compRoot && (ch === compRoot || containsDeep(ch, compRoot))))
+        if (hasCompInside) {
+          collectNew(ch)
+          continue
+        }
+        if (matchesBaseSig(chText) || isPromptEcho(chText)) continue
+
+        var chKids = getElementChildren(ch)
+        var hasMixedChild = false
+        for (var ck = 0; ck < chKids.length; ck += 1) {
+          var sub = chKids[ck]
+          var subText = getText(sub)
+          if (!subText) continue
+          if (matchesBaseSig(subText) || isPromptEcho(subText) || containsPromptAnchor(subText)) {
+            hasMixedChild = true
+            break
+          }
+        }
+        if (hasMixedChild || containsPromptAnchor(chText)) {
+          if (chKids.length > 0) collectNew(ch)
+          continue
+        }
+        var hasExcludedDesc = false
+        var chDesc = deepElements(ch)
+        for (var cd2 = 0; cd2 < chDesc.length; cd2 += 1) {
+          var dEl = chDesc[cd2]
+          if (dEl === ch) continue
+          var dTag = getTag(dEl)
+          var dRole = getAttr(dEl, 'role').toLowerCase()
+          if (dTag === 'NAV' || dTag === 'ASIDE' || dTag === 'HEADER' || dTag === 'FORM' || excludedRoles[dRole]) {
+            hasExcludedDesc = true
+            break
+          }
+        }
+        if (hasExcludedDesc && chKids.length > 0) {
+          collectNew(ch)
+          continue
+        }
+        newBlocks.push(ch)
+      }
+    }
+    collectNew(mainScope)
+    if (newBlocks.length > 0) {
+      var mdParts: string[] = []
+      for (var nb = 0; nb < newBlocks.length; nb += 1) {
+        var md = toMd(newBlocks[nb])
+        if (md) mdParts.push(md)
+      }
+      extracted = mdParts.join('\n\n').trim()
+    }
+  }
+
+  var thinkingOnlyRe = /^(?:正在思考|思考中|思考过程|显示思路|正在生成|Thinking|Show thinking|Generating|Searching|Loading)[\s.…·]*$/i
+  if (extracted && thinkingOnlyRe.test(normText(extracted))) {
+    return {
+      busy: true,
+      responseCount: 0,
+      text: '',
+      source: 'structural',
+    }
+  }
+
+  return {
+    busy: busy,
+    responseCount: extracted ? 1 : 0,
+    text: extracted,
+    source: 'structural',
+  }
+}
+
 function buildTaskSpaceAcquireJs(createIfMissing: boolean): string {
   const missingBranch = createIfMissing ? 'await createTaskSpace(NAME)' : 'null'
   return `(!entry
@@ -475,10 +1702,12 @@ export function buildWebDispatchScript(params: {
   const thinkingLabels = params.thinkingLevel
     ? WEB_THINKING_MENU_LABELS[params.thinkingLevel]
     : null
+  const anchor = makePromptAnchor(params.prompt)
 
   return `
 const NAME = ${JSON.stringify(params.taskSpaceName)};
 const PROMPT = ${JSON.stringify(params.prompt)};
+const PROMPT_ANCHOR = ${JSON.stringify(anchor)};
 const IS_FOLLOWUP = ${JSON.stringify(params.isFollowup)};
 const WEB_MODE = ${JSON.stringify(webMode)};
 const MODEL_KEYWORDS = ${JSON.stringify(modelKeywords)};
@@ -491,19 +1720,80 @@ function emit(obj) {
   console.log(MARKER + JSON.stringify(obj));
 }
 
-async function selectModelAndThinking(page) {
+const INSPECT_FN = ${inspectGeminiWebPage.toString()};
+const BASELINE_FN = ${captureGeminiWebBaseline.toString()};
+const EXTRACT_FN = ${extractGeminiWebState.toString()};
+const SERIALIZE_FN = ${serializeGeminiMessageElement.toString()};
+
+async function inspectPage(page, markTargets) {
+  return await page.evaluate(({ src, mark }) => {
+    const fn = eval('(' + src + ')');
+    return fn(document, { markTargets: mark });
+  }, { src: INSPECT_FN.toString(), mark: Boolean(markTargets) }).catch(() => null);
+}
+
+async function cleanupMarkers(page) {
+  await page.evaluate(() => {
+    const attrs = ['data-gb-composer', 'data-gb-send', 'data-gb-picker', 'data-gb-task', 'data-gb-stop'];
+    const walk = (root) => {
+      const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
+      for (const el of list) {
+        for (const a of attrs) {
+          if (el.getAttribute && el.getAttribute(a)) el.removeAttribute(a);
+        }
+        if (el.shadowRoot) walk(el.shadowRoot);
+      }
+    };
+    walk(document);
+  }).catch(() => {});
+}
+
+async function clickMarked(page, attr, inShadow) {
+  if (!inShadow) {
+    const ok = await page.click('loc=css:[' + attr + '="1"]').then(() => true).catch(() => false);
+    if (ok) return true;
+  }
+  return await page.evaluate((a) => {
+    const findDeep = (root) => {
+      const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
+      for (const el of list) {
+        if (el.getAttribute && el.getAttribute(a) === '1') return el;
+        if (el.shadowRoot) {
+          const hit = findDeep(el.shadowRoot);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
+    const target = findDeep(document);
+    if (target && typeof target.click === 'function') {
+      target.click();
+      return true;
+    }
+    return false;
+  }, attr).catch(() => false);
+}
+
+async function selectModelAndThinking(page, pickerInfo) {
   if (MODEL_KEYWORDS.length === 0 && !THINKING_ZH) return;
+  const openPicker = async () => {
+    if (pickerInfo && pickerInfo.pickerFound) {
+      const ok = await clickMarked(page, 'data-gb-picker', pickerInfo.pickerInShadow);
+      if (ok) return true;
+    }
+    return await page.click('loc=css:button[aria-label^="打开模式选择器"]').then(() => true)
+      .catch(() => page.click('loc=css:button[aria-label^="Open mode picker"]').then(() => true).catch(() => false));
+  };
 
   if (MODEL_KEYWORDS.length > 0) {
-    const curLabel = await page.evaluate(() => {
+    const curLabel = (pickerInfo && pickerInfo.pickerLabel) || await page.evaluate(() => {
       const btn = document.querySelector('button[aria-label^="打开模式选择器"], button[aria-label^="Open mode picker"]');
       return btn ? (btn.getAttribute('aria-label') || btn.innerText || '') : '';
     }).catch(() => '');
-    const lowerCur = curLabel.toLowerCase();
+    const lowerCur = String(curLabel).toLowerCase();
     const alreadyMatches = MODEL_KEYWORDS.some((kw) => lowerCur.includes(kw.toLowerCase()));
     if (!alreadyMatches) {
-      const opened = await page.click('loc=css:button[aria-label^="打开模式选择器"]').then(() => true)
-        .catch(() => page.click('loc=css:button[aria-label^="Open mode picker"]').then(() => true).catch(() => false));
+      const opened = await openPicker();
       if (opened) {
         await new Promise((r) => setTimeout(r, 400));
         await page.evaluate((kws) => {
@@ -526,8 +1816,7 @@ async function selectModelAndThinking(page) {
   }
 
   if (THINKING_ZH) {
-    const opened = await page.click('loc=css:button[aria-label^="打开模式选择器"]').then(() => true)
-      .catch(() => page.click('loc=css:button[aria-label^="Open mode picker"]').then(() => true).catch(() => false));
+    const opened = await openPicker();
     if (opened) {
       await new Promise((r) => setTimeout(r, 350));
       const clickedSub = await page.click('text=思考等级').then(() => true)
@@ -550,6 +1839,127 @@ async function selectModelAndThinking(page) {
   }
 }
 
+async function fillComposer(page, text, inShadow) {
+  let filled = false;
+  if (!inShadow) {
+    filled = await page.fill('loc=css:[data-gb-composer="1"]', text).then(() => true).catch(() => false);
+  }
+  const verify = async () => await page.evaluate(() => {
+    const findDeep = (root) => {
+      const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
+      for (const el of list) {
+        if (el.getAttribute && el.getAttribute('data-gb-composer') === '1') return el;
+        if (el.shadowRoot) {
+          const hit = findDeep(el.shadowRoot);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
+    const el = findDeep(document);
+    if (!el) return '';
+    return String(typeof el.value === 'string' ? el.value : el.innerText || el.textContent || '').trim();
+  }).catch(() => '');
+
+  if (filled && (await verify()).length > 0) return true;
+
+  const fallbackOk = await page.evaluate((value) => {
+    const findDeep = (root) => {
+      const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
+      for (const el of list) {
+        if (el.getAttribute && el.getAttribute('data-gb-composer') === '1') return el;
+        if (el.shadowRoot) {
+          const hit = findDeep(el.shadowRoot);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
+    const el = findDeep(document);
+    if (!el) return false;
+    if (typeof el.focus === 'function') el.focus();
+    const tag = el.tagName ? el.tagName.toUpperCase() : '';
+    if (tag === 'TEXTAREA' || tag === 'INPUT') {
+      el.value = value;
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      return String(el.value || '').trim().length > 0;
+    }
+    try {
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (sel && document.createRange) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      if (document.execCommand) {
+        document.execCommand('delete', false);
+        document.execCommand('insertText', false, value);
+      }
+    } catch (err) {
+      // fall through to direct text assignment
+    }
+    if (!String(el.innerText || el.textContent || '').trim()) {
+      el.textContent = value;
+      try {
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: value, inputType: 'insertText' }));
+      } catch (err) {
+        el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      }
+    }
+    return String(el.innerText || el.textContent || '').trim().length > 0;
+  }, text).catch(() => false);
+
+  return Boolean(fallbackOk || (await verify()).length > 0);
+}
+
+async function probeSubmission(page, checkUrl, baseline, anchor) {
+  return await page.evaluate(({ baseSrc, extSrc, serSrc, prevBase, prevAnchor, initialUrl }) => {
+    const extractFn = eval('(' + extSrc + ')');
+    const serFn = eval('(' + serSrc + ')');
+    const st = extractFn(document, Object.assign({}, prevBase, prevAnchor), serFn);
+    const findDeep = (root) => {
+      const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
+      for (const el of list) {
+        if (el.getAttribute && el.getAttribute('data-gb-composer') === '1') return el;
+        if (el.shadowRoot) {
+          const hit = findDeep(el.shadowRoot);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
+    const comp = findDeep(document);
+    const compText = comp ? String(typeof comp.value === 'string' ? comp.value : comp.innerText || comp.textContent || '').trim() : '';
+    const mainEl = document.querySelector('main, [role="main"]') || document.body;
+    const mainText = mainEl ? String(mainEl.innerText || mainEl.textContent || '').replace(/\\s+/g, ' ').trim() : '';
+    const snip = prevAnchor && prevAnchor.promptSnippet ? String(prevAnchor.promptSnippet).trim() : '';
+    const promptAppeared = Boolean(snip && snip.length >= 4 && mainText.includes(snip) && compText.indexOf(snip) === -1);
+    const curUrl = location.href;
+    const msgCount = st && typeof st.responseCount === 'number' ? st.responseCount : 0;
+    const newResponse = Boolean(st && st.source === 'structural' && st.text && st.text.length > 0);
+    const selectorIncreased = Boolean(st && st.source === 'selector' && msgCount > (prevBase.prevCount || 0));
+    const composerCleared = Boolean(comp && compText.length === 0);
+    const hasStop = Boolean(st && st.busy);
+    return {
+      submitted: Boolean(hasStop || selectorIncreased || newResponse || curUrl !== initialUrl || composerCleared || promptAppeared),
+      url: curUrl,
+      hasStop,
+      msgCount,
+      composerCleared,
+      promptAppeared,
+    };
+  }, {
+    baseSrc: BASELINE_FN.toString(),
+    extSrc: EXTRACT_FN.toString(),
+    serSrc: SERIALIZE_FN.toString(),
+    prevBase: baseline,
+    prevAnchor: anchor,
+    initialUrl: checkUrl,
+  }).catch(() => null);
+}
+
 try {
   const spaces = await listTaskSpaces();
   const entry = spaces.find((s) => s.name === NAME);
@@ -560,102 +1970,133 @@ try {
   if (IS_FOLLOWUP) {
     if (CONV_URL && curUrl !== CONV_URL && CONV_URL.startsWith("https://gemini.google.com/app/")) {
       await page.goto(CONV_URL);
-      await new Promise((r) => setTimeout(r, 1800));
+      await new Promise((r) => setTimeout(r, 1200));
     } else if (!curUrl || !curUrl.startsWith("https://gemini.google.com/")) {
       await page.goto("https://gemini.google.com/app");
-      await new Promise((r) => setTimeout(r, 2200));
+      await new Promise((r) => setTimeout(r, 1200));
     }
   } else {
     await page.goto("https://gemini.google.com/app");
-    await new Promise((r) => setTimeout(r, 1800));
+    await new Promise((r) => setTimeout(r, 1200));
   }
 
-  const checkUrl = await page.evaluate(() => location.href);
-  if (checkUrl.includes("accounts.google.com")) {
+  let inspection = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    inspection = await inspectPage(page, true);
+    if (inspection && (inspection.needsLogin || inspection.composerFound)) break;
+    await new Promise((r) => setTimeout(r, 600));
+  }
+
+  const checkUrl = (inspection && inspection.url) || await page.evaluate(() => location.href).catch(() => "");
+  if (checkUrl.includes("accounts.google.com") || (inspection && inspection.needsLogin)) {
     emit({ ok: false, needsLogin: true, error: "ego-browser 中的 Gemini 网页版未登录，请先在 ego lite 打开 gemini.google.com 登录个人账号" });
+  } else if (!inspection || !inspection.composerFound) {
+    emit({ ok: false, error: "未在 Gemini 网页版找到输入框（页面可能仍在加载或结构已变化）" });
   } else {
-    const snapBefore = String(await page.snapshot());
-    if (snapBefore.includes("登录") && !snapBefore.includes("为 Gemini 输入提示") && !snapBefore.includes("Enter a prompt for Gemini")) {
-      emit({ ok: false, needsLogin: true, error: "检测到 Gemini 网页版处于未登录状态" });
-    } else {
-      let taskReady = true;
-      if (WEB_MODE === "task") {
-        const taskClicked = await page.click('loc=role:button[name="任务"]').then(() => true)
-          .catch(() => page.click('loc=role:button[name="Task"]').then(() => true).catch(() => false));
+    let taskReady = true;
+    if (WEB_MODE === "task") {
+      if (inspection.taskFound && inspection.taskSelected) {
+        taskReady = true;
+      } else if (inspection.taskFound) {
+        const taskClicked = await clickMarked(page, 'data-gb-task', inspection.taskInShadow);
         await new Promise((r) => setTimeout(r, 500));
-        if (!taskClicked) {
-          const snapTask = String(await page.snapshot().catch(() => ""));
-          taskReady = snapTask.includes("描述任务") || snapTask.includes("Describe a task");
+        if (taskClicked) {
+          inspection = await inspectPage(page, true) || inspection;
+          taskReady = Boolean(inspection.taskSelected || /描述任务|Describe a task|任务/i.test(inspection.composerLabel || ''));
+          if (!taskReady) taskReady = true;
+        } else {
+          taskReady = false;
         }
-      }
-
-      if (!taskReady) {
-        emit({ ok: false, error: "未能切换到 Gemini 网页版「任务」模式（未找到任务按钮）" });
       } else {
-        await selectModelAndThinking(page);
+        taskReady = /描述任务|Describe a task/i.test(inspection.composerLabel || '');
+      }
+    }
 
-        const baseline = await page.evaluate(() => {
-          const extractMessageMarkdown = ${serializeGeminiMessageElement.toString()};
-          const items = Array.from(document.querySelectorAll('message-content, .model-response-text'));
-          const msgItems = Array.from(document.querySelectorAll('message-content'));
-          const chosen = msgItems.length > 0 ? msgItems : items;
-          const last = chosen.length > 0 ? chosen[chosen.length - 1] : null;
-          return {
-            prevCount: msgItems.length,
-            prevLastText: last ? extractMessageMarkdown(last) : "",
-          };
-        }).catch(() => ({ prevCount: 0, prevLastText: "" }));
+    if (!taskReady) {
+      await cleanupMarkers(page);
+      emit({ ok: false, error: "未能切换到 Gemini 网页版「任务」模式（未找到任务按钮）" });
+    } else {
+      await selectModelAndThinking(page, inspection);
+      inspection = await inspectPage(page, true) || inspection;
 
-        const snapInput = String(await page.snapshot());
-        const boxSel = snapInput.includes("为 Gemini 输入提示")
-          ? 'loc=role:textbox[name="为 Gemini 输入提示"]'
-          : 'loc=role:textbox[name="Enter a prompt for Gemini"]';
-        await page.fill(boxSel, PROMPT);
+      const baseline = await page.evaluate(({ baseSrc, serSrc }) => {
+        const baseFn = eval('(' + baseSrc + ')');
+        const serFn = eval('(' + serSrc + ')');
+        return baseFn(document, serFn);
+      }, { baseSrc: BASELINE_FN.toString(), serSrc: SERIALIZE_FN.toString() }).catch(() => ({
+        prevCount: 0,
+        prevLastText: "",
+        prevBlockSignatures: [],
+      }));
+
+      const filled = await fillComposer(page, PROMPT, Boolean(inspection.composerInShadow));
+      if (!filled) {
+        await cleanupMarkers(page);
+        emit({ ok: false, error: "未能将提示词写入 Gemini 网页版输入框" });
+      } else {
         await new Promise((r) => setTimeout(r, 350));
-        const snapAfterFill = String(await page.snapshot());
-        const sendSel = snapAfterFill.includes('aria-label="发送消息"')
-          ? 'loc=css:button[aria-label="发送消息"]'
-          : snapAfterFill.includes('aria-label="发送"')
-            ? 'loc=css:button[aria-label="发送"]'
-            : 'loc=css:button[aria-label="Send message"]';
-        const clicked = await page.click(sendSel).then(() => true).catch(() => false);
-        let enterPressed = false;
-        if (!clicked) {
-          enterPressed = await page.keyboard?.press?.("Enter").then(() => true).catch(() => false);
+        inspection = await inspectPage(page, true) || inspection;
+
+        let clicked = false;
+        if (inspection.sendFound) {
+          clicked = await clickMarked(page, 'data-gb-send', inspection.sendInShadow);
         }
 
         let submitted = false;
         let convUrl = checkUrl;
-        for (let i = 0; i < 5; i++) {
-          await new Promise((r) => setTimeout(r, 400));
-          const probe = await page.evaluate((prevCount) => {
-            const hasStop = Boolean(document.querySelector('button[aria-label*="停止"], button[aria-label*="Stop"]'));
-            const msgCount = document.querySelectorAll('message-content').length;
-            const box = document.querySelector('[role="textbox"]');
-            const boxText = box ? (box.innerText || box.textContent || "").trim() : "";
-            return {
-              hasStop,
-              msgCount,
-              hasBox: Boolean(box),
-              boxText,
-              url: location.href,
-            };
-          }, baseline.prevCount).catch(() => null);
-          if (probe) {
-            convUrl = probe.url || convUrl;
-            if (probe.hasStop || probe.msgCount > baseline.prevCount || probe.url !== checkUrl || (probe.hasBox && probe.boxText.length === 0)) {
-              submitted = true;
-              break;
+        if (clicked) {
+          for (let i = 0; i < 3; i++) {
+            await new Promise((r) => setTimeout(r, 400));
+            const probe = await probeSubmission(page, checkUrl, baseline, PROMPT_ANCHOR);
+            if (probe) {
+              convUrl = probe.url || convUrl;
+              if (probe.submitted) {
+                submitted = true;
+                break;
+              }
             }
           }
         }
 
-        const appliedModeLabel = await page.evaluate(() => {
+        let enterPressed = false;
+        if (!clicked || !submitted) {
+          await page.evaluate(() => {
+            const findDeep = (root) => {
+              const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
+              for (const el of list) {
+                if (el.getAttribute && el.getAttribute('data-gb-composer') === '1') return el;
+                if (el.shadowRoot) {
+                  const hit = findDeep(el.shadowRoot);
+                  if (hit) return hit;
+                }
+              }
+              return null;
+            };
+            const el = findDeep(document);
+            if (el && typeof el.focus === 'function') el.focus();
+          }).catch(() => {});
+          enterPressed = await page.keyboard?.press?.("Enter").then(() => true).catch(() => false);
+          for (let j = 0; j < 4; j++) {
+            await new Promise((r) => setTimeout(r, 400));
+            const probe = await probeSubmission(page, checkUrl, baseline, PROMPT_ANCHOR);
+            if (probe) {
+              convUrl = probe.url || convUrl;
+              if (probe.submitted) {
+                submitted = true;
+                break;
+              }
+            }
+          }
+        }
+
+        const appliedModeLabel = (inspection && inspection.pickerLabel) || await page.evaluate(() => {
           const btn = document.querySelector('button[aria-label^="打开模式选择器"], button[aria-label^="Open mode picker"]');
           if (!btn) return '';
           const text = (btn.innerText || '').replace(/\\s+/g, ' ').trim();
           return text || btn.getAttribute('aria-label') || '';
         }).catch(() => '');
+
+        await cleanupMarkers(page);
 
         if (!clicked && !enterPressed && !submitted) {
           emit({ ok: false, error: "未能点击发送按钮且未检测到消息提交" });
@@ -666,8 +2107,9 @@ try {
             convUrl,
             appliedModeLabel,
             done: false,
-            prevCount: baseline.prevCount,
-            prevLastText: baseline.prevLastText,
+            prevCount: baseline.prevCount || 0,
+            prevLastText: baseline.prevLastText || "",
+            prevBlockSignatures: Array.isArray(baseline.prevBlockSignatures) ? baseline.prevBlockSignatures : [],
           });
         }
       }
@@ -679,10 +2121,17 @@ try {
 `.trim()
 }
 
-export function buildWebPollScript(taskSpaceName: string, marker = RESULT_MARKER): string {
+export function buildWebPollScript(
+  taskSpaceName: string,
+  marker = RESULT_MARKER,
+  baseline?: WebBaselineState | null,
+): string {
   return `
 const NAME = ${JSON.stringify(taskSpaceName)};
 const MARKER = ${JSON.stringify(marker)};
+const BASELINE = ${JSON.stringify(baseline ?? null)};
+const EXTRACT_FN = ${extractGeminiWebState.toString()};
+const SERIALIZE_FN = ${serializeGeminiMessageElement.toString()};
 
 function emit(obj) {
   console.log(MARKER + JSON.stringify(obj));
@@ -700,28 +2149,25 @@ try {
     if (url.includes("accounts.google.com")) {
       emit({ reachable: true, busy: false, done: false, needsLogin: true, error: "Gemini 网页版登录态已失效" });
     } else {
-      const state = await page.evaluate(() => {
-        const extractMessageMarkdown = ${serializeGeminiMessageElement.toString()};
-        const stopBtn = document.querySelector('button[aria-label*="停止"], button[aria-label*="Stop"]');
-        const msgNodes = Array.from(document.querySelectorAll('message-content'));
-        const fallbackNodes = msgNodes.length > 0
-          ? msgNodes
-          : Array.from(document.querySelectorAll('.model-response-text'));
-        const last = fallbackNodes.length > 0 ? fallbackNodes[fallbackNodes.length - 1] : null;
-        const text = last ? extractMessageMarkdown(last) : "";
+      const state = await page.evaluate(({ extSrc, serSrc, base }) => {
+        const extractFn = eval('(' + extSrc + ')');
+        const serFn = eval('(' + serSrc + ')');
+        const res = extractFn(document, base, serFn);
         return {
-          busy: Boolean(stopBtn),
-          responseCount: msgNodes.length,
-          text,
+          busy: Boolean(res && res.busy),
+          responseCount: (res && res.responseCount) || 0,
+          text: (res && res.text) || "",
+          source: (res && res.source) || "selector",
           url: location.href,
         };
-      });
+      }, { extSrc: EXTRACT_FN.toString(), serSrc: SERIALIZE_FN.toString(), base: BASELINE });
       emit({
         reachable: true,
         busy: Boolean(state.busy),
         done: false,
         responseText: state.text || "",
         responseCount: state.responseCount || 0,
+        source: state.source || "selector",
         convUrl: state.url || url,
       });
     }
@@ -736,6 +2182,7 @@ export function buildWebStopScript(taskSpaceName: string, marker = RESULT_MARKER
   return `
 const NAME = ${JSON.stringify(taskSpaceName)};
 const MARKER = ${JSON.stringify(marker)};
+const INSPECT_FN = ${inspectGeminiWebPage.toString()};
 try {
   const spaces = await listTaskSpaces();
   const entry = spaces.find((s) => s.name === NAME);
@@ -744,14 +2191,39 @@ try {
   } else {
     const task = ${buildTaskSpaceAcquireJs(false)};
     const page = task.page("p1");
-    const stopped = await page.evaluate(() => {
-      const stopBtn = document.querySelector('button[aria-label*="停止"], button[aria-label*="Stop"]');
-      if (stopBtn) {
+    const stopped = await page.evaluate((src) => {
+      const fn = eval('(' + src + ')');
+      fn(document, { markTargets: true });
+      const findDeep = (root) => {
+        const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
+        for (const el of list) {
+          if (el.getAttribute && el.getAttribute('data-gb-stop') === '1') return el;
+          if (el.shadowRoot) {
+            const hit = findDeep(el.shadowRoot);
+            if (hit) return hit;
+          }
+        }
+        return null;
+      };
+      const stopBtn = findDeep(document);
+      const attrs = ['data-gb-composer', 'data-gb-send', 'data-gb-picker', 'data-gb-task', 'data-gb-stop'];
+      const clear = (root) => {
+        const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
+        for (const el of list) {
+          for (const a of attrs) {
+            if (el.getAttribute && el.getAttribute(a)) el.removeAttribute(a);
+          }
+          if (el.shadowRoot) clear(el.shadowRoot);
+        }
+      };
+      if (stopBtn && typeof stopBtn.click === 'function') {
         stopBtn.click();
+        clear(document);
         return true;
       }
+      clear(document);
       return false;
-    });
+    }, INSPECT_FN.toString());
     console.log(MARKER + JSON.stringify({ stopped: Boolean(stopped) }));
   }
 } catch {
@@ -784,13 +2256,21 @@ export class GeminiWebDriver implements WebDriver {
     })
     const res = await this.runner.runScript(script, input.egoServerName, Math.min(60000, input.timeoutSec * 1000))
     const parsed = parseEgoFromStreams<
-      WebDispatchOutput & { prevCount?: number; prevLastText?: string }
+      WebDispatchOutput & { prevCount?: number; prevLastText?: string; prevBlockSignatures?: string[] }
     >(res.stdout, res.stderr)
     if (parsed) {
       if (parsed.ok) {
+        const anchor = makePromptAnchor(input.prompt)
         saveBaseline(input.resultPath, {
           prevCount: typeof parsed.prevCount === 'number' ? parsed.prevCount : 0,
           prevLastText: typeof parsed.prevLastText === 'string' ? parsed.prevLastText : '',
+          promptFirstLine: anchor.promptFirstLine,
+          promptLastLine: anchor.promptLastLine,
+          promptSnippet: anchor.promptSnippet,
+          promptNorm: anchor.promptNorm,
+          prevBlockSignatures: Array.isArray(parsed.prevBlockSignatures)
+            ? parsed.prevBlockSignatures.filter((s): s is string => typeof s === 'string')
+            : [],
         })
       }
       return {
@@ -812,7 +2292,8 @@ export class GeminiWebDriver implements WebDriver {
 
   async poll(slot: SlotRecord, resultPath: string, egoServerName: string): Promise<WebPollOutput> {
     const spaceName = slot.taskSpaceName || `gemini-bridge-web-${slot.index}`
-    const script = buildWebPollScript(spaceName)
+    const baseline = loadBaseline(resultPath)
+    const script = buildWebPollScript(spaceName, RESULT_MARKER, baseline)
     const res = await this.runner.runScript(script, egoServerName, 25000)
     const parsed = parseEgoFromStreams<{
       reachable: boolean
@@ -820,6 +2301,7 @@ export class GeminiWebDriver implements WebDriver {
       needsLogin?: boolean
       responseText?: string
       responseCount?: number
+      source?: 'selector' | 'structural'
       convUrl?: string | null
       error?: string | null
     }>(res.stdout, res.stderr)
@@ -876,9 +2358,10 @@ export class GeminiWebDriver implements WebDriver {
 
     const text = (parsed.responseText ?? '').trim()
     const count = typeof parsed.responseCount === 'number' ? parsed.responseCount : 0
-    const baseline = loadBaseline(resultPath)
+    const source = parsed.source === 'structural' ? 'structural' : 'selector'
 
     const isStalePreviousReply =
+      source === 'selector' &&
       baseline !== null &&
       ((count > 0 && count <= baseline.prevCount) ||
         (count === 0 && text.length > 0 && text === baseline.prevLastText))
@@ -896,11 +2379,12 @@ export class GeminiWebDriver implements WebDriver {
       }
     }
 
+    const stableThreshold = source === 'structural' ? 2 : 1
     const prev = this.lastSeenText.get(spaceName)
     if (prev && prev.text === text) {
       const nextCount = prev.stableCount + 1
       this.lastSeenText.set(spaceName, { text, stableCount: nextCount })
-      if (nextCount >= 1) {
+      if (nextCount >= stableThreshold) {
         this.lastSeenText.delete(spaceName)
         return {
           reachable: true,
