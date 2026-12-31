@@ -4,7 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { captureCallerContext } from '../core/caller.ts'
 import { isPermissionLevel, knownConfig, loadConfig, saveConfig } from '../core/config.ts'
-import { isBridgeLanguage } from '../core/i18n.ts'
+import { isBridgeLanguage, t } from '../core/i18n.ts'
 import { runDoctor } from '../core/doctor.ts'
 import { carrierLines, formatRedacted, redactDoctorReport } from '../core/doctor-redact.ts'
 import { readResultText } from '../core/handoff.ts'
@@ -240,7 +240,7 @@ function printUsage(): void {
   prune           清理过期历史任务、task-files 与项目 .gemini-bridge 目录
     [--max-age-days <天数, 默认 14>] [--keep <保留条数, 默认 200>] [--dry-run] [--json]
 
-  prepare-slots   初始化 Gemini.app 复用槽位（有任务占用的槽位跳过）
+  prepare-slots   初始化 Gemini.app 复用槽位（有任务占用或等人工释放的槽位跳过）
     --dir <已关联目录> [--count 5] [--json]
 
   slots           查看或释放槽位
@@ -417,7 +417,9 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
           process.stdout.write(
             s.currentTaskId
               ? `- ${s.id}: ${s.status}，正被任务 ${s.currentTaskId} 占用，已跳过\n`
-              : `✓ ${s.id}: ${s.status} (${s.convTitle ?? '-'}) -> ${s.mountDir}\n`,
+              : s.status === 'error'
+                ? `- ${t(loadConfig().language).prepareSkippedHeld(s.id)}\n`
+                : `✓ ${s.id}: ${s.status} (${s.convTitle ?? '-'}) -> ${s.mountDir}\n`,
           )
         }
       }

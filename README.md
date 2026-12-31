@@ -62,7 +62,7 @@ Coding Agents (Claude Code / Codex CLI / Antigravity / Terminal)
   - Folder-access matching compares the folder name only, not the full path.
   - Refuses `~/.orca/bots/` as a `target=app` directory (including via symlinks).
   - Cancelling a `needs_approval` task denies the confirmation dialog first and then clicks Stop if generation resumes.
-  - If an approval times out and the bridge cannot confirm that Gemini.app stopped, the slot stays in `error`. Check the conversation, then release the slot in the panel or with `gemini-bridge slots --release <slot_id>`.
+  - If you cancel a task, or it times out, and the bridge cannot confirm that Gemini.app stopped, the slot stays in `error`. Check the conversation, then release the slot in the panel or with `gemini-bridge slots --release <slot_id>`. `prepare-slots` skips the slot until then.
 - **Orca right-sidebar status & caller jump**
   - Clicking the status bar item (`Gemini 空闲` / `运行中` / `待审批`) opens the right-sidebar panel directly.
   - Notifications are sent only when a task needs approval. Completion and failure send none.

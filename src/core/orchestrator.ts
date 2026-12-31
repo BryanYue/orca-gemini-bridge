@@ -137,6 +137,21 @@ function dispatchError(
   return res.maybeSent ? t(language).maybeSentError(cause) : cause
 }
 
+const APP_STOP_UNCONFIRMED = '未能确认停止 Gemini.app 任务，请检查对话后手动释放槽位'
+
+/**
+ * Whether a task left the slot in `error` because Gemini may still be at work in its conversation.
+ * Only the user can tell, so such a slot waits for releaseSlot(). The other cause of `error` is a
+ * failed prepareAppSlots(), which another run may put right.
+ */
+function isHeldForUser(slot: SlotRecord): boolean {
+  const cause = slot.status === 'error' ? slot.lastError : null
+  if (!cause) return false
+  return [APP_STOP_UNCONFIRMED, t('zh').maybeSentError(''), t('en').maybeSentError('')].some((text) =>
+    cause.startsWith(text),
+  )
+}
+
 export function isPinnedAppSlotTitle(title: string | null): boolean {
   return Boolean(title && /^Bridge Slot \d+$/.test(title.trim()))
 }
@@ -344,9 +359,9 @@ export class BridgeOrchestrator {
   }
 
   /**
-   * Applies `patch` only if no task is using the slot, and returns the slot as stored afterwards.
-   * The status counts as well as the owner: cancel() ends the task first and keeps the slot busy
-   * until stopTask has returned.
+   * Applies `patch` only if no task is using the slot or may still be, and returns the slot as
+   * stored afterwards. The status counts as well as the owner: cancel() ends the task first and
+   * keeps the slot busy until stopTask has returned.
    */
   private async updateFreeSlot(
     slotId: string,
@@ -362,6 +377,7 @@ export class BridgeOrchestrator {
         const free =
           slot.status !== 'busy' &&
           slot.status !== 'needs_approval' &&
+          !isHeldForUser(slot) &&
           !(owner && isActiveStatus(owner.status))
         if (free && patch) {
           Object.assign(slot, patch, { updatedAt: this.now() })
@@ -460,7 +476,10 @@ export class BridgeOrchestrator {
     )
   }
 
-  /** Slots in use are skipped and returned as they are, so one running task does not block the rest. */
+  /**
+   * Slots in use, or in `error` until the user releases them, are skipped and returned as they are,
+   * so one of them does not block the rest. A slot this fails to prepare throws instead.
+   */
   async prepareAppSlots(options: { count?: number; mountDir: string }): Promise<SlotRecord[]> {
     const config = loadConfig(this.stateDir)
     const refused = refuseAppOffMac(config)
@@ -1566,7 +1585,7 @@ export class BridgeOrchestrator {
         }
         await this.releaseSlotInternal(
           outcome.stopSlot.id,
-          stopped ? null : '未能确认停止 Gemini.app 任务，请检查对话后手动释放槽位',
+          stopped ? null : APP_STOP_UNCONFIRMED,
           stopped,
           taskId,
         )
@@ -1769,7 +1788,7 @@ export class BridgeOrchestrator {
             stopped
               ? null
               : timedOut.task.target === 'app'
-                ? '未能确认停止 Gemini.app 任务，请检查对话后手动释放槽位'
+                ? APP_STOP_UNCONFIRMED
                 : '未能确认停止 Gemini 网页版任务，请检查浏览器后手动释放槽位',
             stopped,
             taskId,
@@ -1857,7 +1876,7 @@ export class BridgeOrchestrator {
       const unconfirmed = stopped
         ? null
         : result.task.target === 'app'
-          ? '未能确认停止 Gemini.app 任务，请检查对话后手动释放槽位'
+          ? APP_STOP_UNCONFIRMED
           : '未能确认停止 Gemini 网页版任务，请检查浏览器后手动释放槽位'
       if (unconfirmed) {
         await withLock(
