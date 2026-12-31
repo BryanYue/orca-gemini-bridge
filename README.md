@@ -76,6 +76,11 @@ The answer is also saved as a Markdown file, at the `result_path` shown in the o
 - A `dispatch` with `--dir` and no `--mode` goes to Gemini.app. With `--mode readonly_text` it goes to the Web, which gets only your brief, so paste in what it needs.
 - App tasks keep `brief.md` and `result.md` in `.gemini-bridge/<task_id>/` inside the project. The bridge adds that folder to `.git/info/exclude`, not to `.gitignore`.
 - Review `git diff` after an App task.
+- When an App task ends, `status`, `wait` and the plugin card say whether the Git working tree of its directory changed while it ran (`workspace_changed` in `--json` and MCP replies). The bridge only looks; it does not stop or undo anything.
+  - It means changed **while the task ran**, not changed by Gemini: your own edits and other agents' count too. Give a task its own worktree to keep them apart.
+  - Files Git ignores are not looked at, and neither is `.gemini-bridge/`. The start and end of a round are compared, so a change that was undone in between may not show.
+  - `null`, shown as no sentence at all, means not known: for example outside a Git repository, when Git fails or takes over 10 seconds, or when the bridge did not see Gemini stop. It does not mean unchanged.
+  - After a cancel or a timeout the answer is recorded once Gemini has been seen to stop, a moment after the status changes, so `wait` may return without it. Ask `status` again.
 
 The permission level decides which Gemini.app confirmation cards the bridge clicks for you:
 

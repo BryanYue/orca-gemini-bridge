@@ -115,6 +115,12 @@ export interface TaskRecord {
   resultPreview: string
   overflowedFromApp: boolean
   routedReason: string
+  /**
+   * App tasks: the working tree as it was before the current round was sent, as a hash, and whether it
+   * differed when the round ended. `changed` stays null when that is not known. Set once the message has
+   * gone out, so a send that failed or is still in flight has nothing to compare with.
+   */
+  workspace?: { before: string; changed: boolean | null }
 }
 
 export interface SlotRecord {

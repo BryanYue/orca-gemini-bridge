@@ -46,6 +46,7 @@ import {
   saveTask,
   STOP_UNCONFIRMED,
 } from './store.ts'
+import { readWorkspaceState, workspaceChanged } from './workspace-state.ts'
 
 /**
  * How often a wait looks for a dead poller. It takes the slots lock, which every running task's own poller
@@ -393,14 +394,29 @@ export class BridgeOrchestrator {
     )
   }
 
+  /**
+   * `ended` is a task the bridge has just ended and asked the carrier to stop. Its working tree is judged
+   * here, and only if the stop was confirmed, which is when there is nothing to hold the slot for.
+   */
   private async releaseSlotInternal(
     slotId: string,
     expectedTaskId: string,
     heldFor: string | null = null,
+    ended?: TaskRecord,
   ): Promise<void> {
+    // Read outside the lock, it can take seconds.
+    const after =
+      heldFor === null && ended?.workspace ? await readWorkspaceState(ended.projectDir!) : null
     await withLock(
       'slots',
       () => {
+        const fresh = after ? loadTask(expectedTaskId, this.stateDir) : null
+        // Every round has a result file of its own, and a later round is not judged by this reading.
+        if (fresh?.workspace && fresh.resultPath === ended!.resultPath) {
+          fresh.workspace.changed = workspaceChanged(fresh.workspace.before, after)
+          saveTask(fresh, this.stateDir)
+          ended!.workspace = fresh.workspace
+        }
         const slots = loadSlots(this.stateDir)
         const slot = slots.find((s) => s.id === slotId)
         if (!slot || (slot.currentTaskId !== null && slot.currentTaskId !== expectedTaskId)) return
@@ -658,6 +674,7 @@ export class BridgeOrchestrator {
           task.mountDir,
           taskId,
         )
+        const before = await readWorkspaceState(task.projectDir!)
         const res = await this.appDriver.dispatch({
           taskId,
           slot,
@@ -716,6 +733,7 @@ export class BridgeOrchestrator {
             freshTask.startedAt = nowDone
             freshTask.convId = res.convId ?? freshTask.convId
             freshTask.convTitle = res.convTitle ?? freshTask.convTitle
+            if (before) freshTask.workspace = { before: before.hash, changed: null }
             saveTask(freshTask, this.stateDir)
             freshSlot.status = 'busy'
             freshSlot.convId = freshTask.convId
@@ -1049,6 +1067,7 @@ export class BridgeOrchestrator {
       activeTask.finishedAt = null
       activeTask.approvalRequiredAt = null
       activeTask.approvalPrompt = null
+      delete activeTask.workspace
       activeTask.workerPid = process.pid
       saveTask(activeTask, this.stateDir)
 
@@ -1060,6 +1079,7 @@ export class BridgeOrchestrator {
           files.briefPath,
           files.resultPath,
         )
+        const before = await readWorkspaceState(activeTask.projectDir!)
         const res = await this.appDriver.dispatch({
           taskId: activeTask.id,
           slot,
@@ -1100,6 +1120,10 @@ export class BridgeOrchestrator {
               endLease(freshSlot, nowFail, res.maybeSent ? freshTask.error : null)
               saveSlots(freshSlots, this.stateDir)
               return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
+            }
+            if (before) {
+              freshTask.workspace = { before: before.hash, changed: null }
+              saveTask(freshTask, this.stateDir)
             }
             return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
           },
@@ -1228,6 +1252,7 @@ export class BridgeOrchestrator {
     if (task.target === 'app') {
       const doneCheck = checkResultDone(expectedResultPath)
       if (doneCheck.done) {
+        const after = task.workspace ? await readWorkspaceState(task.projectDir!) : null
         return withLock(
           'slots',
           () => {
@@ -1257,6 +1282,9 @@ export class BridgeOrchestrator {
             freshTask.approvalRequiredAt = null
             freshTask.approvalPrompt = null
             freshTask.reason = null
+            if (freshTask.workspace) {
+              freshTask.workspace.changed = workspaceChanged(freshTask.workspace.before, after)
+            }
             saveTask(freshTask, this.stateDir)
             endLease(freshSlot, now)
             saveSlots(freshSlots, this.stateDir)
@@ -1466,7 +1494,8 @@ export class BridgeOrchestrator {
         } catch {
           stopped = false
         }
-        await this.releaseSlotInternal(outcome.stopSlot.id, taskId, stopped ? null : STOP_UNCONFIRMED.app)
+        const heldFor = stopped ? null : STOP_UNCONFIRMED.app
+        await this.releaseSlotInternal(outcome.stopSlot.id, taskId, heldFor, outcome.task ?? undefined)
       }
       return outcome.task
     }
@@ -1665,6 +1694,7 @@ export class BridgeOrchestrator {
             timedOut.ownedSlot.id,
             taskId,
             stopped ? null : STOP_UNCONFIRMED[timedOut.task.target],
+            timedOut.task,
           )
         }
         return timedOut.task
@@ -1794,7 +1824,7 @@ export class BridgeOrchestrator {
           { stateDir: this.stateDir, label: `cancel-unconfirmed-${taskId}` },
         )
       }
-      await this.releaseSlotInternal(result.ownedSlot.id, taskId, unconfirmed)
+      await this.releaseSlotInternal(result.ownedSlot.id, taskId, unconfirmed, result.task)
     }
     return result.task
   }

@@ -870,6 +870,10 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number, s: UiS
 
         <KeyValue label={s.taskInfoLabel} items={kvItems} />
 
+        {typeof task.workspaceChanged === 'boolean' ? (
+          <Text size="xs">{task.workspaceChanged ? s.workspaceChanged : s.workspaceUnchanged}</Text>
+        ) : null}
+
         {task.status === 'needs_approval' ? (
           <Callout tone="warning" title={s.cardApprovalTitle} icon="warning">
             <Stack gap="xs">

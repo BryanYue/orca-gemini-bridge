@@ -192,6 +192,11 @@ function printTask(task: TaskRecord, asJson: boolean): void {
   process.stdout.write(`${formatTaskSummary(task)}\n`)
   if (task.approvalPrompt) process.stdout.write(`待审批: ${task.approvalPrompt}\n`)
   printTaskProblem(process.stdout, task)
+  const changed = task.workspace?.changed
+  if (typeof changed === 'boolean') {
+    const s = t(loadConfig().language)
+    process.stdout.write(`${changed ? s.workspaceChanged : s.workspaceUnchanged}\n`)
+  }
   if (task.resultPath) process.stdout.write(`result: ${task.resultPath}\n`)
 }
 

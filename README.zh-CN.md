@@ -76,6 +76,11 @@ orca-gemini-bridge status --task-id <task_id> --json
 - `dispatch` 带 `--dir` 又没传 `--mode` 时，走 Gemini.app。加上 `--mode readonly_text` 就改走网页版，网页版只收到任务书，需要的内容要贴进去。
 - App 任务的 `brief.md` 和 `result.md` 放在项目内的 `.gemini-bridge/<task_id>/`。桥接器把这个目录写进 `.git/info/exclude`，不改 `.gitignore`。
 - App 任务结束后，看一下 `git diff`。
+- App 任务结束后，`status`、`wait` 和插件任务卡会说明：任务期间，这个目录所在的 Git 工作区有没有改动（`--json` 和 MCP 返回里是 `workspace_changed`）。桥接器只是事后看一眼，不拦也不撤销任何改动。
+  - 说的是**任务期间**有改动，不是「Gemini 改的」：你自己或别的 Agent 同时在改，也会算进来。想隔开，就给任务单独一个 worktree。
+  - 看不到被 Git 忽略的文件，也不看 `.gemini-bridge/`。比较的是一轮开始和结束两个时刻，中间改了又改回去的可能看不出来。
+  - `null`（界面上不显示任何一句）表示不知道，比如目录不是 Git 仓库、git 失败或超过 10 秒、桥接器没确认 Gemini 已经停下。它不代表没改动。
+  - 取消和超时的任务，要等确认 Gemini 停下后才记下结果，比状态变化晚一点，所以 `wait` 返回时可能还没有，再调一次 `status`。
 
 权限档位决定桥接器替你点哪些 Gemini.app 确认卡：
 
