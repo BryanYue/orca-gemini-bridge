@@ -151,6 +151,9 @@ gemini-bridge status --json
 gemini-bridge status --all --json
 gemini-bridge slots --json
 gemini-bridge prune --dry-run --json
+
+# 查看版本（-v 也行）。orca-gemini-bridge 与 orca-gemini-bridge-mcp 是带包名的同一套命令
+orca-gemini-bridge --version
 ```
 
 `dispatch --background` 只省掉投递之后的等待：命令仍要先等空槽（默认最长 60 秒）并完成投递才返回。不加时，投递后 CLI 再等结果最多 120 秒（`--wait-seconds`，上限 160）。

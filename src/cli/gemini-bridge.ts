@@ -199,6 +199,12 @@ function formatTaskOutput(task: TaskRecord, includeFullResult: boolean): Record<
   return out
 }
 
+/** package.json sits two levels above both src/cli and dist/cli, and ships with every install. */
+function packageVersion(): string {
+  const manifest = readFileSync(new URL('../../package.json', import.meta.url), 'utf8')
+  return (JSON.parse(manifest) as { version: string }).version
+}
+
 function printUsage(): void {
   const text = `用法: gemini-bridge <命令> [选项]
 
@@ -241,6 +247,8 @@ function printUsage(): void {
   config          查看或更新配置
     [--set-language <zh|en>] [--set-permission <level>] [--set-model <auto|fast|thinking|pro>] [--set-effort <low|medium|high|xhigh>]
     [--set-model-keywords <fast=...,pro=...>] [--set-app-slots <1-10>] [--set-web-slots <1-10>] [--set-approval-timeout <0-240>] [--json]
+
+  --version, -v   输出版本号
 `
   process.stdout.write(text)
 }
@@ -248,6 +256,13 @@ function printUsage(): void {
 export async function runCli(argv: string[] = process.argv.slice(2)): Promise<number> {
   const [cmd = 'help', ...rest] = argv
   const asJson = rest.includes('--json')
+
+  // Ahead of everything else: asking for the version must not create state or read config.
+  if (cmd === '--version' || cmd === '-v') {
+    process.stdout.write(`${packageVersion()}\n`)
+    return 0
+  }
+
   ensureStateDirs()
 
   if (cmd === 'help' || cmd === '--help' || cmd === '-h') {

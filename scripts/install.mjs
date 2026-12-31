@@ -9,30 +9,34 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
 const BIN_DIR = path.join(os.homedir(), '.local', 'bin')
 
+const CLI_SRC = path.join(REPO_ROOT, 'bin', 'gemini-bridge')
+const MCP_SRC = path.join(REPO_ROOT, 'bin', 'gemini-bridge-mcp')
 const TARGETS = [
-  { name: 'gemini-bridge', src: path.join(REPO_ROOT, 'bin', 'gemini-bridge') },
-  { name: 'gemini-bridge-mcp', src: path.join(REPO_ROOT, 'bin', 'gemini-bridge-mcp') },
+  { name: 'gemini-bridge', src: CLI_SRC },
+  { name: 'gemini-bridge-mcp', src: MCP_SRC },
+  { name: 'orca-gemini-bridge', src: CLI_SRC },
+  { name: 'orca-gemini-bridge-mcp', src: MCP_SRC },
 ]
 
 const dryRun = process.argv.includes('--dry-run')
 
+// Always rebuilds when it can: a dist/ left from an earlier checkout would otherwise keep running.
 function ensureBuild() {
-  const distEntry = path.join(REPO_ROOT, 'dist', 'cli', 'gemini-bridge.js')
-  const tscBin = path.join(REPO_ROOT, 'node_modules', '.bin', 'tsc')
-  if (existsSync(distEntry)) return
-  if (!existsSync(tscBin)) {
-    console.log('提示: 未找到 dist/ 与 node_modules/.bin/tsc；Node >= 22.18 可直接运行 .ts 源码，旧版本请先执行 npm install && npm run build')
+  if (!existsSync(path.join(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc'))) {
+    // An installed package ships a built dist/ and no compiler.
+    console.log(
+      existsSync(path.join(REPO_ROOT, 'dist', 'cli', 'gemini-bridge.js'))
+        ? '提示: 未找到 TypeScript 编译器（node_modules/typescript），本次没有重编，沿用现有 dist/，它可能比源码旧；在源码仓里请先执行 npm ci 再重跑'
+        : '提示: 未找到 dist/ 与 TypeScript 编译器（node_modules/typescript）；源码仓里 Node >= 22.18 可直接运行 .ts 源码，旧版本请先执行 npm ci && npm run build',
+    )
     return
   }
   if (dryRun) {
-    console.log('[dry-run] npm run build')
+    console.log('[dry-run] node scripts/build.mjs')
     return
   }
-  console.log('正在构建 dist/ 产物...')
-  execFileSync(tscBin, ['-p', path.join(REPO_ROOT, 'tsconfig.build.json')], {
-    cwd: REPO_ROOT,
-    stdio: 'inherit',
-  })
+  console.log('正在重编 dist/ 产物...')
+  execFileSync(process.execPath, [path.join(__dirname, 'build.mjs')], { stdio: 'inherit' })
 }
 
 function ensureExecutable(filePath) {
