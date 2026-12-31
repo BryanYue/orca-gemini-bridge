@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs'
 export type CutPoint = 'before_fill' | 'marked' | 'clicked' | 'entered'
 
 export interface FakePageOptions {
+  needsLogin?: boolean
   composerFound?: boolean
   fillWorks?: boolean
   /** false: no send button, so the script has to fall back to Enter. */
@@ -52,7 +53,7 @@ export async function runDispatchScript(
   const answer = (source: string, arg: unknown): unknown => {
     if (source.includes('markTargets')) {
       return {
-        needsLogin: false,
+        needsLogin: Boolean(options.needsLogin),
         composerFound: options.composerFound !== false,
         composerInShadow: false,
         composerLabel: '问问 Gemini',
@@ -92,11 +93,11 @@ export async function runDispatchScript(
     goto: async () => {},
     fill: () => cut('before_fill') ?? Promise.resolve(),
     click: (selector: string) => {
+      // Before the text is entered, the script also clicks in the model menu.
+      if (!selector.includes('data-gb-send')) return Promise.reject(new Error('click failed'))
       const pending = cut('marked')
       if (pending) return pending
-      if (!selector.includes('data-gb-send') || options.clickWorks === false) {
-        return Promise.reject(new Error('click failed'))
-      }
+      if (options.clickWorks === false) return Promise.reject(new Error('click failed'))
       send('click')
       return Promise.resolve()
     },

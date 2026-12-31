@@ -15,6 +15,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - With the language set to `en`, the command line including `--help`, the MCP tool descriptions and errors, and the plugin's fallback messages are in English, and the plugin's settings and command names read in both languages. Some error reasons, and the Web label in task results, are still Chinese. Start a new agent session to see the English tool descriptions.
 
+### Fixed
+
+- A Gemini Web task is no longer recorded as not sent when a dialog opens after Send was pressed, or when the press itself fails. It is `maybe_sent`, and its slot stays in `error` until you release it. `retry_safe` is `true` for a failed web task only when it is certain that nothing was pressed; most failures recorded by earlier versions do not say, so they stay `false`.
+
 ## [0.2.0] - 2026-12-31
 
 This is the first release published to npm. It contains everything since 0.1.3. There was no separate 0.1.4 release.

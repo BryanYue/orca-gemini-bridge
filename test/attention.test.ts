@@ -13,9 +13,7 @@ import { loadTask, saveTask } from '../src/core/store.ts'
 import { buildTaskPayload } from '../src/core/task-payload.ts'
 import { TARGET_KINDS, TASK_STATUSES, type TaskRecord } from '../src/core/types.ts'
 import { GeminiAppDriver } from '../src/drivers/gemini-app-driver.ts'
-import { GeminiWebDriver } from '../src/drivers/gemini-web-driver.ts'
 import { FakeGeminiApp } from './support/fake-gemini-app.ts'
-import { runDispatchScript, SEND_ACTIONS, type FakePageOptions } from './support/fake-gemini-page.ts'
 import { withStateSandbox } from './support/sandbox.ts'
 import './support/on-macos.ts'
 
@@ -131,9 +129,9 @@ test('a task may be sent again only where it is certain that Gemini got nothing'
           for (const target of TARGET_KINDS)
             for (const startedAt of [null, 1200])
               for (const followups of [[], [asked]])
-                for (const error of errors) {
-                  const attention = attentionOf(record({ status, reason, target, startedAt, followups, error }), stateDir)
-                  const label = JSON.stringify([status, reason, target, startedAt, followups.length, error])
+                for (const [error, notSent] of errors.flatMap((error) => [[error], [error, true]] as [string | null, true?][])) {
+                  const attention = attentionOf(record({ status, reason, target, startedAt, followups, error, notSent }), stateDir)
+                  const label = JSON.stringify([status, reason, target, startedAt, followups.length, error, notSent])
                   const expected =
                     status === 'failed' || status === 'needs_approval' || (status === 'cancelled' && error !== null)
                   assert.equal(attention !== undefined, expected, label)
@@ -144,12 +142,16 @@ test('a task may be sent again only where it is certain that Gemini got nothing'
                   assert.ok(attention.next_steps.length > 0 && attention.next_steps.every((step) => step.trim()), label)
                   assert.equal(attention.next_steps.some((step) => HAN.test(step)), language === 'zh', label)
                   firstSteps[attention.retry_safe ? 'safe' : 'unsafe'].add(attention.next_steps[0])
-                  if (attention.retry_safe) {
+                  if (notSent) {
+                    const ofTheSend = status === 'failed' && ['dispatch_failed', 'needs_login'].includes(reason!)
+                    assert.equal(attention.retry_safe, ofTheSend, label)
+                  } else if (attention.retry_safe) {
                     const missing = error !== null && error !== 'x'
                     const why = target === 'web' && reason === 'dispatch_failed' ? ` ${missing ? 'no browser' : error}` : ''
                     safe.add(`${status} ${reason}${reason === 'needs_login' ? '' : ` ${target}`}${why} started=${startedAt !== null && reason === 'needs_login'} asked=${followups.length > 0 && reason === 'needs_login'}`)
                   }
                 }
+      // Without `notSent`, as in the records of 0.2.0, only these.
       assert.deepEqual(
         [...safe].sort(),
         [
@@ -172,7 +174,11 @@ for (const [name, over, code, phase] of [
   ['no ego-browser, stored in Chinese', { reason: 'dispatch_failed', error: t('zh').egoBrowserMissing }, 'no_ego_browser', 'before_send'],
   ['Gemini.app did not take it', { reason: 'dispatch_failed', target: 'app' }, 'not_sent', 'before_send'],
   ['the web did not take it', { reason: 'dispatch_failed' }, 'maybe_sent', 'sending'],
+  ['nothing was pressed on the web', { reason: 'dispatch_failed', notSent: true }, 'not_sent', 'before_send'],
+  ['nothing was pressed on the web, some follow-up', { reason: 'dispatch_failed', notSent: true, startedAt: 1200, followups: [asked] }, 'not_sent', 'before_send'],
+  ['no ego-browser, known not to be sent', { reason: 'dispatch_failed', notSent: true, error: t('en').egoBrowserMissing }, 'no_ego_browser', 'before_send'],
   ['not signed in at the first send', { reason: 'needs_login' }, 'needs_login', 'before_send'],
+  ['not signed in, known not to be sent', { reason: 'needs_login', notSent: true, startedAt: 1200, followups: [asked] }, 'needs_login', 'before_send'],
   ['signed out while it ran', { reason: 'needs_login', startedAt: 1200 }, 'needs_login', 'after_send'],
   ['not signed in, some follow-up', { reason: 'needs_login', startedAt: 1200, followups: [asked] }, 'needs_login', 'sending'],
   ['the send was cut off', { reason: 'maybe_sent', maybeSent: true }, 'maybe_sent', 'sending'],
@@ -207,50 +213,20 @@ test('a follow-up that went well leaves nothing behind, although maybeSent stays
   })
 })
 
-/** The real web driver and orchestrator; only the page in the browser is made up. */
-async function sendToPage(stateDir: string, options: FakePageOptions) {
-  let actions: string[] = []
-  const webDriver = new GeminiWebDriver({
-    runner: {
-      runScript: async (script) => {
-        const run = { log: [] as string[], lines: [] as string[] }
-        await runDispatchScript(script, options, run)
-        actions = run.log.filter((entry) => SEND_ACTIONS.includes(entry))
-        return { ok: true, stdout: run.lines.join('\n'), stderr: '' }
-      },
-    },
+test('what to do when it was not sent depends on where it was going', async () => {
+  await withStateSandbox(async (stateDir) => {
+    for (const language of LANGUAGES) {
+      saveConfig({ language }, stateDir)
+      const [app, web] = TARGET_KINDS.map((target) =>
+        attentionOf(record({ reason: 'dispatch_failed', target, notSent: true }), stateDir)!.next_steps.join(),
+      )
+      assert.ok(app.includes('doctor --target app') && !app.includes('ego lite'), app)
+      assert.ok(web.includes('doctor --target web') && !web.includes('Gemini.app'), web)
+    }
   })
-  const orch = new BridgeOrchestrator({ stateDir, webDriver, appDriver: {} as never, sleep: async () => {} })
-  const task = await orch.startTask({ briefText: 'plain text task', target: 'web' })
-  return { task, actions }
-}
-
-test('whatever goes wrong on the page, a task that pressed Send or Enter is not safe to send again', async () => {
-  const both = [true, false]
-  let sentButReportedAsNotSent = 0
-  let failures = 0
-  for (const composerFound of both)
-    for (const fillWorks of both)
-      for (const sendFound of both)
-        for (const clickWorks of both)
-          for (const enterWorks of both)
-            for (const dialog of both)
-              for (const missedProbes of [0, null]) {
-                await withStateSandbox(async (stateDir) => {
-                  const options = { composerFound, fillWorks, sendFound, clickWorks, enterWorks, dialog, missedProbes }
-                  const { task, actions } = await sendToPage(stateDir, options)
-                  if (task.status !== 'failed') return
-                  failures += 1
-                  const attention = attentionOf(task, stateDir)!
-                  if (actions.length > 0) assert.equal(attention.retry_safe, false, JSON.stringify(options))
-                  if (actions.length > 0 && task.reason === 'dispatch_failed') sentButReportedAsNotSent += 1
-                })
-              }
-  assert.ok(failures > 0)
-  // The reason a web dispatch_failed is never trusted: a dialog that opens after the click. See the driver.
-  assert.ok(sentButReportedAsNotSent > 0)
 })
 
+// For the web, send-state.test.ts tries everything that can go wrong on the page.
 test('Gemini.app: safe to send again only while Send was not pressed', async () => {
   for (const [what, press] of [
     ['cannot be opened', null],

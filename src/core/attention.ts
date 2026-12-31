@@ -4,7 +4,7 @@
  * covers the records of earlier versions. The wording is in i18n.ts.
  */
 import { t, type BridgeLanguage } from './i18n.ts'
-import type { TaskRecord } from './types.ts'
+import type { TargetKind, TaskRecord } from './types.ts'
 
 export type AttentionCode =
   | 'approval_needed'
@@ -34,11 +34,11 @@ function attention(
   code: AttentionCode,
   phase: AttentionPhase,
   language: BridgeLanguage,
-  heldSlot: string | null = null,
+  about: { heldSlot?: string | null; target?: TargetKind } = {},
 ): TaskAttention {
   const s = t(language)
   const unsent = phase === 'before_send'
-  const steps = s.nextSteps[code]({ unsent, heldSlot })
+  const steps = s.nextSteps[code]({ unsent, ...about })
   return { code, phase, retry_safe: unsent, next_steps: unsent ? [s.nothingSent, ...steps] : steps }
 }
 
@@ -46,7 +46,7 @@ function attention(
 export function taskAttention(task: TaskRecord, language: BridgeLanguage): TaskAttention | undefined {
   if (task.status === 'needs_approval') return attention('approval_needed', 'after_send', language)
   if (task.status === 'cancelled') {
-    return task.error ? attention('stop_unconfirmed', 'after_send', language, task.slotId) : undefined
+    return task.error ? attention('stop_unconfirmed', 'after_send', language, { heldSlot: task.slotId }) : undefined
   }
   if (task.status !== 'failed') return undefined
 
@@ -56,13 +56,20 @@ export function taskAttention(task: TaskRecord, language: BridgeLanguage): TaskA
   // `maybeSent` is not looked at: a follow-up does not reset it.
   switch (task.reason) {
     case 'dispatch_failed':
-      // The App driver fails like this only before it presses Send. The web driver also does when a dialog opens
-      // after the click, so of its failures only the one where no script ran is certain.
-      if (task.target === 'app') return attention('not_sent', 'before_send', language)
+      // The App driver fails like this only before it presses Send. A web task also does when nobody can tell, and
+      // did in earlier versions when a dialog opened after the click, so there the record has to say it.
       if (isEgoBrowserMissing(task.error)) return attention('no_ego_browser', 'before_send', language)
+      if (task.target === 'app' || task.notSent) {
+        return attention('not_sent', 'before_send', language, { target: task.target })
+      }
       break
     case 'needs_login':
-      return attention('needs_login', firstRound && task.startedAt === null ? 'before_send' : started, language)
+      // A record of an earlier version has no `notSent`, but a first round that never started tells as much.
+      return attention(
+        'needs_login',
+        task.notSent || (firstRound && task.startedAt === null) ? 'before_send' : started,
+        language,
+      )
     case 'timeout':
     case 'approval_timeout':
       return attention('timed_out', 'after_send', language)
@@ -73,7 +80,7 @@ export function taskAttention(task: TaskRecord, language: BridgeLanguage): TaskA
     case 'slot_missing':
       return attention('tracking_lost', 'after_send', language)
     case 'maybe_sent':
-      return attention('maybe_sent', 'sending', language, task.slotId)
+      return attention('maybe_sent', 'sending', language, { heldSlot: task.slotId })
   }
   // Also for dispatch_exception and for a reason this version does not know.
   return attention('maybe_sent', 'sending', language)

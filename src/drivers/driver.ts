@@ -73,6 +73,8 @@ export interface WebDispatchOutput {
   responseText?: string | null
   done?: boolean
   maybeSent?: boolean
+  /** It is certain that nothing was pressed. A failure with neither this nor `maybeSent` is one nobody can tell. */
+  notSent?: boolean
   error?: string
   needsLogin?: boolean
 }

@@ -158,14 +158,15 @@ test('a dispatch cut off at any point reports maybeSent by the stage it reached'
         }
         assert.match(cells[0].error ?? '', new RegExp(`^cut at ${cut}$`))
         assert.match(cells[1].error ?? '', /执行超时/)
-        return [cut, ...cells.map((cell) => cell.maybeSent)]
+        // Only a script that got to say so proves that nothing was sent.
+        return [cut, ...cells.map((cell) => (cell.maybeSent ? 'maybe sent' : cell.notSent ? 'not sent' : 'not known'))]
       }),
     )
     assert.deepEqual(rows, [
-      ['before_fill', false, false, false],
-      ['marked', true, true, true],
-      ['clicked', true, true, true],
-      ['entered', true, true, true],
+      ['before_fill', 'not sent', 'not known', 'not known'],
+      ['marked', 'maybe sent', 'maybe sent', 'maybe sent'],
+      ['clicked', 'maybe sent', 'maybe sent', 'maybe sent'],
+      ['entered', 'maybe sent', 'maybe sent', 'maybe sent'],
     ])
   })
 })
@@ -270,11 +271,11 @@ for (const [name, stopTask, expected] of [
   })
 }
 
-for (const [name, scenario, error] of [
-  ['cannot be started', 'no_exec', /EACCES/],
-  ['cannot reach the browser', 'connect_fail', /Failed to start ego lite/],
-  ['cannot write the stage file', 'stage_denied', /无法写入发送阶段文件/],
-] as Array<[string, string, RegExp]>) {
+for (const [name, scenario, error, notSent] of [
+  ['cannot be started', 'no_exec', /EACCES/, true],
+  ['cannot reach the browser', 'connect_fail', /Failed to start ego lite/, undefined],
+  ['cannot write the stage file', 'stage_denied', /无法写入发送阶段文件/, true],
+] as Array<[string, string, RegExp, true | undefined]>) {
   test(`the web slot stays usable when ego-browser ${name}`, async () => {
     await withFakeHome(async (home) => {
       if (scenario === 'no_exec') chmodSync(path.join(home, '.local', 'bin', 'ego-browser'), 0o644)
@@ -284,6 +285,7 @@ for (const [name, scenario, error] of [
           const task = await env.orch.startTask({ briefText: '纯文本任务', target: 'web' })
           assert.deepEqual([task.status, task.reason, task.maybeSent], ['failed', 'dispatch_failed', false])
           assert.match(task.error ?? '', error)
+          assert.equal(task.notSent, notSent)
           assert.equal(env.slot('web-1')?.status, 'idle')
         }
         const logPath = path.join(home, `log-${scenario}.json`)

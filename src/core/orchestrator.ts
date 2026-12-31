@@ -804,6 +804,7 @@ export class BridgeOrchestrator {
             freshTask.status = 'failed'
             freshTask.reason = res.maybeSent ? 'maybe_sent' : res.needsLogin ? 'needs_login' : 'dispatch_failed'
             freshTask.maybeSent = Boolean(res.maybeSent)
+            if (res.notSent) freshTask.notSent = true
             freshTask.error = dispatchError(res, '向 Gemini 网页版派发失败', config.language)
             freshTask.finishedAt = nowDone
             saveTask(freshTask, this.stateDir)
@@ -1068,6 +1069,7 @@ export class BridgeOrchestrator {
       activeTask.approvalRequiredAt = null
       activeTask.approvalPrompt = null
       delete activeTask.workspace
+      delete activeTask.notSent
       activeTask.workerPid = process.pid
       saveTask(activeTask, this.stateDir)
 
@@ -1181,6 +1183,7 @@ export class BridgeOrchestrator {
             freshTask.status = 'failed'
             freshTask.reason = res.maybeSent ? 'maybe_sent' : res.needsLogin ? 'needs_login' : 'dispatch_failed'
             freshTask.maybeSent = Boolean(res.maybeSent)
+            if (res.notSent) freshTask.notSent = true
             freshTask.error = dispatchError(res, '网页版追问失败', config.language)
             freshTask.finishedAt = nowFu
             saveTask(freshTask, this.stateDir)
@@ -1221,6 +1224,8 @@ export class BridgeOrchestrator {
         () => {
           const currentTask = loadTask(prevTaskState.id, this.stateDir)
           if (!currentTask || currentTask.status !== 'cancelled') {
+            // It speaks of the round before, and this one may have gone out before it threw.
+            delete prevTaskState.notSent
             saveTask(prevTaskState, this.stateDir)
           }
           const slots = loadSlots(this.stateDir)

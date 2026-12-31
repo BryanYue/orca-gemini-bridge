@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { atomicWriteJson, loadConfig } from '../core/config.ts'
 import { t } from '../core/i18n.ts'
@@ -14,12 +14,16 @@ import {
 import type { SlotRecord } from '../core/types.ts'
 import type { WebDispatchInput, WebDispatchOutput, WebDriver, WebPollOutput } from './driver.ts'
 
+export interface EgoCommandResult {
+  ok: boolean
+  stdout: string
+  stderr: string
+  /** false: ego-browser could not be started, so no part of the script ran. */
+  started?: boolean
+}
+
 export interface EgoCommandRunner {
-  runScript(script: string, serverName: string, timeoutMs: number): Promise<{
-    ok: boolean
-    stdout: string
-    stderr: string
-  }>
+  runScript(script: string, serverName: string, timeoutMs: number): Promise<EgoCommandResult>
 }
 
 export interface WebBaselineState {
@@ -107,11 +111,7 @@ function loadBaseline(resultPath: string): WebBaselineState | null {
 }
 
 export class DefaultEgoRunner implements EgoCommandRunner {
-  runScript(script: string, serverName: string, timeoutMs: number): Promise<{
-    ok: boolean
-    stdout: string
-    stderr: string
-  }> {
+  runScript(script: string, serverName: string, timeoutMs: number): Promise<EgoCommandResult> {
     return new Promise((resolve) => {
       const args: string[] = []
       if (serverName.trim()) {
@@ -151,7 +151,7 @@ export class DefaultEgoRunner implements EgoCommandRunner {
         clearTimeout(timer)
         // ENOENT: there is no ego-browser to start, so no script ran and the user needs ego lite.
         const stderr = err.code === 'ENOENT' ? t(loadConfig().language).egoBrowserMissing : err.message
-        resolve({ ok: false, stdout, stderr })
+        resolve({ ok: false, stdout, stderr, started: child.pid !== undefined })
       })
       child.on('close', (code) => {
         if (settled) return
@@ -1947,6 +1947,7 @@ const CONV_URL = ${JSON.stringify(params.convUrl ?? '')};
 const MARKER = ${JSON.stringify(marker)};
 const STAGE_PATH = ${JSON.stringify(params.stagePath)};
 
+// The only judge of whether anything was pressed: every failure below reports it as maybeSent.
 let sendStarted = false;
 
 function emit(obj) {
@@ -2311,9 +2312,9 @@ try {
 
   const checkUrl = (inspection && inspection.url) || await page.evaluate(() => location.href).catch(() => "");
   if (checkUrl.includes("accounts.google.com") || (inspection && inspection.needsLogin)) {
-    emit({ ok: false, needsLogin: true, maybeSent: false, error: "ego-browser 中的 Gemini 网页版未登录，请先在 ego lite 打开 gemini.google.com 登录个人账号 " + formatDiag(inspection, checkUrl) });
+    emit({ ok: false, needsLogin: true, maybeSent: sendStarted, error: "ego-browser 中的 Gemini 网页版未登录，请先在 ego lite 打开 gemini.google.com 登录个人账号 " + formatDiag(inspection, checkUrl) });
   } else if (!inspection || !inspection.composerFound) {
-    emit({ ok: false, maybeSent: false, error: "未在 Gemini 网页版找到输入框（页面可能仍在加载或结构已变化） " + formatDiag(inspection, checkUrl) });
+    emit({ ok: false, maybeSent: sendStarted, error: "未在 Gemini 网页版找到输入框（页面可能仍在加载或结构已变化） " + formatDiag(inspection, checkUrl) });
   } else {
     let taskReady = true;
     if (WEB_MODE === "task") {
@@ -2335,7 +2336,7 @@ try {
 
     if (!taskReady) {
       await cleanupMarkers(page);
-      emit({ ok: false, maybeSent: false, error: "未能切换到 Gemini 网页版「任务」模式（未确认任务模式激活） " + formatDiag(inspection, checkUrl) });
+      emit({ ok: false, maybeSent: sendStarted, error: "未能切换到 Gemini 网页版「任务」模式（未确认任务模式激活） " + formatDiag(inspection, checkUrl) });
     } else {
       await selectModelAndThinking(page, inspection);
       inspection = await inspectPage(page, true) || inspection;
@@ -2353,7 +2354,7 @@ try {
       const filled = await fillComposer(page, PROMPT, Boolean(inspection.composerInShadow), PROMPT_ANCHOR.promptSnippet);
       if (!filled) {
         await cleanupMarkers(page);
-        emit({ ok: false, maybeSent: false, error: "未能将提示词写入 Gemini 网页版输入框 " + formatDiag(inspection, checkUrl) });
+        emit({ ok: false, maybeSent: sendStarted, error: "未能将提示词写入 Gemini 网页版输入框 " + formatDiag(inspection, checkUrl) });
       } else {
         for (let w = 0; w < 4; w++) {
           await new Promise((r) => setTimeout(r, 250));
@@ -2437,25 +2438,15 @@ try {
         await cleanupMarkers(page);
 
         if (!submitted) {
+          let what;
           if (dialogHit) {
-            emit({
-              ok: false,
-              maybeSent: false,
-              error: "Gemini 网页版弹出确认/引导对话框，请在浏览器中手动处理后重试 " + formatDiag(inspection, convUrl),
-            });
-          } else if (clicked || enterPressed) {
-            emit({
-              ok: false,
-              maybeSent: true,
-              error: "已触发发送但未检测到消息提交 " + formatDiag(inspection, convUrl),
-            });
+            what = sendStarted
+              ? "点了发送之后，网页弹出了对话框 "
+              : "Gemini 网页版弹出确认/引导对话框，请在浏览器中手动处理后重试 ";
           } else {
-            emit({
-              ok: false,
-              maybeSent: false,
-              error: "未能找到或点击发送按钮 " + formatDiag(inspection, convUrl),
-            });
+            what = clicked || enterPressed ? "已触发发送但未检测到消息提交 " : "未能找到或点击发送按钮 ";
           }
+          emit({ ok: false, maybeSent: sendStarted, error: what + formatDiag(inspection, convUrl) });
         } else {
           emit({
             ok: true,
@@ -2632,7 +2623,8 @@ export class GeminiWebDriver implements WebDriver {
       stagePath,
     })
     const res = await this.runner.runScript(script, input.egoServerName, Math.min(60000, input.timeoutSec * 1000))
-    const sendStarted = existsSync(stagePath)
+    // Only a file: that is what the script writes there.
+    const sendStarted = statSync(stagePath, { throwIfNoEntry: false })?.isFile() ?? false
     try {
       rmSync(stagePath, { force: true })
     } catch {
@@ -2666,15 +2658,19 @@ export class GeminiWebDriver implements WebDriver {
         appliedModeLabel: cleanAppliedModeLabel(parsed.appliedModeLabel),
         responseText: parsed.responseText,
         done: parsed.done,
-        maybeSent: parsed.maybeSent,
+        // Either one is enough to doubt it, and it takes both to rule it out.
+        maybeSent: !parsed.ok && (sendStarted || Boolean(parsed.maybeSent)),
+        notSent: !parsed.ok && !sendStarted && parsed.maybeSent === false,
         error: parsed.error,
         needsLogin: parsed.needsLogin,
       }
     }
-    // ego-browser prints only after the script ends, so a killed script leaves just the stage file.
+    // ego-browser prints only after the script ends, so a killed script leaves just the stage file. Without
+    // that file nothing is proven either: the script may still be running when it is looked for.
     return {
       ok: false,
       maybeSent: sendStarted,
+      notSent: res.started === false,
       error: res.stderr.trim() || res.stdout.trim() || 'ego-browser 返回无法解析',
     }
   }

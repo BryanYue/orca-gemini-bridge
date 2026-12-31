@@ -1,6 +1,7 @@
 // Pure TypeScript i18n module — MUST NOT import any Node built-in modules
 // because it is shared by the browser-like Orca panel sandbox and the Node CLI/worker.
 import type { AttentionCode } from './attention.ts'
+import type { TargetKind } from './types.ts'
 
 export type BridgeLanguage = 'zh' | 'en'
 
@@ -224,8 +225,11 @@ export interface UiStrings {
   nextStepsLabel: string
   /** Opens the steps whenever it is certain that Gemini got nothing. */
   nothingSent: string
-  /** `heldSlot`: the slot that stays in `error` until the user releases it. */
-  nextSteps: Record<AttentionCode, (about: { unsent: boolean; heldSlot: string | null }) => string[]>
+  /** `heldSlot`: the slot that stays in `error` until the user releases it. `target`: where the task was going. */
+  nextSteps: Record<
+    AttentionCode,
+    (about: { unsent: boolean; heldSlot?: string | null; target?: TargetKind }) => string[]
+  >
 
   // Worker status bar / notifications / messages
   statusBarApproval: (count: number) => string
@@ -477,10 +481,13 @@ const ZH_STRINGS: UiStrings = {
             '在 ego lite 里登录 https://gemini.google.com/app 。',
             '看里面有没有这条任务：有，就在那边看结果；没有，再发一次。',
           ],
-    not_sent: () => [
-      '确认 Gemini.app 已打开并登录，再发一次。',
-      '还不行就运行 `orca-gemini-bridge doctor --target app`。',
-    ],
+    not_sent: ({ target }) =>
+      target === 'web'
+        ? [
+            '到 ego lite 里看一下 Gemini 页面：有弹窗就关掉，没加载完就等一下，再发一次。',
+            '还不行就运行 `orca-gemini-bridge doctor --target web`。',
+          ]
+        : ['确认 Gemini.app 已打开并登录，再发一次。', '还不行就运行 `orca-gemini-bridge doctor --target app`。'],
     maybe_sent: ({ heldSlot }) => [
       '先到 Gemini 里看有没有这条任务，不要直接重发。',
       '有，就在那边看结果；没有，再发一次。',
@@ -759,10 +766,16 @@ const EN_STRINGS: UiStrings = {
             'Sign in to https://gemini.google.com/app in ego lite.',
             'Look for this task there. If you find it, read the result there. If not, send it again.',
           ],
-    not_sent: () => [
-      'Check that Gemini.app is open and signed in, then send it again.',
-      'If it still fails, run `orca-gemini-bridge doctor --target app`.',
-    ],
+    not_sent: ({ target }) =>
+      target === 'web'
+        ? [
+            'Look at the Gemini page in ego lite. Close any dialog, or wait for the page to load, then send it again.',
+            'If it still fails, run `orca-gemini-bridge doctor --target web`.',
+          ]
+        : [
+            'Check that Gemini.app is open and signed in, then send it again.',
+            'If it still fails, run `orca-gemini-bridge doctor --target app`.',
+          ],
     maybe_sent: ({ heldSlot }) => [
       'Look for this task in Gemini first. Do not send it again right away.',
       'If you find it, read the result there. If not, send it again.',
