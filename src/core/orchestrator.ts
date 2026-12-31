@@ -1401,11 +1401,16 @@ export class BridgeOrchestrator {
         task.permissionRequested,
         task.permissionPreviousRound,
       )
-      const pollRes = await this.appDriver.poll(
-        pollSlot,
-        livePerm.effective,
-        task.projectDir,
-      )
+      const approvalLimitMs = config.approvalTimeoutMin * 60 * 1000
+      const isOverdue = ({ status, approvalRequiredAt }: TaskRecord, now: number): boolean =>
+        approvalLimitMs > 0 &&
+        status === 'needs_approval' &&
+        approvalRequiredAt !== null &&
+        now - approvalRequiredAt >= approvalLimitMs
+      let pollRes = await this.appDriver.poll(pollSlot, livePerm.effective, task.projectDir)
+      // Without a sign of the task its approval would never time out, or do so although it was given long ago.
+      const lookedInside = !pollRes.reachable && isOverdue(task, this.now())
+      if (lookedInside) pollRes = await this.appDriver.poll(pollSlot, livePerm.effective, task.projectDir, true)
       const outcome = await withLock(
         'slots',
         () => {
@@ -1474,8 +1479,12 @@ export class BridgeOrchestrator {
             const nextReason =
               pollRes.approvalReason ??
               (config.language === 'en' ? 'Manual approval required' : '需要人工审批')
+            // The card says more than its row did, which does not make it a new one.
             const promptChanged =
-              !firstApproval && freshTask.approvalPrompt !== null && freshTask.approvalPrompt !== nextPrompt
+              !firstApproval &&
+              !lookedInside &&
+              freshTask.approvalPrompt !== null &&
+              freshTask.approvalPrompt !== nextPrompt
             if (
               firstApproval ||
               freshTask.approvalRequiredAt === null ||
@@ -1509,30 +1518,21 @@ export class BridgeOrchestrator {
                 this.stateDir,
               )
             }
+          }
 
-            const approvalLimitMs = config.approvalTimeoutMin * 60 * 1000
-            if (
-              approvalLimitMs > 0 &&
-              freshTask.approvalRequiredAt !== null &&
-              now - freshTask.approvalRequiredAt >= approvalLimitMs
-            ) {
-              freshTask.status = 'failed'
-              freshTask.reason = 'approval_timeout'
-              freshTask.error = `等待审批超过 ${config.approvalTimeoutMin} 分钟，已自动中止并返回已有中间进度`
-              freshTask.resultPreview = readResultPreview(freshTask.resultPath)
-              freshTask.finishedAt = now
-              taskDirty = true
-              saveTask(freshTask, this.stateDir)
-              if (slotsDirty) saveSlots(freshSlots, this.stateDir)
-              appendEvent(
-                { ts: now, taskId, kind: 'task_failed', message: freshTask.error },
-                this.stateDir,
-              )
-              return { task: freshTask, stopSlot: { ...freshSlot } }
-            }
-            if (taskDirty) saveTask(freshTask, this.stateDir)
+          if ((pollRes.needsApproval || (lookedInside && !pollRes.reachable)) && isOverdue(freshTask, now)) {
+            freshTask.status = 'failed'
+            freshTask.reason = 'approval_timeout'
+            freshTask.error = `等待审批超过 ${config.approvalTimeoutMin} 分钟，已自动中止并返回已有中间进度`
+            freshTask.resultPreview = readResultPreview(freshTask.resultPath)
+            freshTask.finishedAt = now
+            saveTask(freshTask, this.stateDir)
             if (slotsDirty) saveSlots(freshSlots, this.stateDir)
-            return { task: freshTask, stopSlot: null as SlotRecord | null }
+            appendEvent(
+              { ts: now, taskId, kind: 'task_failed', message: freshTask.error },
+              this.stateDir,
+            )
+            return { task: freshTask, stopSlot: { ...freshSlot } }
           }
 
           if (freshTask.status === 'needs_approval' && pollRes.reachable && !pollRes.needsApproval) {

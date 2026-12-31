@@ -39,7 +39,13 @@ export interface AppPrepareSlotOutput {
 
 export interface AppDriver {
   dispatch(input: AppDispatchInput): Promise<AppDispatchOutput>
-  poll(slot: SlotRecord, permission: PermissionLevel, projectDir?: string | null): Promise<AppPollOutput>
+  /** `lookInside` opens the conversation even if the sidebar would do, for when a guess is not good enough. */
+  poll(
+    slot: SlotRecord,
+    permission: PermissionLevel,
+    projectDir?: string | null,
+    lookInside?: boolean,
+  ): Promise<AppPollOutput>
   stopTask(slot: SlotRecord): Promise<boolean>
   focusWindow(convTitle?: string | null, taskId?: string | null): Promise<{ ok: boolean; error?: string }>
   prepareSlot?(slotIndex: number, mountDir: string): Promise<AppPrepareSlotOutput>
