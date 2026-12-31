@@ -45,7 +45,7 @@ orca-gemini-bridge doctor
 orca-gemini-bridge dispatch --brief-text "用三句话解释 TCP 和 UDP 的区别。" --target web --mode readonly_text --json
 ```
 
-它在 Gemini 网页版开一个普通对话，发出这句话和桥接器附加的一小段格式要求，不读也不写你的任何文件。通常 1–3 分钟出结果。
+它在 Gemini 网页版开一个普通对话，发出这句话和桥接器附加的一小段格式要求，不读也不写你的任何文件。通常不到 1 分钟出结果，慢的时候要几分钟。
 
 命令最多等 120 秒。返回 `"status": "done"` 时，回答就在 `result` 里。返回 `"status": "running"` 时不要重派，用输出里的 `task_id` 取结果：
 

@@ -45,7 +45,7 @@ With ego lite running and signed in:
 orca-gemini-bridge dispatch --brief-text "Explain the difference between TCP and UDP in three sentences." --target web --mode readonly_text --json
 ```
 
-This opens a plain chat on Gemini Web. It sends your sentence, with a short instruction the bridge appends, and reads or writes none of your files. It usually takes 1–3 minutes.
+This opens a plain chat on Gemini Web. It sends your sentence, with a short instruction the bridge appends, and reads or writes none of your files. It usually takes less than a minute, and a few minutes when it is slow.
 
 The command waits up to 120 seconds. With `"status": "done"`, the answer is in `result`. With `"status": "running"`, do not send it again. Fetch it with the `task_id` from the output:
 
