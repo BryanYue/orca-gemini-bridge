@@ -46,10 +46,13 @@ function attention(
 export function taskAttention(task: TaskRecord, language: BridgeLanguage): TaskAttention | undefined {
   if (task.status === 'needs_approval') return attention('approval_needed', 'after_send', language)
   if (task.status === 'cancelled') {
-    return task.error ? attention('stop_unconfirmed', 'after_send', language, { heldSlot: task.slotId }) : undefined
+    // Without an error, the process that cancelled it died before it had stopped Gemini.
+    const unconfirmed = task.error || task.slotHeld
+    return unconfirmed ? attention('stop_unconfirmed', 'after_send', language, { heldSlot: task.slotId }) : undefined
   }
   if (task.status !== 'failed') return undefined
 
+  const heldSlot = task.slotHeld ? task.slotId : null
   // A follow-up keeps the startedAt of the first round, so there it does not tell how far this round got.
   const firstRound = task.followups.length === 0
   const started: AttentionPhase = firstRound && task.startedAt !== null ? 'after_send' : 'sending'
@@ -72,13 +75,13 @@ export function taskAttention(task: TaskRecord, language: BridgeLanguage): TaskA
       )
     case 'timeout':
     case 'approval_timeout':
-      return attention('timed_out', 'after_send', language)
+      return attention('timed_out', 'after_send', language, { heldSlot })
     case 'worker_exited':
-      return attention('tracking_lost', started, language)
+      return attention('tracking_lost', started, language, { heldSlot })
     case 'poller_spawn_failed':
     case 'web_unreachable':
     case 'slot_missing':
-      return attention('tracking_lost', 'after_send', language)
+      return attention('tracking_lost', 'after_send', language, { heldSlot })
     case 'maybe_sent':
       return attention('maybe_sent', 'sending', language, { heldSlot: task.slotId })
   }
@@ -109,12 +112,18 @@ const REFUSALS = new Set([
   'task_busy',
 ])
 
-/** For an error of dispatch or follow-up, which comes without a task. */
-export function errorAttention(code: string, stage: SendStage, language: BridgeLanguage): TaskAttention {
+/** For an error of dispatch or follow-up, which comes without a task. `heldSlot`: see BridgeError. */
+export function errorAttention(
+  code: string,
+  stage: SendStage,
+  language: BridgeLanguage,
+  heldSlot?: string,
+): TaskAttention {
   if (stage === 'after' || (stage === 'during' && !REFUSALS.has(code))) {
     return attention('maybe_sent', 'sending', language)
   }
-  return attention(code === 'busy' || code === 'task_busy' ? 'busy' : 'rejected', 'before_send', language)
+  if (code !== 'busy' && code !== 'task_busy') return attention('rejected', 'before_send', language)
+  return attention('busy', 'before_send', language, { heldSlot })
 }
 
 export function formatNextSteps({ next_steps }: TaskAttention, language: BridgeLanguage): string {

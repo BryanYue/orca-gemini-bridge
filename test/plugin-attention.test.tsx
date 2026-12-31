@@ -77,7 +77,7 @@ test('the panel shows what to do next above the stored error, in the language it
   await withStateSandbox(async (stateDir) => {
     saveConfig({ language: 'en' }, stateDir)
     const stored = '任务执行超过 45 分钟，已停止并返回当前进度'
-    saveTask(record('aaaaaa', { reason: 'timeout', error: stored }), stateDir)
+    saveTask(record('aaaaaa', { reason: 'timeout', error: stored, slotHeld: true }), stateDir)
     saveTask(record('bbbbbb', { status: 'done' }), stateDir)
     saveTask(
       record('cccccc', {
@@ -108,6 +108,8 @@ test('the panel shows what to do next above the stored error, in the language it
       assert.equal(of('aaaaaa').error, stored)
       const steps = of('aaaaaa').attention!.next_steps
       assert.equal(HAN.test(steps.join()), language === 'zh')
+      assert.ok(steps.some((step) => step.includes('slots --release web-1')), steps.join())
+      assert.equal('slotHeld' in of('aaaaaa'), false)
 
       const view = await mount(panel, {
         host: mockHost({ requests: { 'bridge.getState': () => state, 'bridge.refresh': () => state } }),

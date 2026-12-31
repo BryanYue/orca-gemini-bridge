@@ -81,7 +81,7 @@ The answer is also saved as a Markdown file, at the `result_path` shown in the o
   - It means changed **while the task ran**, not changed by Gemini: your own edits and other agents' count too. Give a task its own worktree to keep them apart.
   - Files Git ignores are not looked at, and neither is `.gemini-bridge/`. The start and end of a round are compared, so a change that was undone in between may not show.
   - `null`, shown as no sentence at all, means not known: for example outside a Git repository, when Git fails or takes over 10 seconds, or when the bridge did not see Gemini stop. It does not mean unchanged.
-  - After a cancel or a timeout the answer is recorded once Gemini has been seen to stop, a moment after the status changes, so `wait` may return without it. Ask `status` again.
+  - After a cancel the answer is recorded once Gemini has been seen to stop, a moment after the status changes, so `wait` may return without it. Ask `status` again.
 
 The permission level decides which Gemini.app confirmation cards the bridge clicks for you:
 

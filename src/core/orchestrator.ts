@@ -54,11 +54,14 @@ import { readWorkspaceState, workspaceChanged } from './workspace-state.ts'
  */
 const REAP_INTERVAL_MS = 5000
 
+/** `heldSlot`: what the call needs is a slot that stays in `error` until the user releases it. */
+type BridgeErrorDetails = { heldSlot?: string; target?: TargetKind }
+
 export class BridgeError extends Error {
   readonly code: string
-  readonly details: Record<string, unknown>
+  readonly details: BridgeErrorDetails
 
-  constructor(code: string, message: string, details: Record<string, unknown> = {}) {
+  constructor(code: string, message: string, details: BridgeErrorDetails = {}) {
     super(message)
     this.name = 'BridgeError'
     this.code = code
@@ -448,7 +451,7 @@ export class BridgeOrchestrator {
 
   /**
    * Asks the carrier to stop a round that ran out of time, then completes its record with how that went. The
-   * record was written before, because stopping takes seconds and a `wait` returns as soon as the task has ended.
+   * record was written before, because stopping takes seconds and nothing else may go on with the task meanwhile.
    */
   private async stopTimedOut(
     task: TaskRecord,
@@ -466,15 +469,15 @@ export class BridgeOrchestrator {
       stopped = false
     }
     const error = describe(stopped)
+    const outcome: Partial<TaskRecord> = stopped ? { error } : { error, slotHeld: true }
     const ended = await withLock(
       'slots',
       () => {
         appendEvent({ ts: task.finishedAt!, taskId: task.id, kind: 'task_failed', message: error }, this.stateDir)
         const fresh = loadTask(task.id, this.stateDir)
         // On the Web a follow-up may have begun in another slot meanwhile.
-        if (fresh?.status !== 'failed' || fresh.resultPath !== task.resultPath) return { ...task, error }
-        fresh.error = error
-        return saveTask(fresh, this.stateDir)
+        if (fresh?.status !== 'failed' || fresh.resultPath !== task.resultPath) return { ...task, ...outcome }
+        return saveTask({ ...fresh, ...outcome }, this.stateDir)
       },
       { stateDir: this.stateDir, label: `timed-out-${task.id}` },
     )
@@ -989,7 +992,9 @@ export class BridgeOrchestrator {
         const refusal = (): BridgeError => {
           const held = slots.some((s) => s.id === fresh.slotId && s.status === 'error')
           const slotId = fresh.slotId ?? ''
-          return new BridgeError('busy', held ? this.text.followupSlotHeld(slotId) : this.text.followupSlotBusy(slotId))
+          return held
+            ? new BridgeError('busy', this.text.followupSlotHeld(slotId), { heldSlot: slotId })
+            : new BridgeError('busy', this.text.followupSlotBusy(slotId))
         }
 
         let picked: SlotRecord | undefined
@@ -1125,6 +1130,7 @@ export class BridgeOrchestrator {
       activeTask.approvalPrompt = null
       delete activeTask.workspace
       delete activeTask.notSent
+      delete activeTask.slotHeld
       activeTask.workerPid = process.pid
       saveTask(activeTask, this.stateDir)
 
@@ -1281,6 +1287,8 @@ export class BridgeOrchestrator {
           if (!currentTask || currentTask.status !== 'cancelled') {
             // It speaks of the round before, and this one may have gone out before it threw.
             delete prevTaskState.notSent
+            // On the Web this round may have used another slot, and then the one before still waits for the user.
+            if (slot.id === prevTaskState.slotId) delete prevTaskState.slotHeld
             saveTask(prevTaskState, this.stateDir)
           }
           const slots = loadSlots(this.stateDir)
@@ -1788,11 +1796,15 @@ export class BridgeOrchestrator {
         await reapDeadLeasesLocked(this.stateDir)
         nextReap = this.now() + REAP_INTERVAL_MS
       }
+      // A round that ran out of time is recorded as failed and then stopped, which takes seconds. It gives up its
+      // slot last, so the slot is read first: once it is free, the record says whether Gemini stopped.
+      const hasSlot = loadSlots(this.stateDir).some((slot) => slot.currentTaskId === taskId)
       const task = load()
       if (task.resultPath !== resultPath) {
         throw new BridgeError('new_round', t(loadConfig(this.stateDir).language).waitNewRound(resultPath))
       }
-      if ((task.status !== 'queued' && task.status !== 'running') || this.now() >= deadline) {
+      const goesOn = task.status === 'queued' || task.status === 'running' || (task.status === 'failed' && hasSlot)
+      if (!goesOn || this.now() >= deadline) {
         return task
       }
       await this.sleep(Math.min(250, deadline - this.now()))

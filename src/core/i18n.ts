@@ -492,19 +492,27 @@ const ZH_STRINGS: UiStrings = {
       '有，就在那边看结果；没有，再发一次。',
       ...(heldSlot ? [`看完运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
     ],
-    timed_out: () => [
+    timed_out: ({ heldSlot }) => [
       '到 Gemini 里看那条对话停了没有，没停就手动停。',
+      ...(heldSlot ? [`然后运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
       '已有的内容在 result.md。要接着做就追问这个任务，不要重新派发。',
     ],
-    tracking_lost: () => ['Gemini 可能还在做。', '到 Gemini 里看这条对话，结果以那边为准。'],
+    tracking_lost: ({ heldSlot }) => [
+      'Gemini 可能还在做。',
+      '到 Gemini 里看这条对话，结果以那边为准。',
+      ...(heldSlot ? [`确认停下后运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
+    ],
     stop_unconfirmed: ({ heldSlot }) => [
       '到 Gemini 里看它停了没有，没停就手动停。',
       ...(heldSlot ? [`然后运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
     ],
-    busy: () => [
-      '等前面的任务结束，再发一次。',
-      '显示 `error` 的槽位不会自己空出来：先到 Gemini 里看过，再手动释放。',
-    ],
+    busy: ({ heldSlot }) =>
+      heldSlot
+        ? ['到 Gemini 里看那条对话停了没有，没停就手动停。', `然后运行 ${releaseCommand(heldSlot)}，再追问。`]
+        : [
+            '等前面的任务结束，再发一次。',
+            '显示 `error` 的槽位不会自己空出来：先到 Gemini 里看过，再手动释放。',
+          ],
     rejected: () => ['按错误说明改好，再发一次。'],
   },
 
@@ -779,22 +787,30 @@ const EN_STRINGS: UiStrings = {
       'If you find it, read the result there. If not, send it again.',
       ...(heldSlot ? [`Then run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
     ],
-    timed_out: () => [
+    timed_out: ({ heldSlot }) => [
       'Check in Gemini whether the conversation has stopped, and stop it there if not.',
+      ...(heldSlot ? [`Then run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
       'What there is so far is in result.md. To go on, follow up on this task instead of dispatching it again.',
     ],
-    tracking_lost: () => [
+    tracking_lost: ({ heldSlot }) => [
       'Gemini may still be working.',
       'Open the conversation in Gemini. What it shows there is the result.',
+      ...(heldSlot ? [`Once it has stopped, run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
     ],
     stop_unconfirmed: ({ heldSlot }) => [
       'Check in Gemini whether it has stopped, and stop it there if not.',
       ...(heldSlot ? [`Then run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
     ],
-    busy: () => [
-      'Wait for the running task to end, then send it again.',
-      'A slot in `error` does not free itself. Check Gemini, then release it.',
-    ],
+    busy: ({ heldSlot }) =>
+      heldSlot
+        ? [
+            'Check in Gemini whether the conversation has stopped, and stop it there if not.',
+            `Then run ${releaseCommand(heldSlot)} and follow up again.`,
+          ]
+        : [
+            'Wait for the running task to end, then send it again.',
+            'A slot in `error` does not free itself. Check Gemini, then release it.',
+          ],
     rejected: () => ['Fix what the error says, then send it again.'],
   },
 

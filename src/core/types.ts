@@ -115,6 +115,11 @@ export interface TaskRecord {
    * certain, and in the records of earlier versions, which could not tell.
    */
   notSent?: true
+  /**
+   * The current round ran out of time or was no longer followed, and its slot stays in `error` until the user
+   * releases it. Absent in the records of earlier versions, and where the rest of the record says as much.
+   */
+  slotHeld?: true
   workerPid: number | null
   followups: TaskFollowupRecord[]
   resultPreview: string

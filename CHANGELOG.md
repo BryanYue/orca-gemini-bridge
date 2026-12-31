@@ -22,8 +22,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- A task that ran out of time, or whose approval did, no longer says that it was stopped when that could not be confirmed. It says that the slot waits for you to release it.
-- A follow-up to a task whose slot is in `error` says that the slot waits for you to release it. It used to say that the slot was busy and to try again later.
+- A task that ran out of time, or whose approval did, no longer says that it was stopped when that could not be confirmed. It says that the slot waits for you to release it, and the next steps give the command for that before they suggest a follow-up. So do those of a task whose background process died and left its slot in `error`.
+- A follow-up to a task whose slot is in `error` says that the slot waits for you to release it, and how. It used to say that the slot was busy and to try again later.
 - A Gemini Web task is no longer recorded as not sent when a dialog opens after Send was pressed, or when the press itself fails. It is `maybe_sent`, and its slot stays in `error` until you release it. `retry_safe` is `true` for a failed web task only when it is certain that nothing was pressed; most failures recorded by earlier versions do not say, so they stay `false`.
 
 ## [0.2.0] - 2026-12-31

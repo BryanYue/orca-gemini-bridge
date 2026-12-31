@@ -275,6 +275,8 @@ function endLostLease(slot: SlotRecord, task: TaskRecord | null, now: number, te
   const finished = task?.status === 'done' || (task?.target === 'app' && checkResultDone(task.resultPath).done)
   const inTheWay = slot.target === 'web' || isPinnedAppSlotTitle(slot.convTitle)
   endLease(slot, now, inTheWay && !finished ? text.stopUnconfirmed[slot.target] : null)
+  // On the Web a later round may be in another slot, and it speaks of that one.
+  if (task && slot.status === 'error' && slot.id === task.slotId) task.slotHeld = true
 }
 
 export function hasDeadLeases(stateDir?: string): boolean {
@@ -314,10 +316,11 @@ export function reapDeadLeases(stateDir?: string): { slotsChanged: boolean; task
       task.reason = 'worker_exited'
       task.error = text.pollerExited
       task.finishedAt = now
-      saveTask(task, stateDir)
       tasksChanged += 1
       slot.lastError ??= task.error
     }
+    // Also one that had ended, but whose process died before it had stopped Gemini.
+    if (active || task?.slotHeld) saveTask(task, stateDir)
   }
 
   if (slotsChanged) {
