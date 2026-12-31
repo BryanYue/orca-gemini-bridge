@@ -199,6 +199,11 @@ export interface UiStrings {
   maybeSentError: (cause: string) => string
   prepareSkippedHeld: (slotId: string) => string
 
+  // A missing ego-browser: doctor uses the first two, a task that cannot start it uses all three.
+  egoBrowserNotFound: string
+  installEgoLite: string
+  egoBrowserMissing: string
+
   // Worker status bar / notifications / messages
   statusBarApproval: (count: number) => string
   statusBarApprovalTooltip: (count: number) => string
@@ -233,6 +238,12 @@ export interface UiStrings {
   workerDoctorWarn: string
   workerFocusOk: string
   workerFocusFailed: (err: string) => string
+}
+
+const EGO_ZH = { notFound: '未找到 ego-browser', install: '安装并启动 ego lite 浏览器后，登录 https://gemini.google.com/app。' }
+const EGO_EN = {
+  notFound: 'ego-browser was not found',
+  install: 'Install and launch ego lite browser, then sign in to https://gemini.google.com/app.',
 }
 
 const ZH_STRINGS: UiStrings = {
@@ -410,6 +421,9 @@ const ZH_STRINGS: UiStrings = {
   maybeSentError: (cause) => `可能已经发出，请先到 Gemini 里看一眼，不要直接重派。原因：${cause}`,
   prepareSkippedHeld: (slotId) =>
     `${slotId}: error，已跳过：不确定 Gemini 是否还在这条对话里运行。请先到 Gemini 里看一眼，确认停下后运行 orca-gemini-bridge slots --release ${slotId}`,
+  egoBrowserNotFound: EGO_ZH.notFound,
+  installEgoLite: EGO_ZH.install,
+  egoBrowserMissing: `${EGO_ZH.notFound}。${EGO_ZH.install}再运行 orca-gemini-bridge doctor 查看详情。`,
 
   statusBarApproval: (n) => `Gemini 待审批 (${n})`,
   statusBarApprovalTooltip: (n) => `有 ${n} 个任务等待在 Gemini 中确认，点击打开任务面板`,
@@ -632,6 +646,9 @@ const EN_STRINGS: UiStrings = {
     `This may already have been sent. Check Gemini first, and do not send it again right away. Cause: ${cause}`,
   prepareSkippedHeld: (slotId) =>
     `${slotId}: error, skipped: Gemini may still be running in this conversation. Check Gemini first. Once it has stopped, run orca-gemini-bridge slots --release ${slotId}`,
+  egoBrowserNotFound: EGO_EN.notFound,
+  installEgoLite: EGO_EN.install,
+  egoBrowserMissing: `${EGO_EN.notFound}. ${EGO_EN.install} Run orca-gemini-bridge doctor for details.`,
 
   statusBarApproval: (n) => `Gemini Approval (${n})`,
   statusBarApprovalTooltip: (n) =>

@@ -56,6 +56,7 @@ Planned as 0.2.0. It contains everything since 0.1.3. There was no separate 0.1.
 - Gemini.app: after the background process exits unexpectedly, the next task is no longer sent into an old conversation.
 - Gemini.app: a `Bridge Slot N` title is checked for duplicates across the whole sidebar, not only the part on screen. With a duplicate, the task is refused and nothing is sent.
 - Lowering the number of slots keeps a slot that may not have stopped until you release it.
+- Without ego-browser, a Gemini Web task now says to install ego lite and sign in, instead of `spawn ego-browser ENOENT`.
 
 ### Internal
 
