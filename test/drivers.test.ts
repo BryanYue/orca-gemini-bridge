@@ -167,6 +167,7 @@ test('GeminiWebDriver uses ego-browser API safely and requires two stable reads 
     webMode: 'task',
     model: 'fast',
     thinkingLevel: 'medium',
+    stagePath: '/tmp/unused/.web-stage.json',
   })
   assert.ok(script.includes('listTaskSpaces()'))
   assert.ok(script.includes('createTaskSpace'))
@@ -438,7 +439,9 @@ test('GeminiAppDriver rejects unbound dispatch without new-chat button and unbou
   assert.equal(clicked, false)
 })
 
-test('buildWebDispatchScript fails cleanly when task mode or send clicks all fail', async () => {
+test('buildWebDispatchScript fails cleanly when task mode or send clicks all fail', async (t) => {
+  const stageDir = mkdtempSync(path.join(os.tmpdir(), 'gb-stage-'))
+  t.after(() => rmSync(stageDir, { recursive: true, force: true }))
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
     ...args: string[]
   ) => (...vals: unknown[]) => Promise<void>
@@ -450,6 +453,7 @@ test('buildWebDispatchScript fails cleanly when task mode or send clicks all fai
       prompt: 'hello world',
       isFollowup: false,
       webMode,
+      stagePath: path.join(stageDir, '.web-stage.json'),
     })
     assert.equal(script.includes('eval('), false)
     const fakePage = {
@@ -1568,7 +1572,7 @@ test('Route 1 guards thinking placeholders, uses 3-read stability for structural
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
     ...args: string[]
   ) => (...vals: unknown[]) => Promise<void>
-  const dispatchScript = buildWebDispatchScript({ taskSpaceName: 's1', prompt: 'hi', isFollowup: false, webMode: 'task', model: 'fast', thinkingLevel: 'medium' })
+  const dispatchScript = buildWebDispatchScript({ taskSpaceName: 's1', prompt: 'hi', isFollowup: false, webMode: 'task', model: 'fast', thinkingLevel: 'medium', stagePath: '/tmp/unused/.web-stage.json' })
   const pollScript = buildWebPollScript('s1', undefined, { prevCount: 0, prevLastText: '', ...makePromptAnchor('hi'), prevBlockSignatures: ['Gemini 自动'] })
   const stopScript = buildWebStopScript('s1')
   assert.doesNotThrow(() => new AsyncFunction('listTaskSpaces', 'createTaskSpace', 'claimTaskSpace', 'takeOverTaskSpace', 'useTaskSpace', 'setTimeout', 'console', dispatchScript))
@@ -1690,7 +1694,7 @@ test('new x9f619 UI extracts model-response cleanly without content_copy/edit in
 
 test('v0.1.3 hardening: CSP-safe scripts, side-nav exclusion inside main, toolbar stability, and cross-process poll persistence', async () => {
   // 1. Zero eval() in all generated browser scripts
-  const dScript = buildWebDispatchScript({ taskSpaceName: 's1', prompt: 'hi', isFollowup: false, webMode: 'task' })
+  const dScript = buildWebDispatchScript({ taskSpaceName: 's1', prompt: 'hi', isFollowup: false, webMode: 'task', stagePath: '/tmp/unused/.web-stage.json' })
   const pScript = buildWebPollScript('s1')
   const sScript = buildWebStopScript('s1')
   assert.equal(dScript.includes('eval('), false)

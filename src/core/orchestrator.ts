@@ -1518,12 +1518,18 @@ export class BridgeOrchestrator {
       )
 
       if (outcome.stopSlot) {
+        let stopped = false
         try {
-          await this.appDriver.stopTask(outcome.stopSlot)
+          stopped = await this.appDriver.stopTask(outcome.stopSlot)
         } catch {
-          // still release slot
+          stopped = false
         }
-        await this.releaseSlotInternal(outcome.stopSlot.id, null, true, taskId)
+        await this.releaseSlotInternal(
+          outcome.stopSlot.id,
+          stopped ? null : '未能确认停止 Gemini.app 任务，请检查对话后手动释放槽位',
+          stopped,
+          taskId,
+        )
       }
       return outcome.task
     }

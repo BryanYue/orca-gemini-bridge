@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { atomicWriteJson } from '../core/config.ts'
 import { resolveEgoBrowserBin } from '../core/paths.ts'
@@ -59,6 +59,10 @@ export function makePromptAnchor(prompt: string): PromptAnchor {
 
 function getBaselinePath(resultPath: string): string {
   return path.join(path.dirname(resultPath), '.web-baseline.json')
+}
+
+function getStagePath(resultPath: string): string {
+  return path.join(path.dirname(resultPath), '.web-stage.json')
 }
 
 function saveBaseline(resultPath: string, state: WebBaselineState): void {
@@ -1913,6 +1917,8 @@ export function buildWebDispatchScript(params: {
   thinkingLevel?: ThinkingLevel | null
   modelMenuKeywords?: string | null
   convUrl?: string | null
+  /** Absolute path of the file the script writes right before it can send. */
+  stagePath: string
   marker?: string
 }): string {
   const marker = params.marker ?? RESULT_MARKER
@@ -1936,9 +1942,24 @@ const THINKING_ZH = ${JSON.stringify(thinkingLabels?.zh ?? '')};
 const THINKING_EN = ${JSON.stringify(thinkingLabels?.en ?? '')};
 const CONV_URL = ${JSON.stringify(params.convUrl ?? '')};
 const MARKER = ${JSON.stringify(marker)};
+const STAGE_PATH = ${JSON.stringify(params.stagePath)};
+
+let sendStarted = false;
 
 function emit(obj) {
   console.log(MARKER + JSON.stringify(obj));
+}
+
+// Must finish before any action that can send. No stage file, no send.
+async function markSending() {
+  if (sendStarted) return;
+  try {
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(STAGE_PATH, '{"stage":"sending"}\\n', { mode: 0o600 });
+  } catch (err) {
+    throw new Error("无法写入发送阶段文件，已放弃发送（" + ((err && err.code) || err) + "）");
+  }
+  sendStarted = true;
 }
 
 function formatDiag(inspection, url) {
@@ -2339,6 +2360,7 @@ try {
 
         let clicked = false;
         if (inspection.sendFound) {
+          await markSending();
           clicked = await clickMarked(page, 'data-gb-send', inspection.sendInShadow);
         }
 
@@ -2365,23 +2387,26 @@ try {
         }
 
         let enterPressed = false;
-        if (!dialogHit && (!clicked || !submitted)) {
-          await page.evaluate(() => {
-            const findDeep = (root) => {
-              const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
-              for (const el of list) {
-                if (el.getAttribute && el.getAttribute('data-gb-composer') === '1') return el;
-                if (el.shadowRoot) {
-                  const hit = findDeep(el.shadowRoot);
-                  if (hit) return hit;
+        if (!dialogHit && !submitted) {
+          if (!clicked) {
+            await page.evaluate(() => {
+              const findDeep = (root) => {
+                const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
+                for (const el of list) {
+                  if (el.getAttribute && el.getAttribute('data-gb-composer') === '1') return el;
+                  if (el.shadowRoot) {
+                    const hit = findDeep(el.shadowRoot);
+                    if (hit) return hit;
+                  }
                 }
-              }
-              return null;
-            };
-            const el = findDeep(document);
-            if (el && typeof el.focus === 'function') el.focus();
-          }).catch(() => {});
-          enterPressed = await page.keyboard?.press?.("Enter").then(() => true).catch(() => false);
+                return null;
+              };
+              const el = findDeep(document);
+              if (el && typeof el.focus === 'function') el.focus();
+            }).catch(() => {});
+            await markSending();
+            enterPressed = await page.keyboard?.press?.("Enter").then(() => true).catch(() => false);
+          }
           for (let j = 0; j < 4; j++) {
             await new Promise((r) => setTimeout(r, 400));
             const probe = await probeSubmission(page, checkUrl, baseline, PROMPT_ANCHOR);
@@ -2444,7 +2469,7 @@ try {
     }
   }
 } catch (err) {
-  emit({ ok: false, maybeSent: false, error: err instanceof Error ? err.message : String(err) });
+  emit({ ok: false, maybeSent: sendStarted, error: err instanceof Error ? err.message : String(err) });
 }
 `.trim()
 }
@@ -2590,6 +2615,8 @@ export class GeminiWebDriver implements WebDriver {
     const spaceName = input.slot.taskSpaceName || `gemini-bridge-web-${input.slot.index}`
     this.lastSeenText.delete(input.resultPath)
     this.unreachableStreaks.delete(input.resultPath)
+    const stagePath = getStagePath(input.resultPath)
+    rmSync(stagePath, { force: true })
     const script = buildWebDispatchScript({
       taskSpaceName: spaceName,
       prompt: input.prompt,
@@ -2599,8 +2626,15 @@ export class GeminiWebDriver implements WebDriver {
       thinkingLevel: input.thinkingLevel ?? null,
       modelMenuKeywords: input.modelMenuKeywords ?? null,
       convUrl: input.slot.convId,
+      stagePath,
     })
     const res = await this.runner.runScript(script, input.egoServerName, Math.min(60000, input.timeoutSec * 1000))
+    const sendStarted = existsSync(stagePath)
+    try {
+      rmSync(stagePath, { force: true })
+    } catch {
+      // the next dispatch on this path clears it
+    }
     const parsed = parseEgoFromStreams<
       WebDispatchOutput & { prevCount?: number; prevLastText?: string; prevBlockSignatures?: string[] }
     >(res.stdout, res.stderr)
@@ -2634,9 +2668,10 @@ export class GeminiWebDriver implements WebDriver {
         needsLogin: parsed.needsLogin,
       }
     }
+    // ego-browser prints only after the script ends, so a killed script leaves just the stage file.
     return {
       ok: false,
-      maybeSent: false,
+      maybeSent: sendStarted,
       error: res.stderr.trim() || res.stdout.trim() || 'ego-browser 返回无法解析',
     }
   }
