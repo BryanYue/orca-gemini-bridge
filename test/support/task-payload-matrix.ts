@@ -200,6 +200,15 @@ export async function collectReplies(): Promise<Replies> {
   }
 }
 
+/** Applies `change` to the payload inside a reply of `groups`: MCP wraps it in a JSON-RPC message. */
+export function mapPayloadText(key: string, reply: string, change: (text: string) => string): string {
+  if (key.startsWith('cli ')) return change(reply)
+  const message = JSON.parse(reply)
+  const [content] = message.result.content
+  content.text = change(content.text)
+  return JSON.stringify(message)
+}
+
 export function digestGroups(groups: Replies['groups']): Record<string, string> {
   return Object.fromEntries(
     Object.entries(groups).map(([key, replies]) => [

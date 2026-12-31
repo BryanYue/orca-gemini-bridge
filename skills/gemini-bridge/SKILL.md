@@ -37,6 +37,8 @@ description: 通过 gemini-bridge MCP 按三档分诊规则将合适的个人任
   - 投递完成后默认再短等 `45s`（上限 `160s`），整次调用还要加上等空槽和投递的时间。返回 `status: "running"` 时**切勿重派**，用 `status(task_id, wait_seconds)` 等结果。
   - 返回 `status: "needs_approval"` 时提醒用户在 Orca 侧边栏点击「切去 Gemini 审批」。
   - 返回 `reason: "maybe_sent"` 表示发送时中断或没能确认，Gemini 可能已经收到。**不要直接重派**，先请用户到 Gemini 里看一眼；槽位留在 `error`，确认后再释放。
+  - 任务需要用户处理时，返回里有 `attention`。`attention.retry_safe` 为 `false` 时**不要自己重发**，把 `next_steps` 转告用户。为 `true` 只表示再发一次不会在 Gemini 里多出一条，不代表再发一次就会成功：先按 `next_steps` 解决原因。
+  - `dispatch` / `followup` 直接报错时没有 `retry_safe`。参数错误（`-32602`）一定没发出，改好再发；其他报错看文字里列出的下一步，没有明说这次没发给 Gemini，就按 `false` 处理。
   - Orca 插件启用且通知开着时，待审批、完成、失败会通知用户（取消不通知）。通知发给用户，不会回到本会话，结果仍用 `status` 取。
 - 追问：`followup(task_id, text, work_type?, model?, effort?, permission_cap?, timeout_min?, wait_seconds?, background?)`（网页版新开会话，只带任务标题和上一轮结果前 4000 字符，避免多轮卡转；原任务书里的要求需要时请在追问里重述）。
 - 等结果：`status(task_id, wait_seconds)` 会等到任务结束、需要审批或到时间再返回，**不要反复调 `status` 查询**。`wait_seconds` 最大 `160`，到时间仍是 `running` 就再调一次。返回带 `[new_round]` 表示等的过程中任务已开始新一轮追问。命令行对应 `orca-gemini-bridge wait --task-id <id>`。

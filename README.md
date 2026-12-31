@@ -158,7 +158,7 @@ Claude Code and Codex get the bridge tools from the plugin, but Antigravity does
 
 - A sandbox or a read-only mode for App tasks.
 - That a cancel or timeout stopped Gemini. When the bridge cannot confirm it, the slot stays in `error`.
-- That a failed send never reached Gemini. See `maybe_sent` under [Troubleshooting](#troubleshooting).
+- That a failed send never reached Gemini, unless `retry_safe` is `true`. See `maybe_sent` under [Troubleshooting](#troubleshooting).
 - Switching between App and Web when one of them fails.
 
 ## Commands
@@ -201,6 +201,17 @@ orca-gemini-bridge --version
 | 4 | Cancelled |
 | 124 | `--wait-seconds` ran out; the task is still going |
 
+When a task fails, waits for your approval, or is cancelled without Gemini confirming that it stopped, the output says what to do next. In `--json` and over MCP the task then has an `attention` field:
+
+| Field | Meaning |
+|---|---|
+| `code` | What happened, for example `needs_login` or `maybe_sent` |
+| `phase` | `before_send`: Gemini did not get the message. `sending`: it is not known. `after_send`: Gemini has it. |
+| `retry_safe` | `true`: sending again will not put the message into Gemini twice. It does not mean that sending again will work. |
+| `next_steps` | What to do, in the language you set. The wording can change, so do not parse it. |
+
+An error of `dispatch` or `followup` that comes without a task has the same field in `--json`. Over MCP, its text lists the next steps.
+
 ## How it behaves
 
 - **Modes.** `--mode workspace` works in a folder through Gemini.app, `readonly_text` is a plain Web chat, and `web_task` is the Web page's own Task mode.
@@ -227,7 +238,7 @@ Claude Code / Codex / Antigravity / terminal
 
 ## Troubleshooting
 
-- **`needs_login`:** sign in to <https://gemini.google.com/app> in ego lite, then retry.
+- **`needs_login`:** sign in to <https://gemini.google.com/app> in ego lite. Send the task again only if the error says that nothing reached Gemini. Otherwise look for it in Gemini first: the login can also be lost after the message was sent.
 - **`maybe_sent`:** the send was cut off or could not be confirmed. Look at the conversation in Gemini before you dispatch again, then release the slot.
 - **A slot stuck in `error`:** check the conversation, then `orca-gemini-bridge slots --release <slot_id>` or use the panel.
 - **`orca computer` unavailable:** give Orca Accessibility permission in System Settings → Privacy & Security → Accessibility.

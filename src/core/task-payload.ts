@@ -2,6 +2,7 @@
  * The task replies of `--json` on the command line and of the MCP tools. Scripts and agents read them,
  * so names, order and conditions are public.
  */
+import { taskAttention, type TaskAttention } from './attention.ts'
 import { loadConfig } from './config.ts'
 import { readResultText } from './handoff.ts'
 import { buildSnapshot, isActiveStatus } from './store.ts'
@@ -52,6 +53,8 @@ export function buildTaskPayload(
   }
   if (task.error) payload.error = task.error
   if (task.reason) payload.reason = task.reason
+  const attention = taskAttention(task, config.language)
+  if (attention) payload.attention = attention
   if (includeResult) {
     payload.result = readResultText(task.resultPath)
   } else if (task.resultPreview) {
@@ -60,9 +63,16 @@ export function buildTaskPayload(
   return payload
 }
 
-/** `status` without a task ID. The tasks are the stored records, only the active ones unless `showAll`. */
+/**
+ * `status` without a task ID. The tasks are the stored records, only the active ones unless `showAll`, or
+ * copies where there is an `attention` to add: what is stored never has one.
+ */
 export function buildTaskListPayload(showAll: boolean, stateDir?: string) {
   const snap = buildSnapshot(stateDir)
-  const tasks = showAll ? snap.tasks : snap.tasks.filter((task) => isActiveStatus(task.status))
+  const listed = showAll ? snap.tasks : snap.tasks.filter((task) => isActiveStatus(task.status))
+  const tasks = listed.map((task): TaskRecord & { attention?: TaskAttention } => {
+    const attention = taskAttention(task, snap.config.language)
+    return attention ? { ...task, attention } : task
+  })
   return { counts: snap.counts, tasks, slots: snap.slots }
 }
