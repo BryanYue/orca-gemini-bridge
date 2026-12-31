@@ -111,10 +111,10 @@ test('a dialog that opens after the click: maybe sent, and the error only says w
     assert.match(task.error!, /点了发送之后，网页弹出了对话框 \[diag: /)
     assert.doesNotMatch(task.error!, /重试/)
   })
-  // One that was in the way before anything was pressed keeps its own words.
+  // One that was in the way before anything was pressed has its own words.
   await withStateSandbox(async (stateDir) => {
     const task = await bridge(stateDir, [{ dialog: true, sendFound: false }]).start()
-    assert.match(task.error!, /弹出确认\/引导对话框，请在浏览器中手动处理后重试 \[diag: /)
+    assert.match(task.error!, /^网页弹出了对话框 \[diag: /)
   })
 })
 

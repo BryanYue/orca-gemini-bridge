@@ -30,7 +30,7 @@ export function ensureGitExclude(
       updated: false,
       excludePath: null,
       reason: 'error',
-      error: stderr.trim() || 'git rev-parse 失败',
+      error: stderr.trim() || 'git rev-parse failed',
     }
   }
 

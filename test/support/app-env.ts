@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { saveConfig } from '../../src/core/config.ts'
+import { loadConfig, saveConfig } from '../../src/core/config.ts'
 import { BridgeOrchestrator } from '../../src/core/orchestrator.ts'
 import { loadSlots } from '../../src/core/store.ts'
 import type { PermissionLevel, TaskRecord } from '../../src/core/types.ts'
@@ -44,7 +44,12 @@ export function createEnv(permission: PermissionLevel, conversations: FakeConver
   app.nextTitle = TITLE
   /** A bridge process of its own, with nothing but the state directory and the window in common with the others. */
   const startProcess = () => {
-    const driver = new GeminiAppDriver({ computer: app, sleep: app.sleep, stateDir })
+    const driver = new GeminiAppDriver({
+      computer: app,
+      sleep: app.sleep,
+      stateDir,
+      language: () => loadConfig(stateDir).language,
+    })
     const orch = new BridgeOrchestrator({
       stateDir,
       now: () => app.clock,

@@ -1,7 +1,7 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { saveConfig } from '../src/core/config.ts'
 import { BridgeOrchestrator } from '../src/core/orchestrator.ts'
-import { loadTask, saveTask } from '../src/core/store.ts'
+import { bindPollerPidLocked, loadTask, saveTask } from '../src/core/store.ts'
 import type { TaskRecord } from '../src/core/types.ts'
 import type { AppDriver, WebDispatchOutput } from '../src/drivers/driver.ts'
 import * as workerMain from '../src/worker.ts'
@@ -190,18 +190,12 @@ test('English notifications hold no Chinese apart from the task name', async () 
     await send(orch, 'english cause')
     next.send = { ok: false, maybeSent: true, error: 'timed out' }
     await send(orch, 'maybe sent')
-    next.send = { ok: false, maybeSent: true, error: '返回无法解析' }
-    await send(orch, 'maybe sent, Chinese cause')
+    // An English reason may quote a title of the user's, and is shown all the same.
+    next.send = { ok: false, error: 'no conversation "中文任务名"' }
+    await send(orch, 'quotes a title')
     next.send = RUNNING
-    const lost = await send(orch, 'lost poller')
-    // What the store writes when a poller dies; that text is Chinese in every language.
-    saveTask({
-      ...loadTask(lost.id)!,
-      status: 'failed',
-      reason: 'worker_exited',
-      error: '后台轮询进程已意外退出，请检查任务目录 result.md 后决定是否追问或重试',
-      finishedAt: Date.now(),
-    })
+    const lost = await send(orch, 'no poller')
+    await bindPollerPidLocked(lost.id, lost.slotId, null)
 
     const notices = await worker.refresh()
     const byTitle = new Map(notices.map((n) => [n.title, n.body ?? '']))
@@ -210,9 +204,9 @@ test('English notifications hold no Chinese apart from the task name', async () 
     assert.equal(byTitle.get('Gemini task failed: english cause'), 'input box not found')
     const warning = 'This may already have been sent. Check Gemini first, and do not send it again right away.'
     assert.equal(byTitle.get('Gemini task failed: maybe sent'), `${warning} Cause: timed out`)
-    assert.ok(byTitle.get('Gemini task failed: maybe sent, Chinese cause')!.startsWith(warning))
-    assert.match(byTitle.get('Gemini task failed: lost poller')!, /Gemini Bridge panel.*worker_exited/)
-    for (const n of notices) assert.ok(!HAN.test(`${n.title.replace('中文任务名', '')}\n${n.body}`), JSON.stringify(n))
+    assert.equal(byTitle.get('Gemini task failed: quotes a title'), 'no conversation "中文任务名"')
+    assert.match(byTitle.get('Gemini task failed: no poller')!, /^Could not start the background poller\. /)
+    for (const n of notices) assert.ok(!HAN.test(`${n.title}\n${n.body}`.replace('中文任务名', '')), JSON.stringify(n))
     await worker.stop()
   })
 })

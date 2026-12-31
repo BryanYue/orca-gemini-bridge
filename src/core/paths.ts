@@ -59,7 +59,7 @@ export function getDoctorCachePath(stateDir?: string): string {
 export function sanitizeId(raw: string): string {
   const cleaned = raw.trim().replace(/[^a-zA-Z0-9._-]/g, '_')
   if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned.includes('..')) {
-    throw new Error(`非法 ID: ${raw}`)
+    throw new Error(`Invalid ID: ${raw}`)
   }
   return cleaned
 }

@@ -28,6 +28,7 @@ import {
 } from './handoff.ts'
 import { withLock } from './lock.ts'
 import { resolveModelAndThinking } from './model-tier.ts'
+import { reasonText, type ReasonText } from './reasons.ts'
 import { canOverflowToWeb, decideRoute, refuseAppOffMac } from './router.ts'
 import { checkDirectoryAllowed } from './security.ts'
 import {
@@ -44,7 +45,6 @@ import {
   reapDeadLeasesLocked,
   saveSlots,
   saveTask,
-  STOP_UNCONFIRMED,
 } from './store.ts'
 import { readWorkspaceState, workspaceChanged } from './workspace-state.ts'
 
@@ -151,13 +151,15 @@ function dispatchError(
 /**
  * Whether a task left the slot in `error` because Gemini may still be at work in its conversation.
  * Only the user can tell, so such a slot waits for releaseSlot(). The other cause of `error` is a
- * failed prepareAppSlots(), which another run may put right.
+ * failed prepareAppSlots(), which another run may put right. The cause is stored in the language of its time.
  */
 function isHeldForUser(slot: SlotRecord): boolean {
   const cause = slot.status === 'error' ? slot.lastError : null
   if (!cause) return false
-  return [STOP_UNCONFIRMED[slot.target], t('zh').maybeSentError(''), t('en').maybeSentError('')].some((text) =>
-    cause.startsWith(text),
+  return (['zh', 'en'] as const).some(
+    (language) =>
+      cause.startsWith(reasonText(language).stopUnconfirmed[slot.target]) ||
+      cause.startsWith(t(language).maybeSentError('')),
   )
 }
 
@@ -303,6 +305,23 @@ export class BridgeOrchestrator {
     this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
   }
 
+  /** Read whenever something is written: a task may run for longer than the setting stays the same. */
+  private get language(): BridgeLanguage {
+    return loadConfig(this.stateDir).language
+  }
+
+  private get text(): ReasonText {
+    return reasonText(this.language)
+  }
+
+  private readPreview(resultPath: string): string {
+    return readResultPreview(resultPath, undefined, this.language)
+  }
+
+  private taskNotFound(taskId: string): BridgeError {
+    return new BridgeError('task_not_found', t(this.language).workerTaskNotFound(taskId))
+  }
+
   private async acquireSlot(
     target: TargetKind,
     preferredSlotId?: string | null,
@@ -427,6 +446,43 @@ export class BridgeOrchestrator {
     )
   }
 
+  /**
+   * Asks the carrier to stop a round that ran out of time, then completes its record with how that went. The
+   * record was written before, because stopping takes seconds and a `wait` returns as soon as the task has ended.
+   */
+  private async stopTimedOut(
+    task: TaskRecord,
+    slot: SlotRecord,
+    egoServerName: string,
+    describe: (stopped: boolean) => string,
+  ): Promise<TaskRecord> {
+    let stopped = false
+    try {
+      stopped =
+        task.target === 'app'
+          ? await this.appDriver.stopTask(slot)
+          : await this.webDriver.stopTask(slot, egoServerName)
+    } catch {
+      stopped = false
+    }
+    const error = describe(stopped)
+    const ended = await withLock(
+      'slots',
+      () => {
+        appendEvent({ ts: task.finishedAt!, taskId: task.id, kind: 'task_failed', message: error }, this.stateDir)
+        const fresh = loadTask(task.id, this.stateDir)
+        // On the Web a follow-up may have begun in another slot meanwhile.
+        if (fresh?.status !== 'failed' || fresh.resultPath !== task.resultPath) return { ...task, error }
+        fresh.error = error
+        return saveTask(fresh, this.stateDir)
+      },
+      { stateDir: this.stateDir, label: `timed-out-${task.id}` },
+    )
+    const heldFor = stopped ? null : this.text.stopUnconfirmed[task.target]
+    await this.releaseSlotInternal(slot.id, task.id, heldFor, ended)
+    return ended
+  }
+
   async releaseSlot(slotId: string): Promise<SlotRecord> {
     return withLock(
       'slots',
@@ -434,7 +490,7 @@ export class BridgeOrchestrator {
         const slots = loadSlots(this.stateDir)
         const slot = slots.find((s) => s.id === slotId)
         if (!slot) {
-          throw new BridgeError('slot_not_found', `未找到槽位：${slotId}`)
+          throw new BridgeError('slot_not_found', this.text.slotNotFound(slotId))
         }
         if (slot.currentTaskId) {
           const owner = loadTask(slot.currentTaskId, this.stateDir)
@@ -444,16 +500,13 @@ export class BridgeOrchestrator {
               owner.status === 'running' ||
               owner.status === 'needs_approval')
           ) {
-            throw new BridgeError(
-              'slot_busy',
-              `槽位 ${slotId} 正被活跃任务 ${owner.id} 占用，请先停止对应任务后再释放`,
-            )
+            throw new BridgeError('slot_busy', this.text.slotInUse(slotId, owner.id))
           }
         }
         endLease(slot, this.now())
         saveSlots(slots, this.stateDir)
         appendEvent(
-          { ts: this.now(), taskId: null, kind: 'slot_updated', message: `手动释放槽位 ${slotId}` },
+          { ts: this.now(), taskId: null, kind: 'slot_updated', message: this.text.eventSlotReleased(slotId) },
           this.stateDir,
         )
         return { ...slot }
@@ -470,9 +523,9 @@ export class BridgeOrchestrator {
     const config = loadConfig(this.stateDir)
     const refused = refuseAppOffMac(config)
     if (refused) throw new BridgeError(refused.code, refused.reason)
-    const sec = checkDirectoryAllowed(options.mountDir)
+    const sec = checkDirectoryAllowed(options.mountDir, { language: config.language })
     if (!sec.allowed || !sec.canonicalDir) {
-      throw new BridgeError(sec.code, sec.reason ?? '目录校验未通过')
+      throw new BridgeError(sec.code, sec.reason ?? this.text.dirRefused)
     }
 
     const count = Math.min(config.maxAppSlots, Math.max(1, options.count ?? config.maxAppSlots))
@@ -495,9 +548,9 @@ export class BridgeOrchestrator {
         if (res && !res.ok) {
           await this.updateFreeSlot(slotId, {
             status: 'error',
-            lastError: res.error ?? '初始化槽位失败',
+            lastError: res.error ?? this.text.slotSetupFailed(),
           })
-          throw new BridgeError('prepare_slot_failed', res.error ?? `槽位 ${slotId} 初始化失败`)
+          throw new BridgeError('prepare_slot_failed', res.error ?? this.text.slotSetupFailed(slotId))
         }
         current = await this.updateFreeSlot(slotId, {
           status: 'idle',
@@ -516,7 +569,7 @@ export class BridgeOrchestrator {
   async startTask(req: DispatchRequest): Promise<TaskRecord> {
     const briefText = (req.briefText ?? '').trim()
     if (!briefText) {
-      throw new BridgeError('invalid_params', '任务内容不能为空')
+      throw new BridgeError('invalid_params', this.text.briefEmpty)
     }
 
     const config = loadConfig(this.stateDir)
@@ -536,14 +589,14 @@ export class BridgeOrchestrator {
 
     let canonicalDir: string | null = null
     if (route.target === 'app') {
-      const sec = checkDirectoryAllowed(req.projectDir ?? '')
+      const sec = checkDirectoryAllowed(req.projectDir ?? '', { language: config.language })
       if (!sec.allowed || !sec.canonicalDir) {
-        throw new BridgeError(sec.code, sec.reason ?? '目录校验未通过')
+        throw new BridgeError(sec.code, sec.reason ?? this.text.dirRefused)
       }
       canonicalDir = sec.canonicalDir
     }
 
-    const perm = resolveEffectivePermission(config.defaultPermission, req.permissionCap)
+    const perm = resolveEffectivePermission(config.defaultPermission, req.permissionCap, null, config.language)
     const resolvedTier = resolveModelAndThinking({
       workType: req.workType ?? null,
       model: req.model ?? null,
@@ -573,21 +626,17 @@ export class BridgeOrchestrator {
       }
 
       if (this.now() >= deadline) {
-        throw new BridgeError(
-          'busy',
-          `槽位全忙且等待超过 ${config.queueTimeoutSec}s，请稍后再试或调大并发槽位`,
-          { target: chosenTarget },
-        )
+        throw new BridgeError('busy', this.text.slotsFull(config.queueTimeoutSec), { target: chosenTarget })
       }
       await this.sleep(Math.min(500, Math.max(50, deadline - this.now())))
     }
 
     let savedTask: TaskRecord | null = null
     try {
-      const title = extractTaskTitle(briefText)
+      const title = extractTaskTitle(briefText) || this.text.untitledTask
       const files =
         chosenTarget === 'app' && canonicalDir && !overflowedFromApp
-          ? prepareAppTaskFiles(canonicalDir, taskId, briefText)
+          ? prepareAppTaskFiles(canonicalDir, taskId, briefText, this.language)
           : prepareWebTaskFiles(taskId, briefText, this.stateDir)
 
       const prefersOverflowWebTask =
@@ -663,7 +712,10 @@ export class BridgeOrchestrator {
           ts: now,
           taskId,
           kind: 'task_created',
-          message: `创建任务「${title}」→ ${chosenTarget}/${slot.id} (${resolvedTier.model}/${resolvedTier.thinkingLevel})`,
+          message: this.text.eventTaskCreated(
+            title,
+            `${chosenTarget}/${slot.id} (${resolvedTier.model}/${resolvedTier.thinkingLevel})`,
+          ),
         },
         this.stateDir,
       )
@@ -715,7 +767,7 @@ export class BridgeOrchestrator {
             const nowDone = this.now()
             if (!res.ok) {
               freshTask.status = 'failed'
-              freshTask.error = dispatchError(res, '向 Gemini.app 派发失败', config.language)
+              freshTask.error = dispatchError(res, this.text.sendFailed.app, this.language)
               freshTask.reason = res.maybeSent ? 'maybe_sent' : 'dispatch_failed'
               freshTask.maybeSent = Boolean(res.maybeSent)
               freshTask.finishedAt = nowDone
@@ -743,7 +795,7 @@ export class BridgeOrchestrator {
             freshSlot.updatedAt = nowDone
             saveSlots(freshSlots, this.stateDir)
             appendEvent(
-              { ts: nowDone, taskId: freshTask.id, kind: 'task_started', message: `已投递至 Gemini.app (${slot.id})` },
+              { ts: nowDone, taskId: freshTask.id, kind: 'task_started', message: this.text.eventTaskSent(slot.id) },
               this.stateDir,
             )
             return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
@@ -805,7 +857,7 @@ export class BridgeOrchestrator {
             freshTask.reason = res.maybeSent ? 'maybe_sent' : res.needsLogin ? 'needs_login' : 'dispatch_failed'
             freshTask.maybeSent = Boolean(res.maybeSent)
             if (res.notSent) freshTask.notSent = true
-            freshTask.error = dispatchError(res, '向 Gemini 网页版派发失败', config.language)
+            freshTask.error = dispatchError(res, this.text.sendFailed.web, this.language)
             freshTask.finishedAt = nowDone
             saveTask(freshTask, this.stateDir)
             endLease(freshSlot, nowDone, res.maybeSent ? freshTask.error : null)
@@ -823,7 +875,7 @@ export class BridgeOrchestrator {
 
           if (res.done && typeof res.responseText === 'string') {
             atomicWriteFile(freshTask.resultPath, `${res.responseText.trim()}\n`, 0o600)
-            freshTask.resultPreview = readResultPreview(freshTask.resultPath)
+            freshTask.resultPreview = this.readPreview(freshTask.resultPath)
             freshTask.status = 'done'
             freshTask.startedAt = now
             freshTask.finishedAt = nowDone
@@ -831,7 +883,7 @@ export class BridgeOrchestrator {
             endLease(freshSlot, nowDone)
             saveSlots(freshSlots, this.stateDir)
             appendEvent(
-              { ts: nowDone, taskId: freshTask.id, kind: 'task_done', message: `网页版任务完成：「${freshTask.title}」` },
+              { ts: nowDone, taskId: freshTask.id, kind: 'task_done', message: this.text.eventTaskDone(freshTask.title, 'web') },
               this.stateDir,
             )
             return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
@@ -879,19 +931,19 @@ export class BridgeOrchestrator {
   async startFollowup(req: FollowupRequest): Promise<TaskRecord> {
     const existing = loadTask(req.taskId, this.stateDir)
     if (!existing) {
-      throw new BridgeError('task_not_found', `未找到任务：${req.taskId}`)
+      throw this.taskNotFound(req.taskId)
     }
     if (
       existing.status === 'running' ||
       existing.status === 'needs_approval' ||
       existing.status === 'queued'
     ) {
-      throw new BridgeError('task_busy', `任务 ${req.taskId} 仍在执行或等待审批，暂不可追问`)
+      throw new BridgeError('task_busy', this.text.followupTooEarly(req.taskId))
     }
 
     const text = (req.text ?? '').trim()
     if (!text) {
-      throw new BridgeError('invalid_params', '追问内容不能为空')
+      throw new BridgeError('invalid_params', this.text.followupEmpty)
     }
 
     const config = loadConfig(this.stateDir)
@@ -899,11 +951,11 @@ export class BridgeOrchestrator {
       const refused = refuseAppOffMac(config)
       if (refused) throw new BridgeError(refused.code, refused.reason)
       if (!existing.projectDir) {
-        throw new BridgeError('invalid_state', '原任务缺少项目目录，无法追问')
+        throw new BridgeError('invalid_state', this.text.followupNoDir)
       }
-      const sec = checkDirectoryAllowed(existing.projectDir)
+      const sec = checkDirectoryAllowed(existing.projectDir, { language: config.language })
       if (!sec.allowed) {
-        throw new BridgeError(sec.code, sec.reason ?? '目录校验未通过')
+        throw new BridgeError(sec.code, sec.reason ?? this.text.dirRefused)
       }
     }
 
@@ -915,14 +967,14 @@ export class BridgeOrchestrator {
         const slots = ensureSlots(latestConfig, this.stateDir)
         const fresh = loadTask(req.taskId, this.stateDir)
         if (!fresh) {
-          throw new BridgeError('task_not_found', `未找到任务：${req.taskId}`)
+          throw this.taskNotFound(req.taskId)
         }
         if (
           fresh.status === 'running' ||
           fresh.status === 'needs_approval' ||
           fresh.status === 'queued'
         ) {
-          throw new BridgeError('task_busy', `任务 ${req.taskId} 仍在执行或等待审批，暂不可追问`)
+          throw new BridgeError('task_busy', this.text.followupTooEarly(req.taskId))
         }
 
         const isUsable = (s: SlotRecord): boolean => {
@@ -933,12 +985,17 @@ export class BridgeOrchestrator {
           return s.status === 'idle' || (fresh.target === 'app' && s.status === 'uninitialized')
         }
 
+        // A slot in `error` never frees itself, so that it is busy would be the wrong thing to say.
+        const refusal = (): BridgeError => {
+          const held = slots.some((s) => s.id === fresh.slotId && s.status === 'error')
+          const slotId = fresh.slotId ?? ''
+          return new BridgeError('busy', held ? this.text.followupSlotHeld(slotId) : this.text.followupSlotBusy(slotId))
+        }
+
         let picked: SlotRecord | undefined
         if (fresh.target === 'app' && fresh.slotId) {
           picked = slots.find((s) => s.id === fresh.slotId && isUsable(s))
-          if (!picked) {
-            throw new BridgeError('busy', `原槽位 ${fresh.slotId} 当前忙碌，请稍后再试`)
-          }
+          if (!picked) throw refusal()
         } else {
           if (fresh.slotId) {
             picked = slots.find((s) => s.id === fresh.slotId && isUsable(s))
@@ -949,9 +1006,7 @@ export class BridgeOrchestrator {
           if (!picked) {
             picked = slots.find((s) => isUsable(s))
           }
-          if (!picked) {
-            throw new BridgeError('busy', `原槽位 ${fresh.slotId ?? ''} 当前忙碌，请稍后再试`)
-          }
+          if (!picked) throw refusal()
         }
 
         const prevTaskState: TaskRecord = {
@@ -1029,7 +1084,7 @@ export class BridgeOrchestrator {
       const followupId = `fu-${activeTask.followups.length + 1}-${this.now()}`
       const files =
         activeTask.target === 'app' && activeTask.projectDir
-          ? prepareAppTaskFiles(activeTask.projectDir, `${activeTask.id}-${followupId}`, text)
+          ? prepareAppTaskFiles(activeTask.projectDir, `${activeTask.id}-${followupId}`, text, this.language)
           : prepareWebTaskFiles(`${activeTask.id}-${followupId}`, text, this.stateDir)
 
       if (activeTask.followups.length === 0 && prevResultPath) {
@@ -1114,7 +1169,7 @@ export class BridgeOrchestrator {
             if (!res.ok) {
               const nowFail = this.now()
               freshTask.status = 'failed'
-              freshTask.error = dispatchError(res, '追问投递失败', config.language)
+              freshTask.error = dispatchError(res, this.text.followupFailed.app, this.language)
               freshTask.reason = res.maybeSent ? 'maybe_sent' : 'dispatch_failed'
               freshTask.maybeSent = Boolean(res.maybeSent)
               freshTask.finishedAt = nowFail
@@ -1184,7 +1239,7 @@ export class BridgeOrchestrator {
             freshTask.reason = res.maybeSent ? 'maybe_sent' : res.needsLogin ? 'needs_login' : 'dispatch_failed'
             freshTask.maybeSent = Boolean(res.maybeSent)
             if (res.notSent) freshTask.notSent = true
-            freshTask.error = dispatchError(res, '网页版追问失败', config.language)
+            freshTask.error = dispatchError(res, this.text.followupFailed.web, this.language)
             freshTask.finishedAt = nowFu
             saveTask(freshTask, this.stateDir)
             endLease(freshSlot, nowFu, res.maybeSent ? freshTask.error : null)
@@ -1197,7 +1252,7 @@ export class BridgeOrchestrator {
 
           if (res.done && typeof res.responseText === 'string') {
             atomicWriteFile(freshTask.resultPath, `${res.responseText.trim()}\n`, 0o600)
-            freshTask.resultPreview = readResultPreview(freshTask.resultPath)
+            freshTask.resultPreview = this.readPreview(freshTask.resultPath)
             freshTask.status = 'done'
             freshTask.finishedAt = nowFu
             saveTask(freshTask, this.stateDir)
@@ -1280,7 +1335,7 @@ export class BridgeOrchestrator {
             }
             const now = this.now()
             if (existsSync(freshTask.resultPath)) {
-              freshTask.resultPreview = readResultPreview(freshTask.resultPath)
+              freshTask.resultPreview = this.readPreview(freshTask.resultPath)
             }
             freshTask.status = 'done'
             freshTask.finishedAt = now
@@ -1294,7 +1349,7 @@ export class BridgeOrchestrator {
             endLease(freshSlot, now)
             saveSlots(freshSlots, this.stateDir)
             appendEvent(
-              { ts: now, taskId, kind: 'task_done', message: `任务完成：「${freshTask.title}」` },
+              { ts: now, taskId, kind: 'task_done', message: this.text.eventTaskDone(freshTask.title, 'app') },
               this.stateDir,
             )
             return freshTask
@@ -1318,7 +1373,7 @@ export class BridgeOrchestrator {
             }
             freshTask.status = 'failed'
             freshTask.reason = 'slot_missing'
-            freshTask.error = '关联槽位不存在'
+            freshTask.error = this.text.slotMissing.app
             freshTask.finishedAt = this.now()
             saveTask(freshTask, this.stateDir)
             return freshTask
@@ -1386,7 +1441,7 @@ export class BridgeOrchestrator {
             slotsDirty = true
           }
           if (existsSync(freshTask.resultPath)) {
-            const nextPreview = readResultPreview(freshTask.resultPath)
+            const nextPreview = this.readPreview(freshTask.resultPath)
             if (nextPreview !== freshTask.resultPreview) {
               freshTask.resultPreview = nextPreview
               taskDirty = true
@@ -1398,7 +1453,7 @@ export class BridgeOrchestrator {
                 ts: now,
                 taskId,
                 kind: 'task_approval_auto_allowed',
-                message: `已按「${freshTask.permissionEffective}」自动放行：${pollRes.autoAllowedAction}`,
+                message: this.text.eventAutoAllowed(freshTask.permissionEffective, pollRes.autoAllowedAction),
               },
               this.stateDir,
             )
@@ -1448,7 +1503,7 @@ export class BridgeOrchestrator {
                   ts: now,
                   taskId,
                   kind: 'task_needs_approval',
-                  message: `等待审批：「${freshTask.title}」(${freshTask.approvalPrompt})`,
+                  message: this.text.eventNeedsApproval(freshTask.title, nextPrompt),
                 },
                 this.stateDir,
               )
@@ -1458,15 +1513,11 @@ export class BridgeOrchestrator {
           if ((pollRes.needsApproval || (lookedInside && !pollRes.reachable)) && isOverdue(freshTask, now)) {
             freshTask.status = 'failed'
             freshTask.reason = 'approval_timeout'
-            freshTask.error = `等待审批超过 ${config.approvalTimeoutMin} 分钟，已自动中止并返回已有中间进度`
-            freshTask.resultPreview = readResultPreview(freshTask.resultPath)
+            freshTask.error = this.text.approvalTimedOut(config.approvalTimeoutMin, null)
+            freshTask.resultPreview = this.readPreview(freshTask.resultPath)
             freshTask.finishedAt = now
             saveTask(freshTask, this.stateDir)
             if (slotsDirty) saveSlots(freshSlots, this.stateDir)
-            appendEvent(
-              { ts: now, taskId, kind: 'task_failed', message: freshTask.error },
-              this.stateDir,
-            )
             return { task: freshTask, stopSlot: { ...freshSlot } }
           }
 
@@ -1480,7 +1531,7 @@ export class BridgeOrchestrator {
             saveTask(freshTask, this.stateDir)
             saveSlots(freshSlots, this.stateDir)
             appendEvent(
-              { ts: now, taskId, kind: 'task_resumed', message: `审批已处理，任务继续执行` },
+              { ts: now, taskId, kind: 'task_resumed', message: this.text.eventApprovalHandled },
               this.stateDir,
             )
           } else {
@@ -1492,15 +1543,10 @@ export class BridgeOrchestrator {
         { stateDir: this.stateDir, label: `poll-commit-${taskId}` },
       )
 
-      if (outcome.stopSlot) {
-        let stopped = false
-        try {
-          stopped = await this.appDriver.stopTask(outcome.stopSlot)
-        } catch {
-          stopped = false
-        }
-        const heldFor = stopped ? null : STOP_UNCONFIRMED.app
-        await this.releaseSlotInternal(outcome.stopSlot.id, taskId, heldFor, outcome.task ?? undefined)
+      if (outcome.task && outcome.stopSlot) {
+        return this.stopTimedOut(outcome.task, outcome.stopSlot, config.egoServerName, (stopped) =>
+          this.text.approvalTimedOut(config.approvalTimeoutMin, stopped),
+        )
       }
       return outcome.task
     }
@@ -1521,7 +1567,7 @@ export class BridgeOrchestrator {
           }
           freshTask.status = 'failed'
           freshTask.reason = 'slot_missing'
-          freshTask.error = '网页槽位不存在'
+          freshTask.error = this.text.slotMissing.web
           freshTask.finishedAt = this.now()
           saveTask(freshTask, this.stateDir)
           return freshTask
@@ -1561,7 +1607,7 @@ export class BridgeOrchestrator {
         if (webRes.needsLogin) {
           freshTask.status = 'failed'
           freshTask.reason = 'needs_login'
-          freshTask.error = webRes.error ?? 'ego-browser 中的 Gemini 网页版尚未登录'
+          freshTask.error = webRes.error ?? this.text.webSignedOut
           freshTask.finishedAt = now
           saveTask(freshTask, this.stateDir)
           endLease(freshSlot, now)
@@ -1572,14 +1618,14 @@ export class BridgeOrchestrator {
           if (typeof webRes.responseText === 'string' && webRes.responseText.trim()) {
             atomicWriteFile(freshTask.resultPath, `${webRes.responseText.trim()}\n`, 0o600)
           }
-          freshTask.resultPreview = readResultPreview(freshTask.resultPath)
+          freshTask.resultPreview = this.readPreview(freshTask.resultPath)
           freshTask.status = 'done'
           freshTask.finishedAt = now
           saveTask(freshTask, this.stateDir)
           endLease(freshSlot, now)
           saveSlots(freshSlots, this.stateDir)
           appendEvent(
-            { ts: now, taskId, kind: 'task_done', message: `网页版任务完成：「${freshTask.title}」` },
+            { ts: now, taskId, kind: 'task_done', message: this.text.eventTaskDone(freshTask.title, 'web') },
             this.stateDir,
           )
           return freshTask
@@ -1603,7 +1649,7 @@ export class BridgeOrchestrator {
           const currentPartial = readResultText(freshTask.resultPath)
           if (partial !== currentPartial) {
             atomicWriteFile(freshTask.resultPath, partial, 0o600)
-            const nextPreview = readResultPreview(freshTask.resultPath)
+            const nextPreview = this.readPreview(freshTask.resultPath)
             if (nextPreview !== freshTask.resultPreview) {
               freshTask.resultPreview = nextPreview
             }
@@ -1638,7 +1684,7 @@ export class BridgeOrchestrator {
         continue
       }
       if (!task) {
-        throw new BridgeError('task_not_found', `未找到任务：${taskId}`)
+        throw this.taskNotFound(taskId)
       }
       if (initialResultPath && task.resultPath !== initialResultPath) {
         return task
@@ -1658,7 +1704,7 @@ export class BridgeOrchestrator {
           () => {
             const freshTask = loadTask(taskId, this.stateDir)
             if (!freshTask) {
-              throw new BridgeError('task_not_found', `未找到任务：${taskId}`)
+              throw this.taskNotFound(taskId)
             }
             if (
               freshTask.status === 'done' ||
@@ -1672,34 +1718,23 @@ export class BridgeOrchestrator {
               freshSlots.find((s) => s.id === freshTask.slotId && s.currentTaskId === taskId) ?? null
             freshTask.status = 'failed'
             freshTask.reason = 'timeout'
-            freshTask.error = `任务执行超过 ${timeoutMin} 分钟，已停止并返回当前进度`
-            freshTask.resultPreview = readResultPreview(freshTask.resultPath)
+            freshTask.error = this.text.taskTimedOut(timeoutMin, null)
+            freshTask.resultPreview = this.readPreview(freshTask.resultPath)
             freshTask.finishedAt = this.now()
             saveTask(freshTask, this.stateDir)
-            appendEvent(
-              { ts: this.now(), taskId, kind: 'task_failed', message: freshTask.error },
-              this.stateDir,
-            )
+            if (!ownedSlot) {
+              appendEvent(
+                { ts: freshTask.finishedAt, taskId, kind: 'task_failed', message: freshTask.error },
+                this.stateDir,
+              )
+            }
             return { task: freshTask, ownedSlot: ownedSlot ? { ...ownedSlot } : null }
           },
           { stateDir: this.stateDir, label: `poll-timeout-${taskId}` },
         )
         if (timedOut.ownedSlot) {
-          let stopped = false
-          try {
-            if (timedOut.task.target === 'app') {
-              stopped = await this.appDriver.stopTask(timedOut.ownedSlot)
-            } else {
-              stopped = await this.webDriver.stopTask(timedOut.ownedSlot, config.egoServerName)
-            }
-          } catch {
-            stopped = false
-          }
-          await this.releaseSlotInternal(
-            timedOut.ownedSlot.id,
-            taskId,
-            stopped ? null : STOP_UNCONFIRMED[timedOut.task.target],
-            timedOut.task,
+          return this.stopTimedOut(timedOut.task, timedOut.ownedSlot, config.egoServerName, (stopped) =>
+            this.text.taskTimedOut(timeoutMin, stopped),
           )
         }
         return timedOut.task
@@ -1713,7 +1748,7 @@ export class BridgeOrchestrator {
     while (true) {
       const task = loadTask(taskId, this.stateDir)
       if (!task) {
-        throw new BridgeError('task_not_found', `未找到任务：${taskId}`)
+        throw this.taskNotFound(taskId)
       }
       if (
         task.status === 'done' ||
@@ -1739,7 +1774,7 @@ export class BridgeOrchestrator {
     const load = (): TaskRecord => {
       const task = loadTask(taskId, this.stateDir)
       if (!task) {
-        throw new BridgeError('task_not_found', `未找到任务：${taskId}`)
+        throw this.taskNotFound(taskId)
       }
       return task
     }
@@ -1771,7 +1806,7 @@ export class BridgeOrchestrator {
       () => {
         const freshTask = loadTask(taskId, this.stateDir)
         if (!freshTask) {
-          throw new BridgeError('task_not_found', `未找到任务：${taskId}`)
+          throw this.taskNotFound(taskId)
         }
         if (
           freshTask.status === 'done' ||
@@ -1793,10 +1828,10 @@ export class BridgeOrchestrator {
         freshTask.status = 'cancelled'
         freshTask.reason = 'user_cancelled'
         freshTask.finishedAt = now
-        freshTask.resultPreview = readResultPreview(freshTask.resultPath)
+        freshTask.resultPreview = this.readPreview(freshTask.resultPath)
         saveTask(freshTask, this.stateDir)
         appendEvent(
-          { ts: now, taskId, kind: 'task_cancelled', message: `已中止任务：「${freshTask.title}」` },
+          { ts: now, taskId, kind: 'task_cancelled', message: this.text.eventTaskCancelled(freshTask.title) },
           this.stateDir,
         )
         return { task: freshTask, ownedSlot: ownedSlot ? { ...ownedSlot } : null }
@@ -1815,7 +1850,7 @@ export class BridgeOrchestrator {
       } catch {
         stopped = false
       }
-      const unconfirmed = stopped ? null : STOP_UNCONFIRMED[result.task.target]
+      const unconfirmed = stopped ? null : this.text.stopUnconfirmed[result.task.target]
       if (unconfirmed) {
         await withLock(
           'slots',
@@ -1845,8 +1880,8 @@ export class BridgeOrchestrator {
   }
 }
 
-export function formatTaskSummary(task: TaskRecord): string {
-  const rel = path.basename(task.projectDir ?? '') || (task.target === 'web' ? '网页版' : '')
+export function formatTaskSummary(task: TaskRecord, language: BridgeLanguage): string {
+  const rel = path.basename(task.projectDir ?? '') || (task.target === 'web' ? t(language).targetWebChat() : '')
   const tier = [task.model, task.thinkingLevel].filter(Boolean).join('/')
   return `${task.title} [${task.target}/${task.slotId ?? '-'}${tier ? ` · ${tier}` : ''}]${rel ? ` · ${rel}` : ''} -> ${task.status}`
 }

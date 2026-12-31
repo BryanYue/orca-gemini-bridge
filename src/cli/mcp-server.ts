@@ -537,9 +537,10 @@ export function createMcpHandler(options: McpHandlerOptions) {
 
 export function startStdioServer(): void {
   ensureStateDirs()
+  const language = () => loadConfig().language
   const orchestrator = new BridgeOrchestrator({
-    appDriver: new GeminiAppDriver(),
-    webDriver: new GeminiWebDriver(),
+    appDriver: new GeminiAppDriver({ language }),
+    webDriver: new GeminiWebDriver({ language }),
   })
   const handle = createMcpHandler({ orchestrator })
 
