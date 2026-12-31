@@ -26,7 +26,7 @@ import {
   reapDeadLeasesLocked,
 } from '../core/store.ts'
 import { buildTaskListPayload, buildTaskPayload } from '../core/task-payload.ts'
-import type { PermissionLevel, TargetRequest, TaskMode } from '../core/types.ts'
+import type { PermissionLevel, TargetRequest, TaskMode, TaskRecord, TaskStatus } from '../core/types.ts'
 import { GeminiAppDriver } from '../drivers/gemini-app-driver.ts'
 import { GeminiWebDriver } from '../drivers/gemini-web-driver.ts'
 import { runSetupAgent } from './setup-agent.ts'
@@ -163,6 +163,28 @@ function boolFlag(flags: Record<string, string | boolean>, key: string): boolean
   return v === true || v === 'true' || v === '1'
 }
 
+/** What `status --task-id` prints, and `wait` with it. */
+function printTask(task: TaskRecord, asJson: boolean): void {
+  if (asJson) {
+    printJson(buildTaskPayload(task, { surface: 'cli', includeResult: true }))
+    return
+  }
+  process.stdout.write(`${formatTaskSummary(task)}\n`)
+  if (task.approvalPrompt) process.stdout.write(`待审批: ${task.approvalPrompt}\n`)
+  if (task.reason === 'maybe_sent') process.stdout.write(`${task.error}\n`)
+  if (task.resultPath) process.stdout.write(`result: ${task.resultPath}\n`)
+}
+
+/** `wait` tells how the task ended; 124 is what `timeout(1)` uses, and here the task goes on. */
+const WAIT_EXIT_CODES: Record<TaskStatus, number> = {
+  done: 0,
+  failed: 1,
+  needs_approval: 3,
+  cancelled: 4,
+  queued: 124,
+  running: 124,
+}
+
 /** package.json sits two levels above both src/cli and dist/cli, and ships with every install. */
 function packageVersion(): string {
   const manifest = readFileSync(new URL('../../package.json', import.meta.url), 'utf8')
@@ -194,6 +216,10 @@ function printUsage(): void {
 
   status          查看任务状态
     [--task-id <ID>] [--all] [--json]
+
+  wait            等任务结束或需要处理后返回（不取消任务，Ctrl-C 也不影响后台）
+    --task-id <ID> [--wait-seconds <秒>] [--json]（不传 --wait-seconds 一直等）
+    退出码: 0 完成 · 1 失败或出错 · 2 参数错误 · 3 待审批 · 4 已取消 · 124 到时间仍在执行
 
   cancel          中止任务并释放槽位
     --task-id <ID> [--json]
@@ -530,14 +556,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
         if (!task) {
           throw new BridgeError('task_not_found', `未找到任务：${taskId}`)
         }
-        if (asJson) {
-          printJson(buildTaskPayload(task, { surface: 'cli', includeResult: true }))
-        } else {
-          process.stdout.write(`${formatTaskSummary(task)}\n`)
-          if (task.approvalPrompt) process.stdout.write(`待审批: ${task.approvalPrompt}\n`)
-          if (task.reason === 'maybe_sent') process.stdout.write(`${task.error}\n`)
-          if (task.resultPath) process.stdout.write(`result: ${task.resultPath}\n`)
-        }
+        printTask(task, asJson)
         return 0
       }
 
@@ -553,6 +572,19 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
         }
       }
       return 0
+    }
+
+    if (cmd === 'wait') {
+      const taskId = strFlag(flags, 'task-id')
+      if (!taskId) throw new BridgeError('invalid_params', t(loadConfig().language).waitNeedsTaskId)
+      const raw = strFlag(flags, 'wait-seconds')
+      const waitSeconds = raw === undefined ? undefined : Number(raw)
+      if (waitSeconds !== undefined && !(Number.isFinite(waitSeconds) && waitSeconds > 0)) {
+        throw new BridgeError('invalid_params', t(loadConfig().language).waitBadSeconds(raw!))
+      }
+      const task = await orch.waitForRound(taskId, waitSeconds)
+      printTask(task, asJson)
+      return WAIT_EXIT_CODES[task.status]
     }
 
     if (cmd === 'cancel') {

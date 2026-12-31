@@ -41,10 +41,17 @@ import {
   loadTask,
   loadTasks,
   reapDeadLeases,
+  reapDeadLeasesLocked,
   saveSlots,
   saveTask,
   STOP_UNCONFIRMED,
 } from './store.ts'
+
+/**
+ * How often a wait looks for a dead poller. It takes the slots lock, which every running task's own poller
+ * takes each 2 s, so 5 s adds little per waiter; and against tasks that run for minutes, 5 s late is nothing.
+ */
+const REAP_INTERVAL_MS = 5000
 
 export class BridgeError extends Error {
   readonly code: string
@@ -1685,6 +1692,40 @@ export class BridgeOrchestrator {
         return task
       }
       await this.sleep(Math.min(250, Math.max(25, deadline - this.now())))
+    }
+  }
+
+  /**
+   * Waits until the current round of a task ends or asks for approval. Without `waitSeconds` there is no
+   * limit of its own: every task has a timeout. Unlike waitForTask, it notices a poller that died (which is
+   * the only thing it changes, as `status` does) and refuses to report a later round in place of this one.
+   */
+  async waitForRound(taskId: string, waitSeconds = Infinity): Promise<TaskRecord> {
+    const load = (): TaskRecord => {
+      const task = loadTask(taskId, this.stateDir)
+      if (!task) {
+        throw new BridgeError('task_not_found', `未找到任务：${taskId}`)
+      }
+      return task
+    }
+    // Every round has a result file of its own.
+    const { resultPath } = load()
+    const deadline = this.now() + waitSeconds * 1000
+    let nextReap = this.now()
+    while (true) {
+      // Also before giving up, so that what is returned then is as fresh as `status`.
+      if (this.now() >= nextReap || this.now() >= deadline) {
+        await reapDeadLeasesLocked(this.stateDir)
+        nextReap = this.now() + REAP_INTERVAL_MS
+      }
+      const task = load()
+      if (task.resultPath !== resultPath) {
+        throw new BridgeError('new_round', t(loadConfig(this.stateDir).language).waitNewRound(resultPath))
+      }
+      if ((task.status !== 'queued' && task.status !== 'running') || this.now() >= deadline) {
+        return task
+      }
+      await this.sleep(Math.min(250, deadline - this.now()))
     }
   }
 

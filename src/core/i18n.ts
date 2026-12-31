@@ -199,6 +199,12 @@ export interface UiStrings {
   maybeSentError: (cause: string) => string
   prepareSkippedHeld: (slotId: string) => string
 
+  // `wait`, and `status` with wait_seconds
+  waitNewRound: (resultPath: string) => string
+  waitNeedsTaskId: string
+  waitBadSeconds: (value: string) => string
+  statusWaitNeedsTaskId: string
+
   // A missing ego-browser: doctor uses the first two, a task that cannot start it uses all three.
   egoBrowserNotFound: string
   installEgoLite: string
@@ -425,6 +431,11 @@ const ZH_STRINGS: UiStrings = {
   maybeSentError: (cause) => `可能已经发出，请先到 Gemini 里看一眼，不要直接重派。原因：${cause}`,
   prepareSkippedHeld: (slotId) =>
     `${slotId}: error，已跳过：不确定 Gemini 是否还在这条对话里运行。请先到 Gemini 里看一眼，确认停下后运行 orca-gemini-bridge slots --release ${slotId}`,
+  waitNewRound: (resultPath) =>
+    `这个任务已开始新一轮追问，原来等的那一轮不再跟踪；要跟踪新一轮请重新等待。原来那一轮的结果文件：${resultPath}`,
+  waitNeedsTaskId: 'wait 需要 --task-id',
+  waitBadSeconds: (value) => `非法 wait-seconds: ${value}（需为正数；不传则一直等）`,
+  statusWaitNeedsTaskId: '参数 wait_seconds 需要同时传 task_id',
   egoBrowserNotFound: EGO_ZH.notFound,
   installEgoLite: EGO_ZH.install,
   egoBrowserMissing: `${EGO_ZH.notFound}。${EGO_ZH.install}再运行 orca-gemini-bridge doctor 查看详情。`,
@@ -654,6 +665,11 @@ const EN_STRINGS: UiStrings = {
     `This may already have been sent. Check Gemini first, and do not send it again right away. Cause: ${cause}`,
   prepareSkippedHeld: (slotId) =>
     `${slotId}: error, skipped: Gemini may still be running in this conversation. Check Gemini first. Once it has stopped, run orca-gemini-bridge slots --release ${slotId}`,
+  waitNewRound: (resultPath) =>
+    `A new follow-up round of this task has started, so the round you were waiting for is no longer followed; wait again to follow the new one. Result file of the earlier round: ${resultPath}`,
+  waitNeedsTaskId: 'wait requires --task-id',
+  waitBadSeconds: (value) => `Invalid wait-seconds: ${value} (must be a positive number; omit it to wait without a limit)`,
+  statusWaitNeedsTaskId: 'wait_seconds requires task_id',
   egoBrowserNotFound: EGO_EN.notFound,
   installEgoLite: EGO_EN.install,
   egoBrowserMissing: `${EGO_EN.notFound}. ${EGO_EN.install} Run orca-gemini-bridge doctor for details.`,

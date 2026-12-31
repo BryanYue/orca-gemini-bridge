@@ -121,7 +121,7 @@ The MCP server has four tools: `dispatch`, `followup`, `status` and `cancel`. `s
 
 It edits only its own entry and checks every file before writing any. If one cannot be edited safely, it writes nothing and prints a snippet to paste. A failed write restores all of them. Before changing an existing file for the first time, it keeps a private copy next to it. `--uninstall` removes the entry; the shared Skill in `~/.agents/skills` stays. Orca's own profiles are never touched.
 
-Over MCP, `dispatch` and `followup` wait 45 seconds by default, then return `running` with a `task_id`. A task that needs approval returns at once as `needs_approval`.
+Over MCP, `dispatch` and `followup` wait 45 seconds by default, then return `running` with a `task_id`. A task that needs approval returns at once as `needs_approval`. To wait for the result, call `status` with `task_id` and `wait_seconds` (at most 160) instead of asking over and over.
 
 ## Orca plugin (optional)
 
@@ -174,6 +174,9 @@ orca-gemini-bridge dispatch --brief task.md --dir /path/to/repo --target app --j
 # Follow up on a finished task
 orca-gemini-bridge followup --task-id <task_id> --text "Compare edge cases" --json
 
+# Wait until a task is done or needs you
+orca-gemini-bridge wait --task-id <task_id> --json
+
 # Look and clean up
 orca-gemini-bridge status --json
 orca-gemini-bridge status --all --json
@@ -185,7 +188,18 @@ orca-gemini-bridge prune --dry-run --json
 orca-gemini-bridge --version
 ```
 
-`dispatch --background` skips only the wait after submission: the command still waits for a free slot (up to 60 seconds by default) and sends the brief before it returns. `--wait-seconds` defaults to 120, at most 160. `orca-gemini-bridge --help` lists every option.
+`dispatch --background` skips only the wait after submission: the command still waits for a free slot (up to 60 seconds by default) and sends the brief before it returns. For `dispatch` and `followup`, `--wait-seconds` defaults to 120, at most 160. `orca-gemini-bridge --help` lists every option.
+
+`wait` prints what `status --task-id` prints and returns when the task ends or needs approval. It has no limit unless you pass `--wait-seconds`, and it never cancels the task: running out of time or pressing Ctrl-C leaves it running. It follows the round that was current when it started; if a follow-up starts another one, it exits 1.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Done |
+| 1 | Failed, or the command itself could not do its job (unknown task, a new round started) |
+| 2 | Invalid parameters |
+| 3 | Waiting for your approval |
+| 4 | Cancelled |
+| 124 | `--wait-seconds` ran out; the task is still going |
 
 ## How it behaves
 
