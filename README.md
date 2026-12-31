@@ -54,7 +54,8 @@ Coding Agents (Claude Code / Codex CLI / Antigravity / Terminal)
 - **Permission levels**
   - `ask` (default: the bridge clicks no confirmation card; you approve each one).
   - `safe_auto` (opt-in): clicks Allow on read/edit tool cards, matched by tool name without path parsing; on folder-access cards whose folder name matches the task directory; and Continue on the "backup can't be completed" card, so the change proceeds without a backup.
-  - `full_access` (opt-in, high risk): clicks every recognised confirmation card, including command, network, and delete tools. The code does not restrict directories, so use it only with trusted ones.
+  - `full_access` (opt-in, high risk): clicks every tool, folder-access, and backup card, including command, network, and delete tools. The code does not restrict directories, so use it only with trusted ones.
+  - Any other card with Allow and Cancel is left to you at every level. The task shows as waiting for approval, with the text of the card.
   - These levels only decide which cards the bridge clicks. They are not a sandbox: the bridge cannot limit what Gemini.app reads or writes, and App tasks have no read-only mode.
   - The per-task `permission_cap` can only lower the level. An agent that can run shell commands can still change the global default with `gemini-bridge config --set-permission`.
   - A follow-up never runs at a higher level than the round before it, even if you have raised the default or pass a higher `permission_cap`. Dispatch a new task to use a higher level.

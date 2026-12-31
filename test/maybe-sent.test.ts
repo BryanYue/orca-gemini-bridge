@@ -127,7 +127,7 @@ for (const language of ['zh', 'en'] as const) {
           const orch = new BridgeOrchestrator({
             stateDir,
             sleep: async () => {},
-            appDriver: new GeminiAppDriver({ computer: app, sleep: async () => {}, stateDir }),
+            appDriver: new GeminiAppDriver({ computer: app, sleep: app.sleep, stateDir }),
             webDriver: new GeminiWebDriver(),
           })
           const start = () => orch.startTask({ briefText: '任务', projectDir, target: 'app' })

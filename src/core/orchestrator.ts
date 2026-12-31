@@ -164,7 +164,7 @@ const DANGEROUS_TOOL_PATTERNS: readonly RegExp[] = [
 
 export function evaluateConfirmationPolicy(
   permission: PermissionLevel,
-  kind: 'backup_continue' | 'folder_access' | 'tool_confirmation',
+  kind: 'backup_continue' | 'folder_access' | 'tool_confirmation' | 'unknown',
   toolName: string | null,
   allowedFolderName?: string | readonly string[] | null,
   lang: BridgeLanguage = 'zh',
@@ -176,6 +176,16 @@ export function evaluateConfirmationPolicy(
       reason: isEn
         ? 'Permission is set to Ask; paused for manual approval'
         : '当前权限为「请求批准」，已暂停等待人工确认',
+    }
+  }
+
+  // Before Full Access: nobody can agree in advance to a question the bridge does not know.
+  if (kind === 'unknown') {
+    return {
+      allow: false,
+      reason: isEn
+        ? 'Unknown kind of confirmation card; paused for manual approval at every permission level'
+        : '不认识的确认弹窗，任何权限下都暂停等待人工确认',
     }
   }
 
