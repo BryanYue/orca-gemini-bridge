@@ -1,3 +1,4 @@
+import type { CommandInfo } from './command-check.ts'
 import type { BridgeLanguage } from './i18n.ts'
 import type { GeminiModel, ThinkingLevel, WebMode, WorkType } from './model-tier.ts'
 
@@ -140,7 +141,32 @@ export interface DoctorCheckItem {
   steps: string[]
 }
 
+export type CarrierReasonCode =
+  | 'linux_unsupported'
+  | 'web_disabled'
+  | 'no_ego_browser'
+  | 'not_macos'
+  | 'not_installed'
+  | 'orca_computer_unavailable'
+  | 'no_connected_folder'
+  | 'all_slots_error'
+
+export interface DoctorCarrier {
+  /** Its prerequisites are present. Web sign-in cannot be checked, see `note`. */
+  usable: boolean
+  readySlots: number
+  maxSlots: number
+  reasonCode: CarrierReasonCode | null
+  reason: string | null
+  note: string | null
+}
+
 export interface DoctorReport {
+  /** Null: not checked (`--target`). Absent in a doctor.json written before 0.2.0. */
+  carriers?: { web: DoctorCarrier | null; app: DoctorCarrier | null }
+  /** Set on a one-sided check, which is never cached. */
+  target?: TargetKind
+  commands?: CommandInfo[]
   checkedAt: number
   ok: boolean
   items: DoctorCheckItem[]

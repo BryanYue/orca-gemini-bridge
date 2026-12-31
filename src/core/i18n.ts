@@ -432,8 +432,8 @@ const ZH_STRINGS: UiStrings = {
   workerOpenPanelFailed: (err) => `未能打开「Gemini 任务」面板：${err}（请确认已打开任意工作区）`,
   workerOpenPanelSummary: (ab, at, wb, wt, p) =>
     `Gemini Bridge：App ${ab}/${at} · Web ${wb}/${wt} · 待审批 ${p}`,
-  workerDoctorOk: '环境自检通过',
-  workerDoctorWarn: '环境自检发现待处理项，请在侧边栏查看',
+  workerDoctorOk: '环境自检：网页版或 Gemini.app 至少一个可用（未检查网页登录），各项详情见侧边栏',
+  workerDoctorWarn: '环境自检：网页版和 Gemini.app 都不可用，请在侧边栏查看原因',
   workerFocusOk: '已切到 Gemini.app',
   workerFocusFailed: (err) => `切换失败：${err}`,
 }
@@ -652,8 +652,8 @@ const EN_STRINGS: UiStrings = {
     `Failed to open "Gemini Tasks" panel: ${err} (ensure a workspace is open)`,
   workerOpenPanelSummary: (ab, at, wb, wt, p) =>
     `Gemini Bridge: App ${ab}/${at} · Web ${wb}/${wt} · Pending ${p}`,
-  workerDoctorOk: 'Environment check passed',
-  workerDoctorWarn: 'Environment check found items needing attention; see sidebar panel',
+  workerDoctorOk: 'Environment check: Gemini Web or Gemini.app is usable (web sign-in not checked); see sidebar panel',
+  workerDoctorWarn: 'Environment check: neither Gemini Web nor Gemini.app is usable; see sidebar panel',
   workerFocusOk: 'Switched to Gemini.app',
   workerFocusFailed: (err) => `Switch failed: ${err}`,
 }
