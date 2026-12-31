@@ -2,193 +2,263 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-> **Unofficial Community Plugin**: This project is an independent, unofficial tool and is **not** affiliated with, endorsed by, or sponsored by Google. "Gemini" and "Gemini.app" are trademarks of Google LLC.
+> **Unofficial community project.** It is not affiliated with, endorsed by, or sponsored by Google. "Gemini" and "Gemini.app" are trademarks of Google LLC.
 
-A local bridge that connects **Gemini Web** (via `ego-browser`) and **Gemini.app Task mode** (macOS, via `orca computer`) to a **CLI**, a **stdio MCP server**, and an **Orca right-sidebar plugin**.
+Hand a task from Claude Code, Codex, Antigravity or your terminal to the Gemini you already subscribe to. The bridge drives Gemini on the web, or Task mode in Gemini.app on macOS, in the background and saves the answer as Markdown. It comes as a CLI, a stdio MCP server and an optional Orca plugin.
 
-## Why This Exists
+**The problem it solves:** your coding agent does the work while your Gemini subscription sits idle, and copying text between the two breaks your flow. Send reviews, research and small, well-scoped tasks across instead.
 
-Many developers already pay for Gemini Web / desktop subscriptions while doing most coding inside **Claude Code**, **Codex CLI**, or **Antigravity**. Copy-pasting tasks into Gemini interrupts flow, while unofficial API proxies carry account and compliance risks.
+Read [when not to use it](#when-to-use-it-and-when-not-to) and [whether it can change your files](#will-it-change-my-files).
 
-`orca-gemini-bridge` sends well-scoped research, reviews, and small local tasks to the official Gemini UIs and drives them in the background. The bridge brings Gemini.app to the front only when you ask it to (the **Open Gemini to Approve** button or the focus command). With the Orca plugin installed, the right sidebar shows slots and progress. Results are saved as Markdown: the calling agent gets them from the dispatch call if the task finishes in time, otherwise by calling `status`.
+## Install
 
-## Architecture
+You need:
 
-```text
-Coding Agents (Claude Code / Codex CLI / Antigravity / Terminal)
-              │
-              ▼
-  gemini-bridge CLI  /  gemini-bridge-mcp (stdio MCP)
-              │
-              ▼
-  Orchestrator (routing · 5+5 slot locks · permission levels)
-   ├── .gemini-bridge/<task_id>/{brief.md,result.md}  (App tasks; git info/exclude)
-   ├── ~/.local/state/gemini-bridge/  (tasks, task-files, slots, events.jsonl)
-   │
-   ├──► GeminiWebDriver   ──► ego-browser (gemini.google.com)
-   ├──► GeminiAppDriver   ──► orca computer (Gemini.app Task mode, macOS)
-   └──► Orca Plugin UI    ──► Right-sidebar panel, status bar & approval notifications
-```
-
-## Core Features
-
-- **Dual-carrier routing**
-  - Without `--dir`, tasks go to **Gemini Web** (`readonly_text` or `web_task`). The Web never reads or writes your local files.
-  - Web `code` / `review` tasks (no `--dir`, or `target=web`) default to Gemini Web **Task mode** (`web_task`) when `mode` is omitted (explicit `mode: "readonly_text"` stays in plain chat).
-  - With `--dir`, automatic routing picks **Gemini.app** Task mode unless `mode` is `readonly_text` or `web_task`. The App route needs macOS: elsewhere anything that would use the App fails with `app_unsupported`, also with `--allow-web-fallback`. If the Web carrier is disabled, `--dir` with `readonly_text` fails with `web_disabled`; it is not sent to the App, which can write files.
-  - There is no automatic failover between App and Web. The one exception: an auto-routed `--dir` task whose App slots are all busy moves to the Web only if the caller passes `--allow-web-fallback` (MCP `allow_web_fallback: true`) and the web overflow setting is on. An explicit `target=app` never overflows. An overflowed task gets the brief text only.
-- **Markdown-preserving Web extraction & streaming**
-  - Extracts structured Markdown directly from the Gemini Web DOM — preserving GFM tables (`| --- |`), fenced code blocks with language tags, 4-space indentation, headings, nested lists, inline code, bold/italic, and links while stripping copy/export UI buttons.
-  - Cleans accessible mode-picker labels (e.g. `appliedModeLabel: "Helium 中"`).
-  - Writes incremental Gemini Web output to `result.md` during `running` (the live view switches from waiting to live output and reloads up to the first 64 KB, cutting on UTF-8 character boundaries).
-  - Pages large completed files by byte range (36 KB per page, 200 KB sliding window, fenced code blocks balanced across pages) and exports up to `10 MiB`.
-- **Model tiers (Gemini Web only)**
-  - Canonical tiers: `auto` / `fast` / `thinking` / `pro` (with backwards-compatible aliases `flash` / `helium` / `carbon` / `neon`).
-  - `work_type` presets: `extract` (`fast`/`medium`), `implement` (`fast`/`high`), `code` (`pro`/`xhigh`), `review` (`pro`/`xhigh`; on the Web `xhigh` selects the `High` / `高` menu option).
-  - Switching is best-effort: if a menu option is not found, the task still runs with the page's current setting. Check `applied_mode_label`.
-  - **Gemini.app ignores `model`, `effort`, and `work_type`**: the task record keeps them, but the bridge does not change anything in the App.
-  - Optional `modelMenuKeywords` setting (e.g. `fast=Flash,thinking=Thinking,pro=Pro`) for regional or preview UI labels.
-- **Multi-slot concurrency & local handoff**
-  - Default **5 App slots + 5 Web slots** (each configurable `1–10` in Orca Settings), backed by file locks, slot leases, and dead-lease reaping.
-  - App tasks keep their handoff in `.gemini-bridge/<task_id>/{brief.md,result.md}` inside the project and add `.gemini-bridge/` to `.git/info/exclude` (worktree-aware), so these files do not show in `git status` and `.gitignore` is not modified. Web tasks keep theirs in the state directory.
-- **Permission levels**
-  - `ask` (default: the bridge clicks no confirmation card; you approve each one).
-  - `safe_auto` (opt-in): clicks Allow on read/edit tool cards, matched by tool name without path parsing; on folder-access cards whose folder name matches the task directory; and Continue on the "backup can't be completed" card, so the change proceeds without a backup.
-  - `full_access` (opt-in, high risk): clicks every tool, folder-access, and backup card, including command, network, and delete tools. The code does not restrict directories, so use it only with trusted ones.
-  - Any other card with Allow and Cancel is left to you at every level. The task shows as waiting for approval, with the text of the card.
-  - These levels only decide which cards the bridge clicks. They are not a sandbox: the bridge cannot limit what Gemini.app reads or writes, and App tasks have no read-only mode.
-  - The per-task `permission_cap` can only lower the level. An agent that can run shell commands can still change the global default with `gemini-bridge config --set-permission`.
-  - A follow-up never runs at a higher level than the round before it, even if you have raised the default or pass a higher `permission_cap`. Dispatch a new task to use a higher level.
-  - Folder-access matching compares the folder name only, not the full path.
-  - Refuses `~/.orca/bots/` as a `target=app` directory (including via symlinks).
-  - Cancelling a `needs_approval` task denies the confirmation dialog first and then clicks Stop if generation resumes.
-  - If you cancel a task, or it times out, and the bridge cannot confirm that Gemini.app stopped, the slot stays in `error`. Check the conversation, then release the slot in the panel or with `gemini-bridge slots --release <slot_id>`. `prepare-slots` skips the slot until then.
-- **Orca right-sidebar status & caller jump**
-  - Clicking the status bar item (`Gemini 空闲` / `运行中` / `待审批`) opens the right-sidebar panel directly.
-  - Notifications are sent only when a task needs approval. Completion and failure send none.
-  - Shows **process RSS memory** (`Gemini.app`, `ego-browser`, MCP server instances, pollers) and **disk usage** (`tasks/`, `task-files/`, `events.jsonl` rotation bar with percentage, project `.gemini-bridge/`), sampled when the panel loads or you press refresh.
-  - Captures originating caller metadata and jumps back via `terminal.focus` (terminals), `orca bot chats open --focus` (Orca bot branch chats), or `workspace.open` (other chat sessions, labeled **打开所在工作区**).
-  - Supports expandable finished task list (`12/N`), dismissible feedback bar, result preview/full streaming, open in editor/file manager, copy path, chunked streaming `files.saveAs` export, and bilingual UI (`zh` default + one-click `EN` switch).
-- **Retention & rotation**
-  - While the Orca plugin is running, it prunes every 6 hours: finished tasks older than 14 days or beyond 200 entries are removed together with their result folders (`task-files/`, project `.gemini-bridge/`). Active tasks are kept. Without the plugin, run `gemini-bridge prune [--dry-run]`.
-  - `events.jsonl` rotates at `5 MiB`.
-
-## Requirements
-
-- **Node.js** `>= 20.10.0` (builds `dist/` via `npm run build` for Node 20/22 LTS; Node `>= 22.18` can also run `.ts` directly).
-- **Platforms**: macOS. Windows is experimental and unverified. Linux is not supported for now (`ego-browser` has no official Linux build).
-- **Gemini Web mode**: `ego-browser` (`ego lite`) signed in to `https://gemini.google.com/app`.
-- **Gemini.app Task mode** (macOS only, optional): macOS 15+ Apple Silicon, official `Gemini.app`, and **Orca** (`>= 1.4.276`) with Accessibility permission for `orca computer`.
-- `gemini-bridge doctor` judges Gemini Web and `Gemini.app` separately and passes (exit 0) if either one is usable; `--target web|app` checks one side. Without `ego-browser` the Web carrier has 0 slots. It cannot check whether the browser is signed in to Gemini, so a pass does not prove that a Web task will run.
-
-## Quick Start
-
-### 1. Install CLI & MCP Server
+- Node.js 20.10 or later.
+- [ego lite](https://github.com/citrolabs/ego-lite), which provides `ego-browser`. Install it, open it and sign in to <https://gemini.google.com/app> in it. Gemini.app tasks [need more](#platforms).
 
 ```bash
-git clone https://github.com/BryanYue/orca-gemini-bridge.git
-cd orca-gemini-bridge
-npm install
-npm run build
-node scripts/install.mjs   # creates symlinks in ~/.local/bin (ensure it is in PATH)
-gemini-bridge doctor
-```
-
-### 2. Wire Standalone Coding Agents (MCP + Skill)
-
-When installed as an Orca plugin and approved, Orca registers `gemini-bridge` MCP from `orca-plugin.json` (`contributes.mcpServers`). Use `setup-agent` only for standalone CLIs outside Orca.
-
-Preview changes first (writes nothing and shows only the entry it would add):
-
-```bash
+npm install -g orca-gemini-bridge
+gemini-bridge config --set-language en   # output is Chinese by default
 gemini-bridge setup-agent --agent all --dry-run
 ```
 
-Apply when ready (`antigravity`, `codex`, `claude`, or `all`, which skips tools without a config file):
+The dry run writes nothing and shows what would be added for Claude Code, Codex and Antigravity. If it looks right, run it again without `--dry-run` and check your setup:
 
 ```bash
 gemini-bridge setup-agent --agent all
+gemini-bridge doctor
 ```
 
-It changes only its own entry and checks every file before writing any. If one cannot be edited safely, it writes nothing and prints a snippet to paste. If a write fails, it restores all of them. The first time it changes a file, it keeps a copy next to it as `<file>.gemini-bridge-backup-<time>` (`0600`) and never overwrites that copy. It updates:
-- **Antigravity**: `~/.gemini/config/mcp_config.json` + `~/.agents/skills/gemini-bridge`
-- **Codex CLI**: `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`) + `~/.agents/skills/gemini-bridge`
-- **Claude Code**: `~/.claude.json`, `~/.claude/.claude.json` (if present) + `~/.claude/skills/gemini-bridge`; with `CLAUDE_CONFIG_DIR` set, `.claude.json` and `skills/` in that directory instead
-- **Cursor**: nothing is written; `--agent cursor` prints the snippet for `~/.cursor/mcp.json`
+- Install globally first. `setup-agent` refuses to run through `npx`, whose temporary directory can disappear.
+- `all` skips a tool that has no config file yet. Name the tool, for example `--agent codex`, to create one.
+- Start a new session in your agent so that it loads the server.
+- The language setting covers `doctor`, `setup-agent` and routing errors; `--help` and some messages stay in Chinese.
 
-`--uninstall` removes the entry. The shared Skill in `~/.agents/skills` stays because several tools read it. Orca's own profiles are never touched. `node scripts/setup-hosts.mjs` still works and does the same.
+## Run your first task
 
-### 3. Install Orca Plugin (Optional)
+With ego lite running and signed in:
 
-> **Prerequisite**: Orca loads `gemini-bridge-mcp` from `PATH`. Before installing the plugin from GitHub, complete step 1 (`npm install && npm run build && node scripts/install.mjs`) and confirm that `gemini-bridge doctor` finds the `gemini-bridge-mcp` entry.
+```bash
+gemini-bridge dispatch --brief-text "Explain the difference between TCP and UDP in three sentences." --target web --mode readonly_text --json
+```
 
-From GitHub:
+This opens a plain chat on Gemini Web. It sends your sentence, with a short instruction the bridge appends, and reads or writes none of your files. It usually takes 1–3 minutes.
+
+The command waits up to 120 seconds. With `"status": "done"`, the answer is in `result`. With `"status": "running"`, do not send it again. Fetch it with the `task_id` from the output:
+
+```bash
+gemini-bridge status --task-id <task_id> --json
+```
+
+The answer is also saved as a Markdown file, at the `result_path` shown in the output.
+
+## When to use it, and when not to
+
+| Your situation | What to use |
+|---|---|
+| You want a review, research or a second opinion from your Gemini subscription without leaving your agent or terminal | This bridge (Gemini Web) |
+| A small, clearly scoped task in a local folder on a Mac that meets the [requirements](#platforms), and you can approve its cards | This bridge (Gemini.app) |
+| A coding agent in your terminal that runs on your Google AI plan | Google's [Antigravity CLI](https://antigravity.google/product/antigravity-cli), which also has a [headless mode](https://antigravity.google/docs/cli/headless/) |
+| A server, CI, production code, Linux, or a documented programmatic interface | The [Gemini API](https://aistudio.google.com/docs) |
+| Work that needs shell commands, secrets or a large multi-file refactor, or a change that takes seconds | Your main coding agent |
+| Your data or your organization's rules do not allow automating these apps | Do not use this bridge |
+
+## Will it change my files?
+
+| Route | Reads your project | Writes your project |
+|---|---|---|
+| Gemini Web | No | No. The answer is saved in the bridge's state directory. |
+| Gemini.app (`--dir`) | Yes | **Yes.** Gemini.app works inside that folder. |
+
+- A `dispatch` with `--dir` and no `--mode` goes to Gemini.app. With `--mode readonly_text` it goes to the Web, which gets only your brief, so paste in what it needs.
+- App tasks keep `brief.md` and `result.md` in `.gemini-bridge/<task_id>/` inside the project. The bridge adds that folder to `.git/info/exclude`, not to `.gitignore`.
+- Review `git diff` after an App task.
+
+The permission level decides which Gemini.app confirmation cards the bridge clicks for you:
+
+| Level | What the bridge clicks |
+|---|---|
+| `ask` (default) | Nothing. You answer each card in Gemini.app; until then the task shows `needs_approval`. |
+| `safe_auto` (opt-in) | Allow on read and edit tool cards, matched by tool name only; folder-access cards whose folder name equals the task folder's name; Continue when a backup cannot be made, so the change goes ahead without one. |
+| `full_access` (opt-in, high risk) | Every tool, folder-access and backup card, including commands, network and delete. Directories are not restricted by the code. |
+
+**These levels are not a sandbox.** The bridge cannot limit what Gemini.app reads or writes, and `ask` does not make the app ask before every change. A card the bridge does not recognize is left to you at every level.
+
+- `--permission-cap <level>` can only lower the level for one task, and a follow-up never runs higher than the round before it.
+- An agent that can run shell commands can still change the default with `gemini-bridge config --set-permission <level>`.
+- The bridge refuses `~/.orca/bots/` as an App directory, including through symlinks.
+
+## Platforms
+
+| | Gemini Web | Gemini.app |
+|---|---|---|
+| macOS | Supported | Supported on macOS 15+ with Apple silicon |
+| Windows | Experimental, unverified | Not available |
+| Linux | Not supported for now | Not available |
+| Needs | Node.js 20.10+; ego lite signed in to Gemini | [Gemini.app](https://support.google.com/gemini/answer/17011627) (macOS 15+, Apple silicon); [Orca](https://github.com/stablyai/orca) 1.4.276+ with Accessibility permission; the project folder connected in Gemini.app |
+
+To connect a folder, open Gemini.app settings (⌘,) and go to Tasks → Connected Folders.
+
+`ego-browser` has no official Linux build: ego lite lists Linux on its roadmap. It does publish a Windows build, but this bridge has not been run on a real Windows machine. Off macOS, anything that needs the App fails with `app_unsupported`.
+
+`gemini-bridge doctor` judges the two carriers separately and passes (exit 0) if either one is usable; `--target web|app` checks one. It cannot tell whether the browser is signed in, so a pass does not prove that a Web task will run.
+
+## Use it from your agent
+
+After `setup-agent`, ask in plain words, for example: "Send this plan to Gemini with gemini-bridge and summarize the review."
+
+The MCP server has four tools: `dispatch`, `followup`, `status` and `cancel`. `setup-agent` registers the server and a Skill:
+
+| `--agent` | Files it changes |
+|---|---|
+| `claude` | `~/.claude.json`, `~/.claude/.claude.json` if present, `~/.claude/skills/gemini-bridge`. With `CLAUDE_CONFIG_DIR` set, the files in that directory instead. |
+| `codex` | `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`), `~/.agents/skills/gemini-bridge` |
+| `antigravity` | `~/.gemini/config/mcp_config.json`, `~/.agents/skills/gemini-bridge` |
+| `cursor` | Nothing. It prints a snippet for `~/.cursor/mcp.json`. |
+
+It edits only its own entry and checks every file before writing any. If one cannot be edited safely, it writes nothing and prints a snippet to paste. A failed write restores all of them. Before changing an existing file for the first time, it keeps a private copy next to it. `--uninstall` removes the entry; the shared Skill in `~/.agents/skills` stays. Orca's own profiles are never touched.
+
+Over MCP, `dispatch` and `followup` wait 45 seconds by default, then return `running` with a `task_id`. A task that needs approval returns at once as `needs_approval`.
+
+## Orca plugin (optional)
+
+The plugin adds a right-sidebar panel with slots, progress, results and an approval button.
+
+**Installing the plugin alone is not enough.** Orca starts the plugin's MCP server as `orca-gemini-bridge-mcp`, looked up on `PATH` with no fallback to the old name, so install the npm package too. If the command is missing, `doctor` and the panel show how to install it, and the panel has a **Copy Install Command** button. If you already ran `setup-agent` for a tool, that tool keeps using its own entry. You will not get two servers.
 
 ```bash
 orca plugin install https://github.com/BryanYue/orca-gemini-bridge
 ```
 
-Or locally for development:
+The command stops with `approval_required`, lists the access the plugin asks for, and prints the command to re-run with `--approve`. An update needs approval again. The plugin worker runs as `trusted-worker`, with your user's rights; its capability list is not a sandbox.
+
+## What you can rely on
+
+**Depend on these:**
+
+- The command names `orca-gemini-bridge`, `orca-gemini-bridge-mcp`, `gemini-bridge` and `gemini-bridge-mcp`.
+- The four MCP tools `dispatch`, `followup`, `status` and `cancel`.
+- Six task statuses: `queued`, `running`, `needs_approval`, `done`, `failed`, `cancelled`.
+- Keys in `config.json` that this version does not know are kept.
+
+**Best effort:**
+
+- Switching model and thinking level on the Web. If a menu option is missing, the task runs with the page's current setting; check `applied_mode_label`.
+- Recognizing dialogs and confirmation cards.
+- Keeping up when Google changes the web page or the app.
+
+**Not promised:**
+
+- A sandbox or a read-only mode for App tasks.
+- That a cancel or timeout stopped Gemini. When the bridge cannot confirm it, the slot stays in `error`.
+- That a failed send never reached Gemini. See `maybe_sent` under [Troubleshooting](#troubleshooting).
+- Switching between App and Web when one of them fails.
+
+## Commands
 
 ```bash
-orca plugin validate .
-orca plugin dev load .
-```
-
-The manifest declares `mcpServers[0].command = "gemini-bridge-mcp"` (resolved via `PATH`, zero hardcoded user paths) and these capabilities: `notifications:show`, `settings:own`, `workspace:read`, `workspace:write`, `agent:read`. The plugin worker runs as `trusted-worker`: it reads and writes files and starts processes with your user's rights, so the capability list is not a sandbox.
-
-## CLI Usage
-
-```bash
-# Dispatch a Web review (auto-routes to web_task with pro/xhigh)
+# Web review of the request written in task.md. With no --mode, code and review
+# tasks use the Gemini web page's own Task mode (web_task)
 gemini-bridge dispatch --brief task.md --target web --work-type review --json
 
-# Dispatch a local macOS App task (directory must be connected in Gemini.app settings)
+# Gemini.app task; the folder must be connected in Gemini.app
 gemini-bridge dispatch --brief task.md --dir /path/to/repo --target app --json
 
-# Follow up (Web opens a new chat with the task title and up to 4,000 characters of the previous result)
-gemini-bridge followup --task-id <id> --text "Compare edge cases" --json
+# Follow up on a finished task
+gemini-bridge followup --task-id <task_id> --text "Compare edge cases" --json
 
-# Inspect status, slots, and history retention
+# Look and clean up
 gemini-bridge status --json
 gemini-bridge status --all --json
+gemini-bridge cancel --task-id <task_id> --json
 gemini-bridge slots --json
+gemini-bridge slots --release <slot_id>
 gemini-bridge prune --dry-run --json
 
-# Print the version (-v works too). orca-gemini-bridge and orca-gemini-bridge-mcp are the same commands under the package name
-orca-gemini-bridge --version
+gemini-bridge --version
 ```
 
-`dispatch --background` skips only the wait after submission. The command still waits for a free slot (up to 60 s by default) and submits the brief before it returns. Without it, the CLI then waits up to 120 s for the result (`--wait-seconds`, max 160).
+`dispatch --background` skips only the wait after submission: the command still waits for a free slot (up to 60 seconds by default) and sends the brief before it returns. `--wait-seconds` defaults to 120, at most 160. `gemini-bridge --help` lists every option.
 
-## Known Limitations & Troubleshooting
+## How it behaves
 
-- **Live streaming cap while running**: During `running`, the panel's live view refreshes the first `64 KB` from offset 0. Longer outputs remain fully readable via streaming pagination once the task finishes.
-- **Chat-only caller jump**: Orca's Host API provides `terminal.focus` for terminal sessions and `orca bot chats open --focus` for Bot branch chats; ordinary chat sessions fall back to opening their workspace (`打开所在工作区`).
-- **Gemini Web sign-in**: If a task fails with `needs_login`, sign in once to `https://gemini.google.com/app` inside `ego lite` and retry.
-- **`maybe_sent`**: The bridge was cut off while sending, or could not confirm the send, so Gemini may have received the message. Look at the conversation in Gemini before you dispatch again. The slot stays in `error` until you release it in the panel or with `gemini-bridge slots --release <slot_id>`.
-- **Gemini.app Accessibility**: If `doctor` reports `orca computer` unavailable on macOS, grant Accessibility permission to Orca in System Settings → Privacy & Security → Accessibility.
-- **Permission caution**: `defaultPermission` defaults to `ask` (the bridge clicks no confirmation card). Only opt in to `safe_auto` or `full_access` if you explicitly accept automated confirmation clicking on trusted directories.
+- **Modes.** `--mode workspace` works in a folder through Gemini.app, `readonly_text` is a plain Web chat, and `web_task` is the Web page's own Task mode.
+- **Routing.** Without `--dir`, a task goes to the Web. With `--dir`, it goes to Gemini.app unless `--mode` is `readonly_text` or `web_task`. `--target app` cannot be combined with those two modes. The App and the Web do not back each other up. The one exception: an auto-routed `--dir` task may use the Web when every App slot is busy, if you passed `--allow-web-fallback` and the overflow setting (on by default) is on. It then gets the brief text only.
+- **Follow-ups.** On the Web, a new chat gets the task title and up to 4,000 characters of the previous result. In Gemini.app, the task continues in its own conversation.
+- **Model settings (Web only).** `--model auto|fast|thinking|pro` and `--effort low|medium|high|xhigh`, or a `--work-type` preset: `extract` (fast, medium), `implement` (fast, high), `code` and `review` (pro, xhigh). `xhigh` selects the page's High option. Gemini.app ignores all three. If your account's model menu uses other names, map them with `gemini-bridge config --set-model-keywords "fast=2.5 Flash,pro=2.5 Pro"`, putting in your menu's names (keys: `fast`, `thinking`, `pro`).
+- **Slots.** 5 App and 5 Web by default, 1–10 each.
+- **Results.** Web answers are written to `result.md` as they arrive, keeping tables and code blocks.
+- **Focus.** The bridge brings Gemini.app to the front only when you ask, with **Open Gemini to Approve** in the plugin.
+- **Orca notifications.** Sent only when a task needs approval.
+- **Retention.** While the Orca plugin runs, it removes finished tasks older than 14 days or beyond 200, with their result folders, every 6 hours. Without the plugin, run `gemini-bridge prune`.
 
-## Security & Compliance Disclaimer
+```text
+Claude Code / Codex / Antigravity / terminal
+              │
+  gemini-bridge (CLI)  ·  gemini-bridge-mcp (stdio MCP)
+              │
+  routing · slot locks · permission level ── ~/.local/state/gemini-bridge/
+              │
+      ┌───────┴────────┐
+  ego-browser      orca computer
+  Gemini Web       Gemini.app Task mode (macOS)
+```
 
-- Drives the official **Gemini.app** (via macOS Accessibility through `orca computer`) and **Gemini Web** (via user-authenticated `ego-browser`) on your own machine.
-- Performs **no** private API reverse engineering, **no** credential extraction, **no** CAPTCHA/anti-bot bypassing, and **no** automated account switching.
-- On macOS, `gemini-bridge doctor` reads `~/Library/Preferences/com.google.GeminiMacOS.plist` and `~/Library/Application Support/com.google.GeminiMacOS/account_config` **read-only** to list your connected folders. It does not modify them or send them over the network. It writes the result, including the account alias and folder paths, to `doctor.json` in the state directory and shows it in `doctor` output and the panel. To share a report, use `gemini-bridge doctor --redact`: it prints only versions, states and counts, and saves nothing.
-- Users are responsible for complying with Google's and their organization's terms of service, data handling policies, and rate limits.
+## Troubleshooting
 
-## Development & Verification
+- **`needs_login`:** sign in to <https://gemini.google.com/app> in ego lite, then retry.
+- **`maybe_sent`:** the send was cut off or could not be confirmed. Look at the conversation in Gemini before you dispatch again, then release the slot.
+- **A slot stuck in `error`:** check the conversation, then `gemini-bridge slots --release <slot_id>` or use the panel.
+- **`orca computer` unavailable:** give Orca Accessibility permission in System Settings → Privacy & Security → Accessibility.
+- **`npm install` stops with `EEXIST`:** another package already owns a command named `gemini-bridge` or `gemini-bridge-mcp`. Find it with `npm ls -g` and remove it if you do not need it.
+- **The wrong copy runs:** `gemini-bridge doctor` shows where each command name on `PATH` points.
+- **Reporting a bug:** attach `gemini-bridge doctor --redact`, never the full `doctor` output. The CLI ignores a misspelled option, so check that the output says it is redacted.
+
+## Install from source
+
+Use this instead of the npm package if you want to change the code.
+
+```bash
+git clone https://github.com/BryanYue/orca-gemini-bridge.git
+cd orca-gemini-bridge
+npm ci
+node scripts/install.mjs
+```
+
+This links the four commands into `~/.local/bin`, which must be in your `PATH`. Then run `setup-agent` and `doctor` as above.
+
+## Uninstall
+
+```bash
+gemini-bridge setup-agent --agent all --uninstall
+npm uninstall -g orca-gemini-bridge
+```
+
+For a source install, delete the four links in `~/.local/bin` instead of running `npm uninstall`. Task history stays in `~/.local/state/gemini-bridge/`.
+
+## Data and compliance
+
+- The bridge drives the official Gemini Web page and Gemini.app on your computer, with the account you are signed in to. It never switches accounts.
+- It uses no private API, extracts no credentials and bypasses no CAPTCHA.
+- A brief you send goes to Google under your account. A Gemini.app task also lets the app read the folder.
+- On macOS, `doctor` reads two Gemini.app preference files, read-only, to list connected folders. It saves the result, with the account alias and folder paths, to `doctor.json` in the state directory and shows it in `doctor` output and the panel. `doctor --redact` prints versions, states and counts only, and saves nothing.
+- You are responsible for following Google's terms, your organization's rules and your data handling policies.
+
+## Development
 
 ```bash
 npm run build
 npm run typecheck:cli
-npm run typecheck       # after `orca plugin types` or `orca plugin dev load .`
+npm run typecheck       # after `orca plugin types .`
 npm test                # needs Node >= 22.18
 orca plugin test .
 orca plugin check .
 orca plugin validate .
 npm run privacy:check
 ```
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

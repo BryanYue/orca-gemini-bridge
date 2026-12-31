@@ -1,0 +1,95 @@
+# Changelog
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+Planned as 0.2.0. It contains everything since 0.1.3. There was no separate 0.1.4 release.
+
+### Upgrade notes
+
+- **Install the npm package before you update the Orca plugin** (`npm install -g orca-gemini-bridge`), or run the source install again (`git pull && npm ci && node scripts/install.mjs`). The plugin now starts `orca-gemini-bridge-mcp`, looked up on `PATH`, which a 0.1.x install did not create. If you installed only the old names, you have to install again, or sessions that were not configured separately lose the bridge tools.
+- A copy in `~/.local/bin` counts only if that directory is on `PATH`. `doctor` now reports the command as missing otherwise.
+- Orca asks you to approve the updated plugin again.
+- Some results change. See **Changed** below.
+
+### Added
+
+- Command names that match the package: `orca-gemini-bridge` and `orca-gemini-bridge-mcp`. The old names still work. (#14)
+- `--version` and `-v`. (#14)
+- `gemini-bridge setup-agent` registers the MCP server and the Skill with Claude Code, Codex and Antigravity, and prints a snippet for Cursor. It has `--dry-run` and `--uninstall`, keeps a backup, and restores every file if a write fails. `scripts/setup-hosts.mjs` now forwards to it. (#17)
+- `doctor` reports Gemini Web and Gemini.app separately. New: `--target web|app`, `--redact`, and a check of where each command name on `PATH` points. (#16)
+- When the plugin's command is missing, `doctor` and the panel show how to install it, and the panel has a **Copy Install Command** button. (#19)
+- A bug report form, this changelog and a rewritten README.
+
+### Changed
+
+- The Orca plugin starts its MCP server as `orca-gemini-bridge-mcp`, with no fallback to the old name. (#19)
+- `doctor` checks that name on `PATH` only, and no longer accepts a copy in `~/.local/bin` that is not on `PATH`. (#19)
+- `allow_web_fallback` accepts only `true`, `false`, `null` or no value. Anything else returns `invalid_params`. (#7)
+- `target=app` with `mode=web_task` or `mode=readonly_text` returns `invalid_params`. An explicit `target=app` never moves to the Web. (#7)
+- With the Web carrier disabled, a `readonly_text` task with a directory returns `web_disabled`. It used to go to Gemini.app. (#10)
+- A follow-up runs at the lowest of the current setting, the previous round and the request. To give a task more permission, dispatch a new one. (#10)
+- `prepare-slots` skips slots that are in use, and slots that wait for you to release them because Gemini may still be working. `ok: true` no longer means that every slot was prepared. (#10, #18)
+- An approval timeout frees the App slot only when the stop is confirmed. Otherwise the slot stays in `error`. (#9)
+- Gemini.app conversations are identified by task id, not by title. A new `Bridge Slot N` conversation needs a unique title, or the dispatch fails and sends nothing. (#11)
+- Any Gemini.app card with one Allow and one Cancel button that the bridge does not recognize is reported as waiting for approval. No permission level clicks Allow on it. (#12)
+- A cancel reports a stop only after the conversation shows neither a card nor the Stop button. (#12)
+- Off macOS, anything that would use Gemini.app fails with `app_unsupported`, also with `allow_web_fallback`. (#15)
+- `doctor` passes if either carrier is usable. Linux now fails. A Mac with Gemini.app but no connected folder fails if the Web carrier is not usable either. Slots in `error` no longer count as ready. (#16)
+- `setup-agent --agent all` skips the Skill for a tool that has no config file, keeps keys you added to the entry, and treats a misspelled option as an error. It refuses to run from an `npx` directory. (#17)
+- `--help`, unknown commands, `prune --dry-run` and `doctor --redact` no longer create the state directory. (#16)
+- The READMEs, plugin descriptions and Skill text now match what the code does. (#8)
+
+### Fixed
+
+- The Web driver no longer presses Enter after a successful click on Send, which could send a prompt twice. (#9)
+- A send cut off after it started is reported as `maybe_sent`, and the error text says to check Gemini before you send again. (#9, #11)
+- Saving settings keeps the keys this version does not know. (#10)
+- Gemini.app: the sidebar returns to the top after a search, every waiting task reports its approval, and an approval stays reported until it is seen to be given. (#12, #18)
+- Windows directory paths such as `C:\…` and `\\server\share` are accepted. Windows remains experimental and unverified. (#15)
+- A build starts from an empty `dist/`, so output of deleted sources is not packaged. (#14)
+
+### Internal
+
+- Plugin tests no longer touch the developer's real state directory. (#5)
+- CI installs the packed tarball offline and tests Node.js 20.10.0 and 22. (#6)
+
+## [0.1.3] - 2026-12-29
+
+### Fixed
+
+- Web driver: handles another Gemini web layout, keeps side navigation and toolbar buttons out of answers, works under the page's content security policy, and keeps polling state across processes.
+- A send that may have gone out, or a stop that could not be confirmed, leaves the slot in `error` instead of freeing it.
+- A failed follow-up no longer rolls back a task that was cancelled in the meantime.
+
+## [0.1.2] - 2026-12-29
+
+### Fixed
+
+- Web driver: finds the composer and the answer by page structure after a Gemini web redesign, and no longer mistakes a banner for being signed out.
+
+## [0.1.1] - 2026-12-29
+
+### Added
+
+- An English interface and a `language` setting. Chinese stays the default.
+
+### Changed
+
+- The default permission level is now `ask`. It was `safe_auto`.
+- The minimum Node.js version is 20.10.0.
+- MCP calls wait 45 seconds by default instead of 120.
+- The project is labelled as unofficial.
+- The setup and `doctor` scripts no longer touch Orca's own Claude and Codex profiles.
+
+### Fixed
+
+- The source installer refuses to overwrite a file that is not a symlink.
+- Releasing a slot is refused while its task is active.
+- Symlinks in the App handoff folder are refused.
+
+[Unreleased]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.1.0...v0.1.1
