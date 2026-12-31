@@ -3,6 +3,7 @@ import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from '
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { OrcaWorkerApi } from 'orca/worker'
+import { INSTALL_COMMAND } from './core/command-check.ts'
 import { configFromPluginSettings, isPermissionLevel, loadConfig, saveConfig } from './core/config.ts'
 import { runDoctor } from './core/doctor.ts'
 import { readResultText } from './core/handoff.ts'
@@ -885,6 +886,13 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       return { ok: true, path: task.resultPath }
     }),
+  )
+
+  activeDisposables.push(
+    orca.panels.handle('bridge.copyInstallCommand', async () => ({
+      ok: await copyTextToClipboard(INSTALL_COMMAND),
+      command: INSTALL_COMMAND,
+    })),
   )
 
   activeDisposables.push(

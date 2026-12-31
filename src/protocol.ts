@@ -198,6 +198,7 @@ declare module 'orca' {
       input: { taskId: string }
       output: { ok: boolean; path?: string; error?: string }
     }
+    'bridge.copyInstallCommand': { output: { ok: boolean; command: string } }
     'bridge.pruneHistory': {
       input: { dryRun?: boolean }
       output: { ok: boolean; result: BridgePruneOutput; state: BridgeStateView; error?: string }
