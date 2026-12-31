@@ -134,6 +134,24 @@ try {
   assert.deepEqual(responses.get(2)?.result?.tools?.map((tool) => tool.name).sort(), MCP_TOOL_NAMES)
   ok(`${MCP_BINS.join(' and ')}: identical handshake ${version}, tools ${MCP_TOOL_NAMES.join(', ')}`)
 
+  // The way Orca starts it: the command of the installed manifest, looked up on PATH, with somebody
+  // else's program sitting in front under the old name.
+  const { command, args } = JSON.parse(readFileSync(path.join(packageDir, 'orca-plugin.json'), 'utf8')).contributes.mcpServers[0]
+  const decoyDir = path.join(root, 'decoy')
+  const decoyRan = path.join(root, 'decoy-ran')
+  mkdirSync(decoyDir)
+  writeFileSync(path.join(decoyDir, 'gemini-bridge-mcp'), `#!/bin/sh\ntouch '${decoyRan}'\n`, { mode: 0o755 })
+  const viaManifest = spawnSync(command, args, {
+    cwd: dir.work,
+    env: { ...env, PATH: [decoyDir, path.join(dir.prefix, 'bin'), env.PATH].join(path.delimiter) },
+    input: requests.map((request) => `${JSON.stringify(request)}\n`).join(''),
+    encoding: 'utf8',
+    timeout: 30_000,
+  })
+  assert.equal(existsSync(decoyRan), false, `the manifest command "${command}" ran somebody else's program`)
+  assert.equal(viaManifest.stdout, output, `the manifest command "${command}" answers differently: ${viaManifest.error ?? viaManifest.stderr}`)
+  ok(`manifest command ${command}, found on PATH behind a foreign gemini-bridge-mcp: same handshake and tools`)
+
   const codexConfig = path.join(dir.home, '.codex', 'config.toml')
   mkdirSync(path.dirname(codexConfig))
   writeFileSync(codexConfig, 'model = "x"\n')

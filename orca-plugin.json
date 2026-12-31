@@ -62,7 +62,7 @@
     "mcpServers": [
       {
         "name": "gemini-bridge",
-        "command": "gemini-bridge-mcp",
+        "command": "orca-gemini-bridge-mcp",
         "args": []
       }
     ],
