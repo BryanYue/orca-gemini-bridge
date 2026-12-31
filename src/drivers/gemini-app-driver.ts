@@ -160,6 +160,32 @@ export function findSidebarScrollArea(nodes: AxNode[]): AxNode | null {
   return nodes.find((n) => n.index === sidebarList.parentIndex && n.role === 'scroll area') ?? null
 }
 
+/** Reads where the sidebar is scrolled to, 0 to 1, and moves it when set. The conversation has one of its own. */
+function findSidebarPosition(nodes: AxNode[]): AxNode | null {
+  const area = findSidebarScrollArea(nodes)
+  const bar = area && nodes.find((n) => n.role === 'scroll bar' && n.parentIndex === area.index)
+  return (bar && nodes.find((n) => n.role === 'value indicator' && n.parentIndex === bar.index)) ?? null
+}
+
+/** The buttons in the sidebar, top to bottom. Without a sidebar in the tree, all there are. */
+function listSidebarButtons(nodes: AxNode[]): AxNode[] {
+  const start = nodes.findIndex((n) => (n.role === '列表' || n.role === 'list') && /边栏|sidebar/i.test(n.label))
+  const rest = nodes.slice(start + 1)
+  const end = start === -1 ? -1 : rest.findIndex((n) => n.depth <= nodes[start].depth)
+  return (end === -1 ? rest : rest.slice(0, end)).filter((n) => n.role === 'button')
+}
+
+/**
+ * How many rows at the end of one view of the sidebar can be the first ones of the next, fewest first. Repeated
+ * titles allow for several answers.
+ */
+function countSharedRows(before: AxNode[], after: AxNode[]): number[] {
+  const [upper, lower] = [before, after].map((rows) => rows.map((n) => normalizeSidebarTitle(n.label)))
+  return lower
+    .map((_, i) => i + 1)
+    .filter((shared) => shared <= upper.length && upper.slice(-shared).every((title, i) => title === lower[i]))
+}
+
 export function normalizeSidebarTitle(label: string): string {
   return label
     .trim()
@@ -451,10 +477,13 @@ function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-interface ShownConversation {
+interface WindowRead {
   ok: boolean
   nodes: AxNode[]
   error?: string
+}
+
+interface ShownConversation extends WindowRead {
   /** Conversations with the title were looked at and none is the task's. */
   onlyOthers?: boolean
 }
@@ -490,7 +519,7 @@ export class GeminiAppDriver implements AppDriver {
     return next
   }
 
-  private async ensureSnapshot(): Promise<{ ok: boolean; nodes: AxNode[]; error?: string }> {
+  private async ensureSnapshot(): Promise<WindowRead> {
     let state = await this.computer.getAppState(APP_NAME)
     if (!state.ok) {
       const launched = await this.computer.launchAppBackground(APP_NAME)
@@ -506,22 +535,33 @@ export class GeminiAppDriver implements AppDriver {
     return { ok: true, nodes: state.snapshot.nodes }
   }
 
+  /** Sets the position itself: `orca computer scroll` first drags a list that is not at its top 1.6 pages down. */
+  private async moveSidebar(position: AxNode, to: number): Promise<WindowRead> {
+    await this.computer.setValue(APP_NAME, position.index, String(to))
+    await this.sleep(250)
+    return this.ensureSnapshot()
+  }
+
+  private async moveSidebarToTop(nodes: AxNode[]): Promise<WindowRead> {
+    let snap: WindowRead = { ok: true, nodes }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const position = findSidebarPosition(snap.nodes)
+      // The top often reads as something like 1.19e-07.
+      if (!position || Number(position.label) < 0.001) break
+      snap = await this.moveSidebar(position, 0)
+    }
+    return snap
+  }
+
   /**
    * Shows the conversation of `taskId`; `ok` means it is on screen. The title only picks the sidebar rows worth
    * opening, the task folder named in the conversation decides. `taskId` is null for the first message into a
    * "Bridge Slot N" conversation: that one has nothing but its title, which then has to be unique.
    */
   private async showConversation(title: string | null, taskId: string | null): Promise<ShownConversation> {
-    let pagesDown = 0
-    const found = await this.searchConversation(title, taskId, () => {
-      pagesDown += 1
-    })
-    const sidebar = findSidebarScrollArea(found.nodes)
-    if (pagesDown === 0 || !sidebar) return found
+    const found = await this.searchConversation(title, taskId)
     // `ask` reads pending approvals off the sidebar without scrolling it, and the latest tasks are at its top.
-    for (; pagesDown > 0; pagesDown--) await this.computer.scroll(APP_NAME, sidebar.index, 'up', 1)
-    await this.sleep(250)
-    const snap = await this.ensureSnapshot()
+    const snap = await this.moveSidebarToTop(found.nodes)
     if (!snap.ok) return snap
     if (found.ok && taskId && !isTaskConversationOpen(snap.nodes, taskId)) {
       return { ok: false, nodes: snap.nodes, error: `当前窗口不是任务 ${taskId} 的对话` }
@@ -529,11 +569,7 @@ export class GeminiAppDriver implements AppDriver {
     return { ...found, nodes: snap.nodes }
   }
 
-  private async searchConversation(
-    title: string | null,
-    taskId: string | null,
-    onScrollDown: () => void,
-  ): Promise<ShownConversation> {
+  private async searchConversation(title: string | null, taskId: string | null): Promise<ShownConversation> {
     const isShown = (nodes: AxNode[]): boolean =>
       taskId ? isTaskConversationOpen(nodes, taskId) : isSlotConversationSelected(nodes, title)
 
@@ -552,11 +588,17 @@ export class GeminiAppDriver implements AppDriver {
       }
     }
 
-    // Element numbers are never reused, so a number seen before is a row that was already ruled out.
-    const ruledOut = new Set<number>()
-    const scrolls = ['up', 'up', 'up', 'down', 'down', 'down', 'down', 'down', 'down'] as const
-    for (let step = 0; ; step++) {
-      while (true) {
+    snap = await this.moveSidebarToTop(snap.nodes)
+    if (!snap.ok) return snap
+
+    // Rows are told apart by their place: scrolling hands the number of one to another.
+    let onlyOthers = false
+    let firstNew = 0
+    let at = 0
+    let step = 0.1
+    let moves = 0
+    while (true) {
+      for (let place = firstNew; place < listSidebarButtons(snap.nodes).length; place++) {
         const rows = findSidebarConversationButtons(snap.nodes, title)
         if (!taskId && rows.length > 1) {
           return {
@@ -565,15 +607,14 @@ export class GeminiAppDriver implements AppDriver {
             error: `侧边栏有 ${rows.length} 条名为「${title}」的对话，无法确定用哪一条；请在 Gemini.app 里只留一条叫这个名字，再重新派发`,
           }
         }
-        const candidates = rows.filter((row) => !ruledOut.has(row.index))
-        const next = candidates.find((row) => !row.selected) ?? candidates[0]
-        if (!next) break
-        ruledOut.add(next.index)
-        if (next.selected) {
+        const row = listSidebarButtons(snap.nodes)[place]
+        if (!rows.includes(row)) continue
+        onlyOthers = true
+        if (row.selected) {
           if (hasMessages(snap.nodes)) continue
         } else {
           // The result is not used: clicking a row marked 准备就绪 reports a failure although it opens.
-          await this.computer.click(APP_NAME, next.index)
+          await this.computer.click(APP_NAME, row.index)
         }
         for (let wait = 0; wait < 5; wait++) {
           await this.sleep(400)
@@ -586,16 +627,30 @@ export class GeminiAppDriver implements AppDriver {
         }
       }
 
-      const scrollArea = findSidebarScrollArea(snap.nodes)
-      if (!scrollArea || step === scrolls.length) break
-      await this.computer.scroll(APP_NAME, scrollArea.index, scrolls[step], 1)
-      if (scrolls[step] === 'down') onScrollDown()
-      await this.sleep(250)
-      snap = await this.ensureSnapshot()
-      if (!snap.ok) return snap
+      // Go on by nearly a view. How far that is depends on the number of conversations, so it is measured.
+      const seen = listSidebarButtons(snap.nodes)
+      let connected = false
+      while (!connected && at < 0.999 && moves < 20) {
+        const position = findSidebarPosition(snap.nodes)
+        if (!position) break
+        moves += 1
+        snap = await this.moveSidebar(position, Math.min(1, at + step))
+        if (!snap.ok) return snap
+        const shared = countSharedRows(seen, listSidebarButtons(snap.nodes))
+        // Without two rows in common, some in between may have been passed over.
+        connected = shared.some((count) => count >= 2)
+        if (connected) {
+          // Read, not computed: Gemini adds older conversations when the end comes into view.
+          at = Number(findSidebarPosition(snap.nodes)?.label ?? 1)
+          firstNew = shared[0]
+          if (shared.length === 1) step *= (seen.length - 3) / Math.max(1, seen.length - firstNew)
+        } else {
+          step /= 2
+        }
+      }
+      if (!connected) break
     }
 
-    const onlyOthers = ruledOut.size > 0
     return {
       ok: false,
       nodes: snap.nodes,

@@ -40,10 +40,6 @@ export interface OrcaComputerRunner {
   }>
   click(app: string, elementIndex: number): Promise<{ ok: boolean; delivery?: string; error?: string }>
   setValue(app: string, elementIndex: number, value: string): Promise<{ ok: boolean; error?: string }>
-  scroll(app: string, elementIndex: number, direction: 'up' | 'down', pages?: number): Promise<{
-    ok: boolean
-    error?: string
-  }>
 }
 
 const KNOWN_ROLES: readonly string[] = [
@@ -290,28 +286,6 @@ export class OrcaComputerClient implements OrcaComputerRunner {
       String(elementIndex),
       '--value',
       value,
-      '--no-screenshot',
-    ])
-    if (!res.ok) return { ok: false, error: res.error }
-    return { ok: true }
-  }
-
-  async scroll(
-    app: string,
-    elementIndex: number,
-    direction: 'up' | 'down',
-    pages = 1,
-  ): Promise<{ ok: boolean; error?: string }> {
-    const res = await runOrcaComputerJson([
-      'scroll',
-      '--app',
-      app,
-      '--element-index',
-      String(elementIndex),
-      '--direction',
-      direction,
-      '--pages',
-      String(pages),
       '--no-screenshot',
     ])
     if (!res.ok) return { ok: false, error: res.error }

@@ -499,7 +499,6 @@ test('full_access clicks a confirmation card, but not in a followup held at ask'
         return { ok: true, delivery: 'background' }
       },
       setValue: async () => ({ ok: true }),
-      scroll: async () => ({ ok: true }),
     },
   })
   const env = createEnv({

@@ -113,9 +113,6 @@ test('detects Chinese/English confirmation cards and enforces bound-slot isolati
     async setValue() {
       return { ok: true }
     },
-    async scroll() {
-      return { ok: true }
-    },
   }
 
   const slotBound: SlotRecord = {
@@ -300,9 +297,6 @@ test('GeminiAppDriver starts new chat for unbound dispatch and does not misjudge
       phase = 'after_write'
       return { ok: true }
     },
-    async scroll() {
-      return { ok: true }
-    },
   }
 
   const slot: SlotRecord = {
@@ -393,9 +387,6 @@ test('GeminiAppDriver rejects unbound dispatch without new-chat button and unbou
       return { ok: true }
     },
     async setValue() {
-      return { ok: true }
-    },
-    async scroll() {
       return { ok: true }
     },
   }
@@ -618,9 +609,6 @@ test('GeminiAppDriver captures newly created sidebar conversation title after un
         phase = 'after_write'
         return { ok: true }
       },
-      async scroll() {
-        return { ok: true }
-      },
     },
   })
   const res = await driver.dispatch({
@@ -729,9 +717,6 @@ test('GeminiAppDriver captures newly created sidebar conversation title after un
       async setValue() {
         return { ok: true }
       },
-      async scroll() {
-        return { ok: true }
-      },
     },
   })
   const pollOut = await renameDriver.poll(
@@ -818,9 +803,6 @@ test('GeminiAppDriver safe_auto allows task projectDir and blocks parent connect
             return { ok: true, delivery: 'background' }
           },
           async setValue() {
-            return { ok: true }
-          },
-          async scroll() {
             return { ok: true }
           },
         },
@@ -910,9 +892,6 @@ test('GeminiAppDriver stopTask denies pending confirmation then clicks Stop and 
         return { ok: true, delivery: 'background' }
       },
       async setValue() {
-        return { ok: true }
-      },
-      async scroll() {
         return { ok: true }
       },
     },
@@ -1146,9 +1125,6 @@ test('ask mode reads sidebar attention suffix without switching, web scripts han
         return { ok: true }
       },
       async setValue() {
-        return { ok: true }
-      },
-      async scroll() {
         return { ok: true }
       },
     },
