@@ -77,6 +77,8 @@ const CASES: Array<[name: string, page: FakeTabOptions, pressed: string[], slot:
   ['it takes twice as long as ever seen', { mode: 'task', stopsAfter: 11_000 }, [STOP.zh, YES.zh], 'idle'],
   ['it says yes and goes on', { mode: 'task', stopsAfter: null, readableAfter: 3000 }, [STOP.zh, YES.zh], 'error'],
   ['it goes on without a dialog', { stopsAfter: null }, [STOP.zh], 'error'],
+  ['it has not begun yet, and does', { reply: 'starting', stopsAfter: null, readableAfter: 800 }, [STOP.zh], 'error'],
+  ['it has not begun yet, says yes and does', { mode: 'task', reply: 'starting', stopsAfter: null, readableAfter: 3000 }, [STOP.zh, YES.zh], 'error'],
   // What can be seen of it.
   ['the conversation comes back after Stop is gone', { mode: 'task', stopsAfter: 1000, readableAfter: 6000 }, [STOP.zh, YES.zh], 'idle'],
   ['the conversation does not come back', { mode: 'task', readableAfter: null }, [STOP.zh, YES.zh], 'error'],
@@ -248,6 +250,22 @@ async function cancelWhileSending(world: World, { id, goOn }: Sending, last: 'th
   sent.open()
   return cancelling
 }
+
+// As it was seen on the real page on 2027-01-01. In a chat, Stop is gone 0.5 s after it was pressed, and the reply has
+// its element 0.3 s later. In Task mode only the end of it was seen: that element, without a word in it.
+for (const [mode, page, pressed] of [
+  ['chat', { stopsAfter: 500, readableAfter: 800 }, [STOP.zh]],
+  ['task', {}, [STOP.zh, YES.zh]],
+] as Array<['chat' | 'task', FakeTabOptions, string[]]>)
+  test(`a cancel while it is being sent, and Gemini stops before its reply has begun: idle (${mode})`, async () => {
+    await withTab({ mode, reply: 'starting', ...page }, async (world) => {
+      const sending = await beginRound(world, 'first round', { tabOpen: true })
+      const task = await cancelWhileSending(world, sending, 'the send')
+      assert.deepEqual([task.status, Boolean(task.error)], ['cancelled', false])
+      await assertSlot(world, sending.id, 'idle')
+      assert.deepEqual(world.tab.pressed, pressed)
+    })
+  })
 
 for (const [name, page, held] of PAGES)
   test(`the time runs out while a follow-up is being sent without a tab yet, and what is sent ${name}: ${held}`, async () => {
