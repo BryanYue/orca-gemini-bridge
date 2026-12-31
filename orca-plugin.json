@@ -179,8 +179,8 @@
       },
       {
         "key": "systemNotifications",
-        "title": "启用待审批通知",
-        "description": "任务进入待审批时发送 Orca 通知。完成、失败和超时中止不发通知。",
+        "title": "启用任务通知",
+        "description": "任务进入待审批、完成或失败（含超时中止）时发送 Orca 通知。手动停止的任务不发。",
         "type": "boolean",
         "default": true
       }

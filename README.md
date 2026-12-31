@@ -196,7 +196,7 @@ orca-gemini-bridge --version
 - **Slots.** 5 App and 5 Web by default, 1–10 each.
 - **Results.** Web answers are written to `result.md` as they arrive, keeping tables and code blocks.
 - **Focus.** The bridge brings Gemini.app to the front only when you ask, with **Open Gemini to Approve** in the plugin.
-- **Orca notifications.** Sent only when a task needs approval.
+- **Orca notifications.** The plugin notifies you when a task needs approval, finishes or fails, but not when you cancel it, nor about tasks that had already ended when it started.
 - **Retention.** While the Orca plugin runs, it removes finished tasks older than 14 days or beyond 200, with their result folders, every 6 hours. Without the plugin, run `orca-gemini-bridge prune`.
 
 ```text
