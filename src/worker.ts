@@ -416,7 +416,8 @@ export function snapshotToView(
       currentTaskId: s.currentTaskId,
       lastError: s.lastError,
     })),
-    doctor: snap.doctor
+    // Its sentences are stored as they were written, so in another language it counts as not run yet.
+    doctor: snap.doctor && snap.doctor.language === snap.config.language
       ? {
           checkedAt: snap.doctor.checkedAt,
           ok: snap.doctor.ok,

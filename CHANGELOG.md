@@ -28,6 +28,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - If you release a slot and follow up while the bridge is still stopping the round before, the new round keeps the slot and its answer is saved. The slot used to be freed under it, and the answer was lost.
 - After a cancel or a timeout, a Web slot is free again only if the page was seen to stop, or was left. A page that could no longer be read used to count as stopped.
 - A Web follow-up takes along the last answer there is. After a round that failed without one, for example because you were signed out, it took nothing, and Gemini could not know what you were referring to.
+- `status` and `wait` no longer say that a task is waiting for approval after its approval has timed out. `cancel` on a task that had already ended says so, with its status, instead of saying that it was cancelled now.
+- After you switch the language, the check in the panel no longer stays in the old one. The panel asks you to run it again, and does so once after this update.
 
 ## [0.2.0] - 2026-12-31
 

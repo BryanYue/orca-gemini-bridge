@@ -197,7 +197,10 @@ function printTask(task: TaskRecord, asJson: boolean): void {
     return
   }
   process.stdout.write(`${formatTaskSummary(task, loadConfig().language)}\n`)
-  if (task.approvalPrompt) process.stdout.write(`${say().waitingForApproval(task.approvalPrompt)}\n`)
+  // The record keeps what it asked for after the wait is over.
+  if (task.status === 'needs_approval' && task.approvalPrompt) {
+    process.stdout.write(`${say().waitingForApproval(task.approvalPrompt)}\n`)
+  }
   printTaskProblem(process.stdout, task)
   const changed = task.workspace?.changed
   if (typeof changed === 'boolean') {
@@ -573,15 +576,19 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
     if (cmd === 'cancel') {
       const taskId = strFlag(flags, 'task-id')
       if (!taskId) throw new BridgeError('invalid_params', say().cancelNeedsTaskId)
+      const before = loadTask(taskId)
       const task = await orch.cancel(taskId)
-      if (asJson) printJson(buildTaskPayload(task, { surface: 'cli', includeResult: false }))
-      else if (task.status === 'cancelled' && task.error) {
-        printProblem(
-          process.stdout,
-          say().cancelledUnconfirmed(task.id, task.error),
-          taskAttention(task, loadConfig().language),
-        )
-      } else process.stdout.write(`${say().cancelled(task.id)}\n`)
+      if (asJson) {
+        printJson(buildTaskPayload(task, { surface: 'cli', includeResult: false }))
+        return 0
+      }
+      const outcome =
+        task.status !== 'cancelled' || (before?.status === 'cancelled' && !task.error)
+          ? say().alreadyEnded(task.id, task.status)
+          : task.error
+            ? say().cancelledUnconfirmed(task.id, task.error)
+            : say().cancelled(task.id)
+      printProblem(process.stdout, outcome, taskAttention(task, loadConfig().language))
       return 0
     }
 

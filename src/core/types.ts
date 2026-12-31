@@ -183,6 +183,8 @@ export interface DoctorReport {
   /** Set on a one-sided check, which is never cached. */
   target?: TargetKind
   commands?: CommandInfo[]
+  /** The language its sentences are in. Only in doctor.json, for the panel. */
+  language?: BridgeLanguage
   checkedAt: number
   ok: boolean
   items: DoctorCheckItem[]

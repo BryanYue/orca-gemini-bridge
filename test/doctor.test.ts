@@ -577,7 +577,29 @@ test('help, unknown commands and read-only previews create no state directory', 
   }
 })
 
-test('a doctor.json from before carriers existed still loads into the snapshot and panel view', () => {
+test('the panel shows a saved check only in the language it was made in', () => {
+  const root = temp()
+  try {
+    const run = (...args: string[]) => {
+      const { status, stdout, stderr, stateDir } = cli(MAC, args, { root })
+      assert.equal(status, 0, stdout + stderr)
+      return { stdout, shown: snapshotToView(buildSnapshot(stateDir)).doctor }
+    }
+    const chinese = run('doctor').shown!
+    assert.ok(chinese.items.length > 0)
+    assert.equal(run('config', '--set-language', 'en').shown, null)
+    const english = run('doctor', '--json')
+    assert.deepEqual(english.shown!.items, JSON.parse(english.stdout).items)
+    assert.notDeepEqual(english.shown!.items, chinese.items)
+    // The panel needs to know the language; scripts did not ask for it.
+    assert.equal('language' in JSON.parse(english.stdout), false)
+    assert.equal(run('config', '--set-language', 'zh').shown, null)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a doctor.json from before 0.3.0 still loads, and the panel asks for a new check', () => {
   const root = temp()
   try {
     const old = {
@@ -594,13 +616,10 @@ test('a doctor.json from before carriers existed still loads into the snapshot a
       egoBrowserPath: null,
     }
     writeFileSync(path.join(root, 'doctor.json'), JSON.stringify(old))
-    const view = snapshotToView(buildSnapshot(root))
-    assert.deepEqual(view.doctor, {
-      checkedAt: 1,
-      ok: false,
-      items: old.items,
-      connectedFolders: old.connectedFolders,
-    })
+    const snapshot = buildSnapshot(root)
+    assert.deepEqual(snapshot.doctor, old)
+    // It does not say which language it is in.
+    assert.equal(snapshotToView(snapshot).doctor, null)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

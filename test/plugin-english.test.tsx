@@ -1,11 +1,42 @@
 import { chmodSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
 import { saveConfig } from '../src/core/config.ts'
-import { saveTask } from '../src/core/store.ts'
-import type { TaskRecord } from '../src/core/types.ts'
+import { t } from '../src/core/i18n.ts'
+import { saveDoctorCache, saveTask } from '../src/core/store.ts'
+import type { DoctorReport, TaskRecord } from '../src/core/types.ts'
+import * as panel from '../src/panel.tsx'
+import type { BridgeStateView } from '../src/protocol.ts'
 import * as workerMain from '../src/worker.ts'
 import { withStateSandbox } from './support/sandbox.ts'
+
+test('switching the language in the panel puts away a check made in the other one', async () => {
+  await withStateSandbox(async (stateDir) => {
+    saveConfig({ language: 'zh' }, stateDir)
+    const items = [{ id: 'gemini_app', label: 'Gemini.app', status: 'fail', detail: '没有安装', steps: ['先安装'] }]
+    saveDoctorCache({ language: 'zh', checkedAt: 1, ok: false, items, connectedFolders: [] } as unknown as DoctorReport, stateDir)
+    const worker = await mountWorker(workerMain, { host: mockHost({ settings: { language: 'zh' } }) })
+    const states = [(await worker.request('bridge.refresh')) as BridgeStateView]
+    for (const language of ['en', 'zh'] as const) {
+      states.push(((await worker.request('bridge.setLanguage', { language })) as { state: BridgeStateView }).state)
+    }
+    await worker.deactivate()
+    const shown: boolean[][] = []
+    for (const state of states) {
+      const view = await mount(panel, {
+        host: mockHost({ requests: { 'bridge.getState': () => state, 'bridge.refresh': () => state } }),
+      })
+      const { language } = state.config
+      await view.select({ label: language === 'zh' ? 'Gemini Bridge 视图' : 'Gemini Bridge Views' }, 'safety')
+      const text = JSON.stringify(view.tree())
+      shown.push([text.includes('没有安装'), text.includes(t(language).doctorEmptyTitle)])
+      assert.deepEqual(view.errors, [])
+      await view.unmount()
+    }
+    // Back in Chinese, the check reads right again.
+    assert.deepEqual(shown, [[true, false], [false, true], [true, false]])
+  })
+})
 
 // An orca that answers every command with a refusal and no reason, so the worker words it.
 for (const [language, panelText, chatText] of [
