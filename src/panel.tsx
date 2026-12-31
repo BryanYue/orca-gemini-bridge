@@ -908,7 +908,12 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number, s: UiS
 
         {task.error ? (
           <Callout tone="danger" title={s.execErrorTitle} icon="error">
-            <Text size="xs">{task.error}</Text>
+            <Stack gap="xs">
+              {task.attention?.next_steps.map((step) => (
+                <Text key={step} size="xs">{step}</Text>
+              ))}
+              <Text muted={Boolean(task.attention)} size="xs">{task.error}</Text>
+            </Stack>
           </Callout>
         ) : null}
 

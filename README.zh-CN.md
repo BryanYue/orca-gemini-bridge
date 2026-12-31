@@ -158,7 +158,7 @@ Claude Code 和 Codex 装插件就有桥接工具，Antigravity 没有，要单�
 
 - App 任务有沙箱或只读模式。
 - 取消或超时之后 Gemini 一定停下了。确认不了时，槽位留在 `error`。
-- 报发送失败时 Gemini 一定没收到。见[排查问题](#排查问题)里的 `maybe_sent`。
+- 报发送失败时 Gemini 一定没收到，除非 `retry_safe` 是 `true`。见[排查问题](#排查问题)里的 `maybe_sent`。
 - App 和网页版一边失败时自动改走另一边。
 
 ## 常用命令
@@ -201,6 +201,17 @@ orca-gemini-bridge --version
 | 4 | 已取消 |
 | 124 | 到了 `--wait-seconds`，任务仍在继续 |
 
+任务失败、在等你审批，或取消后没确认 Gemini 已停下时，输出里会说明下一步怎么做。`--json` 和 MCP 返回的任务这时会多一个 `attention` 字段：
+
+| 字段 | 含义 |
+|---|---|
+| `code` | 出了什么事，例如 `needs_login`、`maybe_sent` |
+| `phase` | `before_send`：Gemini 没收到。`sending`：不确定。`after_send`：Gemini 已收到。 |
+| `retry_safe` | `true` 表示再发一次不会在 Gemini 里多出一条，不代表再发一次就会成功。 |
+| `next_steps` | 下一步怎么做，用你设置的语言写。措辞可能会改，不要用程序解析。 |
+
+`dispatch` 或 `followup` 报错而没有返回任务时，`--json` 里也有这个字段；MCP 的报错文字里会列出下一步。
+
 ## 运行机制
 
 - **模式。** `--mode workspace` 通过 Gemini.app 在目录里干活，`readonly_text` 是网页版普通对话，`web_task` 是网页自带的「任务」模式。
@@ -227,7 +238,7 @@ Claude Code / Codex / Antigravity / 终端
 
 ## 排查问题
 
-- **`needs_login`：** 在 ego lite 里重新登录 <https://gemini.google.com/app>，再试。
+- **`needs_login`：** 在 ego lite 里重新登录 <https://gemini.google.com/app>。报错里说了没有发给 Gemini，才直接再发一次；没这么说，就先到 Gemini 里找这条任务，因为消息发出后登录也可能失效。
 - **`maybe_sent`：** 发送中途断了，或没法确认发没发出去。先到 Gemini 里看那条对话，不要直接重派；看完再释放槽位。
 - **槽位一直是 `error`：** 先检查对话，再运行 `orca-gemini-bridge slots --release <slot_id>`，或在面板里释放。
 - **`orca computer` 不可用：** 在「系统设置 → 隐私与安全性 → 辅助功能」里给 Orca 授权。

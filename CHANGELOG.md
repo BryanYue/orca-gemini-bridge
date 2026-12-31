@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The Orca plugin also notifies you when a task finishes or fails, once per round, under the same setting as the approval notification. Tasks you cancel, and tasks that had already ended when the plugin started, are not announced.
 - `orca-gemini-bridge wait --task-id <id>` returns when a task ends or needs approval, with an exit code for each outcome. Over MCP, `status` takes an optional `wait_seconds` to do the same, up to 160 seconds.
+- When a task fails or needs you, the command line, the MCP replies and the panel say what to do next. JSON replies have it in a new optional `attention` field, where `retry_safe` tells whether sending again could reach Gemini twice.
 
 ## [0.2.0] - 2026-12-31
 

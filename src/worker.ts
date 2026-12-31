@@ -3,6 +3,7 @@ import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from '
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { OrcaWorkerApi } from 'orca/worker'
+import { taskAttention } from './core/attention.ts'
 import { INSTALL_COMMAND } from './core/command-check.ts'
 import { isPermissionLevel, loadConfig, readConfig, saveConfig } from './core/config.ts'
 import { runDoctor } from './core/doctor.ts'
@@ -318,7 +319,9 @@ export function readFileChunkUtf8(
 export function toTaskView(
   task: TaskRecord,
   botNames?: ReadonlySet<string>,
+  language: BridgeLanguage = 'zh',
 ): BridgeTaskView {
+  const attention = taskAttention(task, language)
   const rawPreview = task.resultPreview ?? ''
   const resultPreview =
     rawPreview.length > PANEL_PREVIEW_MAX_CHARS
@@ -372,6 +375,7 @@ export function toTaskView(
     approvalReason: task.approvalReason,
     error: task.error,
     reason: task.reason,
+    ...(attention ? { attention } : {}),
     overflowedFromApp: task.overflowedFromApp,
     routedReason: task.routedReason,
   }
@@ -399,7 +403,7 @@ export function snapshotToView(
       systemNotifications: snap.config.systemNotifications,
     },
     counts: { ...snap.counts },
-    tasks: snap.tasks.map((task) => toTaskView(task, botNames)),
+    tasks: snap.tasks.map((task) => toTaskView(task, botNames, snap.config.language)),
     slots: snap.slots.map((s) => ({
       id: s.id,
       target: s.target,

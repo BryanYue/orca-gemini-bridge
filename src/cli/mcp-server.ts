@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
 import { fileURLToPath } from 'node:url'
+import { errorAttention, formatNextSteps, type SendStage, type TaskAttention } from '../core/attention.ts'
 import { captureCallerContext } from '../core/caller.ts'
 import { isPermissionLevel, loadConfig } from '../core/config.ts'
 import { t } from '../core/i18n.ts'
@@ -158,7 +159,7 @@ export interface JsonRpcResponse {
   jsonrpc: '2.0'
   id: string | number | null
   result?: unknown
-  error?: { code: number; message: string }
+  error?: { code: number; message: string; data?: { attention: TaskAttention } }
 }
 
 export interface McpHandlerOptions {
@@ -293,7 +294,7 @@ export function createMcpHandler(options: McpHandlerOptions) {
   const { orchestrator, stateDir } = options
   const spawnPoller = options.spawnPoller ?? defaultSpawnPoller
 
-  async function handleToolCall(name: string, args: Record<string, unknown>) {
+  async function handleToolCall(name: string, args: Record<string, unknown>, reached: (stage: SendStage) => void) {
     if (name === 'dispatch') {
       const briefText = requireNonEmptyString(args, 'brief')
       const dir = optionalDir(args)
@@ -315,6 +316,7 @@ export function createMcpHandler(options: McpHandlerOptions) {
       )
       if (!route.ok && route.code === 'app_unsupported') throw new BridgeError(route.code, route.reason)
 
+      reached('during')
       let started = await orchestrator.startTask({
         briefText,
         projectDir: dir,
@@ -328,6 +330,7 @@ export function createMcpHandler(options: McpHandlerOptions) {
         timeoutMin,
         caller: captureCallerContext(),
       })
+      reached('after')
 
       if (started.status === 'running') {
         let pollerPid: number | null = null
@@ -366,6 +369,7 @@ export function createMcpHandler(options: McpHandlerOptions) {
       const waitSeconds = resolveWaitSeconds(args)
       const background = Boolean(args.background ?? false)
 
+      reached('during')
       let started = await orchestrator.startFollowup({
         taskId,
         text,
@@ -375,6 +379,7 @@ export function createMcpHandler(options: McpHandlerOptions) {
         permissionCap,
         timeoutMin,
       })
+      reached('after')
 
       if (started.status === 'running') {
         let pollerPid: number | null = null
@@ -482,16 +487,23 @@ export function createMcpHandler(options: McpHandlerOptions) {
           error: { code: -32602, message: 'Invalid params: arguments must be an object' },
         }
       }
+      // Only these two send. How far they got decides what their errors may say about it.
+      let stage: SendStage | null = toolName === 'dispatch' || toolName === 'followup' ? 'before' : null
       try {
-        const result = await handleToolCall(toolName, (rawArgs as Record<string, unknown>) ?? {})
+        const result = await handleToolCall(toolName, (rawArgs as Record<string, unknown>) ?? {}, (at) => (stage = at))
         return { jsonrpc: '2.0', id, result }
       } catch (err) {
         if (err instanceof BridgeError && err.code === 'unknown_tool') {
           return { jsonrpc: '2.0', id, error: { code: -32601, message: err.message } }
         }
-        if (err instanceof BridgeError && err.code === 'invalid_params') {
-          return { jsonrpc: '2.0', id, error: { code: -32602, message: err.message } }
+        const { language } = loadConfig(stateDir)
+        const code = err instanceof BridgeError ? err.code : 'internal_error'
+        const attention = stage ? errorAttention(code, stage, language) : undefined
+        if (code === 'invalid_params') {
+          const message = (err as BridgeError).message
+          return { jsonrpc: '2.0', id, error: { code: -32602, message, ...(attention ? { data: { attention } } : {}) } }
         }
+        const nextSteps = attention ? `\n${formatNextSteps(attention, language)}` : ''
         return {
           jsonrpc: '2.0',
           id,
@@ -500,9 +512,10 @@ export function createMcpHandler(options: McpHandlerOptions) {
             content: [
               {
                 type: 'text',
-                text: err instanceof BridgeError
-                  ? `执行失败 [${err.code}]: ${err.message}`
-                  : `执行失败: ${err instanceof Error ? err.message : String(err)}`,
+                text:
+                  (err instanceof BridgeError
+                    ? `执行失败 [${err.code}]: ${err.message}`
+                    : `执行失败: ${err instanceof Error ? err.message : String(err)}`) + nextSteps,
               },
             ],
           },

@@ -2,6 +2,13 @@ import { spawn } from 'node:child_process'
 import { readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  errorAttention,
+  formatNextSteps,
+  taskAttention,
+  type SendStage,
+  type TaskAttention,
+} from '../core/attention.ts'
 import { captureCallerContext } from '../core/caller.ts'
 import { isPermissionLevel, knownConfig, loadConfig, saveConfig } from '../core/config.ts'
 import { isBridgeLanguage, t } from '../core/i18n.ts'
@@ -163,6 +170,19 @@ function boolFlag(flags: Record<string, string | boolean>, key: string): boolean
   return v === true || v === 'true' || v === '1'
 }
 
+/** What went wrong and what to do about it. Every command that has either to say prints it here. */
+function printProblem(out: NodeJS.WriteStream, error: string | null, attention: TaskAttention | undefined): void {
+  if (error) out.write(`${error}\n`)
+  // A refusal says itself what to change.
+  if (attention && attention.code !== 'rejected') {
+    out.write(`${formatNextSteps(attention, loadConfig().language)}\n`)
+  }
+}
+
+function printTaskProblem(out: NodeJS.WriteStream, task: TaskRecord): void {
+  printProblem(out, task.error, taskAttention(task, loadConfig().language))
+}
+
 /** What `status --task-id` prints, and `wait` with it. */
 function printTask(task: TaskRecord, asJson: boolean): void {
   if (asJson) {
@@ -171,7 +191,7 @@ function printTask(task: TaskRecord, asJson: boolean): void {
   }
   process.stdout.write(`${formatTaskSummary(task)}\n`)
   if (task.approvalPrompt) process.stdout.write(`待审批: ${task.approvalPrompt}\n`)
-  if (task.reason === 'maybe_sent') process.stdout.write(`${task.error}\n`)
+  printTaskProblem(process.stdout, task)
   if (task.resultPath) process.stdout.write(`result: ${task.resultPath}\n`)
 }
 
@@ -266,6 +286,8 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
   }
 
   const orch = createOrchestrator()
+  // Only these two send. How far they got decides what their errors may say about it.
+  let stage: SendStage | null = cmd === 'dispatch' || cmd === 'followup' ? 'before' : null
 
   try {
     const { flags } = parseArgs(rest)
@@ -451,6 +473,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       const route = decideRoute({ target, projectDir: dir, mode, workType, allowWebFallback }, loadConfig())
       if (!route.ok && route.code === 'app_unsupported') throw new BridgeError(route.code, route.reason)
 
+      stage = 'during'
       let task = await orch.startTask({
         briefText,
         projectDir: dir ?? null,
@@ -464,6 +487,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
         timeoutMin,
         caller: captureCallerContext(),
       })
+      stage = 'after'
 
       if (task.status === 'running') {
         let pollerPid: number | null = null
@@ -487,7 +511,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       } else {
         process.stdout.write(`${formatTaskSummary(finalTask)}\n`)
         if (finalTask.resultPath) process.stdout.write(`result: ${finalTask.resultPath}\n`)
-        if (finalTask.error) process.stderr.write(`${finalTask.error}\n`)
+        printTaskProblem(process.stderr, finalTask)
       }
       return finalTask.status === 'failed' ? 1 : 0
     }
@@ -512,6 +536,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       const waitSeconds = numFlag(flags, 'wait-seconds', 120)
       const background = boolFlag(flags, 'background')
 
+      stage = 'during'
       let task = await orch.startFollowup({
         taskId,
         text,
@@ -521,6 +546,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
         model,
         timeoutMin,
       })
+      stage = 'after'
 
       if (task.status === 'running') {
         let pollerPid: number | null = null
@@ -543,7 +569,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       } else {
         process.stdout.write(`${formatTaskSummary(finalTask)}\n`)
         if (finalTask.resultPath) process.stdout.write(`result: ${finalTask.resultPath}\n`)
-        if (finalTask.error) process.stderr.write(`${finalTask.error}\n`)
+        printTaskProblem(process.stderr, finalTask)
       }
       return finalTask.status === 'failed' ? 1 : 0
     }
@@ -593,7 +619,11 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       const task = await orch.cancel(taskId)
       if (asJson) printJson(buildTaskPayload(task, { surface: 'cli', includeResult: false }))
       else if (task.status === 'cancelled' && task.error) {
-        process.stdout.write(`任务 ${task.id} 已取消，但不确定 Gemini 是否已停下：${task.error}\n`)
+        printProblem(
+          process.stdout,
+          `任务 ${task.id} 已取消，但不确定 Gemini 是否已停下：${task.error}`,
+          taskAttention(task, loadConfig().language),
+        )
       } else process.stdout.write(`已中止任务 ${task.id}\n`)
       return 0
     }
@@ -628,10 +658,11 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
   } catch (err) {
     const code = err instanceof BridgeError ? err.code : 'internal_error'
     const message = err instanceof Error ? err.message : String(err)
+    const attention = stage ? errorAttention(code, stage, loadConfig().language) : undefined
     if (asJson) {
-      printJson({ ok: false, code, error: message })
+      printJson({ ok: false, code, error: message, ...(attention ? { attention } : {}) })
     } else {
-      process.stderr.write(`错误 [${code}]: ${message}\n`)
+      printProblem(process.stderr, `错误 [${code}]: ${message}`, attention)
     }
     return code === 'invalid_params' ? 2 : 1
   }

@@ -1,5 +1,6 @@
 // Pure TypeScript i18n module — MUST NOT import any Node built-in modules
 // because it is shared by the browser-like Orca panel sandbox and the Node CLI/worker.
+import type { AttentionCode } from './attention.ts'
 
 export type BridgeLanguage = 'zh' | 'en'
 
@@ -210,6 +211,13 @@ export interface UiStrings {
   installEgoLite: string
   egoBrowserMissing: string
 
+  // What to do next about a task or an error, see attention.ts. Nothing may parse these or repeat them elsewhere.
+  nextStepsLabel: string
+  /** Opens the steps whenever it is certain that Gemini got nothing. */
+  nothingSent: string
+  /** `heldSlot`: the slot that stays in `error` until the user releases it. */
+  nextSteps: Record<AttentionCode, (about: { unsent: boolean; heldSlot: string | null }) => string[]>
+
   // Worker status bar / notifications / messages
   statusBarApproval: (count: number) => string
   statusBarApprovalTooltip: (count: number) => string
@@ -249,6 +257,8 @@ export interface UiStrings {
   workerFocusOk: string
   workerFocusFailed: (err: string) => string
 }
+
+const releaseCommand = (slotId: string) => `\`orca-gemini-bridge slots --release ${slotId}\``
 
 const EGO_ZH = { notFound: '未找到 ego-browser', install: '安装并启动 ego lite 浏览器后，登录 https://gemini.google.com/app。' }
 const EGO_EN = {
@@ -439,6 +449,43 @@ const ZH_STRINGS: UiStrings = {
   egoBrowserNotFound: EGO_ZH.notFound,
   installEgoLite: EGO_ZH.install,
   egoBrowserMissing: `${EGO_ZH.notFound}。${EGO_ZH.install}再运行 orca-gemini-bridge doctor 查看详情。`,
+
+  nextStepsLabel: '下一步：',
+  nothingSent: '这次没有发给 Gemini。',
+  nextSteps: {
+    approval_needed: () => ['到 Gemini.app 里允许或拒绝，任务会自己接着跑。', '不想继续，就取消这个任务。'],
+    no_ego_browser: () => ['装好并打开 ego lite 浏览器，在里面登录 https://gemini.google.com/app ，再发一次。'],
+    needs_login: ({ unsent }) =>
+      unsent
+        ? ['在 ego lite 里登录 https://gemini.google.com/app ，再发一次。']
+        : [
+            '在 ego lite 里登录 https://gemini.google.com/app 。',
+            '看里面有没有这条任务：有，就在那边看结果；没有，再发一次。',
+          ],
+    not_sent: () => [
+      '确认 Gemini.app 已打开并登录，再发一次。',
+      '还不行就运行 `orca-gemini-bridge doctor --target app`。',
+    ],
+    maybe_sent: ({ heldSlot }) => [
+      '先到 Gemini 里看有没有这条任务，不要直接重发。',
+      '有，就在那边看结果；没有，再发一次。',
+      ...(heldSlot ? [`看完运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
+    ],
+    timed_out: () => [
+      '到 Gemini 里看那条对话停了没有，没停就手动停。',
+      '已有的内容在 result.md。要接着做就追问这个任务，不要重新派发。',
+    ],
+    tracking_lost: () => ['Gemini 可能还在做。', '到 Gemini 里看这条对话，结果以那边为准。'],
+    stop_unconfirmed: ({ heldSlot }) => [
+      '到 Gemini 里看它停了没有，没停就手动停。',
+      ...(heldSlot ? [`然后运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
+    ],
+    busy: () => [
+      '等前面的任务结束，再发一次。',
+      '显示 `error` 的槽位不会自己空出来：先到 Gemini 里看过，再手动释放。',
+    ],
+    rejected: () => ['按错误说明改好，再发一次。'],
+  },
 
   statusBarApproval: (n) => `Gemini 待审批 (${n})`,
   statusBarApprovalTooltip: (n) => `有 ${n} 个任务等待在 Gemini 中确认，点击打开任务面板`,
@@ -673,6 +720,51 @@ const EN_STRINGS: UiStrings = {
   egoBrowserNotFound: EGO_EN.notFound,
   installEgoLite: EGO_EN.install,
   egoBrowserMissing: `${EGO_EN.notFound}. ${EGO_EN.install} Run orca-gemini-bridge doctor for details.`,
+
+  nextStepsLabel: 'Next:',
+  nothingSent: 'Nothing reached Gemini this time.',
+  nextSteps: {
+    approval_needed: () => [
+      'Allow or deny it in Gemini.app. The task then goes on by itself.',
+      'To stop here, cancel the task.',
+    ],
+    no_ego_browser: () => [
+      'Install and open ego lite browser, sign in to https://gemini.google.com/app there, then send it again.',
+    ],
+    needs_login: ({ unsent }) =>
+      unsent
+        ? ['Sign in to https://gemini.google.com/app in ego lite, then send it again.']
+        : [
+            'Sign in to https://gemini.google.com/app in ego lite.',
+            'Look for this task there. If you find it, read the result there. If not, send it again.',
+          ],
+    not_sent: () => [
+      'Check that Gemini.app is open and signed in, then send it again.',
+      'If it still fails, run `orca-gemini-bridge doctor --target app`.',
+    ],
+    maybe_sent: ({ heldSlot }) => [
+      'Look for this task in Gemini first. Do not send it again right away.',
+      'If you find it, read the result there. If not, send it again.',
+      ...(heldSlot ? [`Then run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
+    ],
+    timed_out: () => [
+      'Check in Gemini whether the conversation has stopped, and stop it there if not.',
+      'What there is so far is in result.md. To go on, follow up on this task instead of dispatching it again.',
+    ],
+    tracking_lost: () => [
+      'Gemini may still be working.',
+      'Open the conversation in Gemini. What it shows there is the result.',
+    ],
+    stop_unconfirmed: ({ heldSlot }) => [
+      'Check in Gemini whether it has stopped, and stop it there if not.',
+      ...(heldSlot ? [`Then run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
+    ],
+    busy: () => [
+      'Wait for the running task to end, then send it again.',
+      'A slot in `error` does not free itself. Check Gemini, then release it.',
+    ],
+    rejected: () => ['Fix what the error says, then send it again.'],
+  },
 
   statusBarApproval: (n) => `Gemini Approval (${n})`,
   statusBarApprovalTooltip: (n) =>

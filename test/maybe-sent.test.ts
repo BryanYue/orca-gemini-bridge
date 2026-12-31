@@ -74,14 +74,14 @@ for (const language of ['zh', 'en'] as const) {
         assert.deepEqual([dispatched.code, sent.reason, sent.error], [1, reason, error])
 
         const followup = await cli('followup', '--task-id', asked, '--text', '再补一条')
-        assert.deepEqual([followup.code, followup.stderr], [1, `${error}\n`])
+        assert.equal(followup.code, 1)
+        assert.ok(followup.stderr.startsWith(`${error}\n`), followup.stderr)
 
         for (const taskId of [id, asked]) {
           const json = JSON.parse((await cli('status', '--task-id', taskId, '--json')).stdout)
           assert.deepEqual([json.reason, json.error], [reason, error])
-          // What was not sent keeps the output it had, which has no error line.
           const text = await cli('status', '--task-id', taskId)
-          assert.equal(text.stdout.includes(error), reason === 'maybe_sent')
+          assert.ok(text.stdout.includes(`\n${error}\n`), text.stdout)
         }
       })
     }
