@@ -1,20 +1,15 @@
 import { chmodSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { normalizeLanguage } from './i18n.ts'
+import { normalizeLanguage, type BridgeLanguage } from './i18n.ts'
 import { isGeminiModelInput, isThinkingLevel, normalizeModel } from './model-tier.ts'
 import { ensureStateDirs, getConfigPath } from './paths.ts'
+import { reasonText } from './reasons.ts'
 import type { BridgeConfig, PermissionLevel } from './types.ts'
 
 export const PERMISSION_ORDER: Record<PermissionLevel, number> = {
   ask: 0,
   safe_auto: 1,
   full_access: 2,
-}
-
-export const PERMISSION_LABELS: Record<PermissionLevel, string> = {
-  ask: '请求批准',
-  safe_auto: '替我批准',
-  full_access: '完全访问',
 }
 
 export const MAX_SLOTS_PER_TARGET = 10
@@ -57,12 +52,14 @@ export function resolveEffectivePermission(
   globalLevel: PermissionLevel,
   requestedCap?: PermissionLevel | null,
   previousRound?: PermissionLevel | null,
+  language: BridgeLanguage = 'zh',
 ): { effective: PermissionLevel; clamped: boolean; reason: string | null } {
+  const text = reasonText(language)
   if (previousRound && PERMISSION_ORDER[previousRound] < PERMISSION_ORDER[globalLevel]) {
     return {
       effective: resolveEffectivePermission(previousRound, requestedCap).effective,
       clamped: true,
-      reason: `追问不会高于前一轮的权限「${PERMISSION_LABELS[previousRound]}」`,
+      reason: text.followupPermission(previousRound),
     }
   }
   if (!requestedCap) {
@@ -74,16 +71,13 @@ export function resolveEffectivePermission(
     return {
       effective: requestedCap,
       clamped: capRank < globalRank,
-      reason:
-        capRank < globalRank
-          ? `主控请求降权至「${PERMISSION_LABELS[requestedCap]}」`
-          : null,
+      reason: capRank < globalRank ? text.permissionLowered(requestedCap) : null,
     }
   }
   return {
     effective: globalLevel,
     clamped: true,
-    reason: `已拦截提权请求：主控请求「${PERMISSION_LABELS[requestedCap]}」，高于当前设置「${PERMISSION_LABELS[globalLevel]}」`,
+    reason: text.permissionNotRaised(requestedCap, globalLevel),
   }
 }
 

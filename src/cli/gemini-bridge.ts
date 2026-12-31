@@ -47,9 +47,10 @@ function say(): CliText {
 }
 
 function createOrchestrator(): BridgeOrchestrator {
+  const language = () => loadConfig().language
   return new BridgeOrchestrator({
-    appDriver: new GeminiAppDriver(),
-    webDriver: new GeminiWebDriver(),
+    appDriver: new GeminiAppDriver({ language }),
+    webDriver: new GeminiWebDriver({ language }),
   })
 }
 
@@ -195,7 +196,7 @@ function printTask(task: TaskRecord, asJson: boolean): void {
     printJson(buildTaskPayload(task, { surface: 'cli', includeResult: true }))
     return
   }
-  process.stdout.write(`${formatTaskSummary(task)}\n`)
+  process.stdout.write(`${formatTaskSummary(task, loadConfig().language)}\n`)
   if (task.approvalPrompt) process.stdout.write(`${say().waitingForApproval(task.approvalPrompt)}\n`)
   printTaskProblem(process.stdout, task)
   const changed = task.workspace?.changed
@@ -463,7 +464,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       if (asJson) {
         printJson(payload)
       } else {
-        process.stdout.write(`${formatTaskSummary(finalTask)}\n`)
+        process.stdout.write(`${formatTaskSummary(finalTask, loadConfig().language)}\n`)
         if (finalTask.resultPath) process.stdout.write(`result: ${finalTask.resultPath}\n`)
         printTaskProblem(process.stderr, finalTask)
       }
@@ -521,7 +522,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       if (asJson) {
         printJson(buildTaskPayload(finalTask, { surface: 'cli', includeResult: finalTask.status === 'done' }))
       } else {
-        process.stdout.write(`${formatTaskSummary(finalTask)}\n`)
+        process.stdout.write(`${formatTaskSummary(finalTask, loadConfig().language)}\n`)
         if (finalTask.resultPath) process.stdout.write(`result: ${finalTask.resultPath}\n`)
         printTaskProblem(process.stderr, finalTask)
       }
@@ -550,7 +551,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
         )
       } else {
         for (const t of tasks) {
-          process.stdout.write(`${formatTaskSummary(t)} (${t.id})\n`)
+          process.stdout.write(`${formatTaskSummary(t, loadConfig().language)} (${t.id})\n`)
         }
       }
       return 0

@@ -4,7 +4,9 @@ import crypto from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import { atomicWriteFile } from './config.ts'
 import { ensureGitExclude } from './git-exclude.ts'
+import type { BridgeLanguage } from './i18n.ts'
 import { ensureStateDirs, getTaskFilesRoot, sanitizeId } from './paths.ts'
+import { reasonText } from './reasons.ts'
 
 export const HANDOFF_DIR_NAME = '.gemini-bridge'
 
@@ -23,6 +25,7 @@ export function generateTaskId(now = new Date()): string {
   return `${stamp}-${rand}`
 }
 
+/** Empty if the brief has no line to take a title from. */
 export function extractTaskTitle(briefText: string, maxLen = 60): string {
   for (const raw of briefText.split(/\r?\n/)) {
     let line = raw.trim()
@@ -41,7 +44,7 @@ export function extractTaskTitle(briefText: string, maxLen = 60): string {
     }
     return line
   }
-  return '未命名任务'
+  return ''
 }
 
 export interface TaskFiles {
@@ -50,10 +53,10 @@ export interface TaskFiles {
   resultPath: string
 }
 
-function assertNoSymlinkPath(targetPath: string): void {
+function assertNoSymlinkPath(targetPath: string, language: BridgeLanguage): void {
   try {
     if (lstatSync(targetPath).isSymbolicLink()) {
-      throw new Error(`拒绝访问软链接路径：${targetPath}`)
+      throw new Error(reasonText(language).symlinkRefused(targetPath))
     }
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return
@@ -65,6 +68,7 @@ export function prepareAppTaskFiles(
   projectDir: string,
   taskId: string,
   briefText: string,
+  language: BridgeLanguage = 'zh',
 ): TaskFiles {
   const safeId = sanitizeId(taskId)
   ensureGitExclude(projectDir, `${HANDOFF_DIR_NAME}/`)
@@ -72,16 +76,16 @@ export function prepareAppTaskFiles(
   const taskDir = path.join(handoffRoot, safeId)
   const briefPath = path.join(taskDir, 'brief.md')
   const resultPath = path.join(taskDir, 'result.md')
-  assertNoSymlinkPath(handoffRoot)
-  assertNoSymlinkPath(taskDir)
+  assertNoSymlinkPath(handoffRoot, language)
+  assertNoSymlinkPath(taskDir, language)
   mkdirSync(taskDir, { recursive: true, mode: 0o700 })
   try {
     chmodSync(taskDir, 0o700)
   } catch {
     // ignore
   }
-  assertNoSymlinkPath(briefPath)
-  assertNoSymlinkPath(resultPath)
+  assertNoSymlinkPath(briefPath, language)
+  assertNoSymlinkPath(resultPath, language)
   atomicWriteFile(briefPath, briefText.endsWith('\n') ? briefText : `${briefText}\n`, 0o600)
   return { taskDir, briefPath, resultPath }
 }
@@ -144,8 +148,9 @@ export function readResultText(resultPath: string): string {
   }
 }
 
-export function readResultPreview(resultPath: string, maxChars = 4000): string {
+export function readResultPreview(resultPath: string, maxChars = 4000, language: BridgeLanguage = 'zh'): string {
   if (!resultPath || !existsSync(resultPath)) return ''
+  const cut = `\n\n${reasonText(language).previewCut}`
   try {
     const stat = statSync(resultPath)
     if (!stat.isFile() || stat.size === 0) return ''
@@ -153,7 +158,7 @@ export function readResultPreview(resultPath: string, maxChars = 4000): string {
     if (stat.size <= headBytes) {
       const text = readFileSync(resultPath, 'utf8')
       if (text.length <= maxChars) return text
-      return `${text.slice(0, maxChars)}\n\n…（内容已截断，完整结果见 result.md）`
+      return `${text.slice(0, maxChars)}${cut}`
     }
     const fd = openSync(resultPath, 'r')
     try {
@@ -161,8 +166,8 @@ export function readResultPreview(resultPath: string, maxChars = 4000): string {
       const bytesRead = readSync(fd, buf, 0, headBytes, 0)
       const decoder = new StringDecoder('utf8')
       const text = decoder.write(buf.subarray(0, bytesRead))
-      if (text.length <= maxChars) return `${text}\n\n…（内容已截断，完整结果见 result.md）`
-      return `${text.slice(0, maxChars)}\n\n…（内容已截断，完整结果见 result.md）`
+      if (text.length <= maxChars) return `${text}${cut}`
+      return `${text.slice(0, maxChars)}${cut}`
     } finally {
       closeSync(fd)
     }

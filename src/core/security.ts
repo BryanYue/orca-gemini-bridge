@@ -1,7 +1,9 @@
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import type { BridgeLanguage } from './i18n.ts'
 import { expandHomePath } from './paths.ts'
+import { reasonText } from './reasons.ts'
 import type { SecurityCheckResult } from './types.ts'
 
 function normalizePathNoTrailingSlash(p: string): string {
@@ -40,15 +42,16 @@ function normalizeBlockedRoot(root: string): string {
 
 export function checkDirectoryAllowed(
   rawDir: string,
-  options?: { blockedRoots?: readonly string[] },
+  options?: { blockedRoots?: readonly string[]; language?: BridgeLanguage },
 ): SecurityCheckResult {
+  const text = reasonText(options?.language ?? 'zh')
   const trimmed = rawDir.trim()
   if (!trimmed) {
     return {
       allowed: false,
       code: 'invalid_dir',
       canonicalDir: null,
-      reason: '目标目录不能为空',
+      reason: text.dirEmpty,
     }
   }
   if (trimmed.startsWith('-')) {
@@ -56,7 +59,7 @@ export function checkDirectoryAllowed(
       allowed: false,
       code: 'invalid_dir',
       canonicalDir: null,
-      reason: '非法目录参数（禁止以 - 开头）',
+      reason: text.dirStartsWithDash,
     }
   }
 
@@ -66,7 +69,7 @@ export function checkDirectoryAllowed(
       allowed: false,
       code: 'invalid_dir',
       canonicalDir: null,
-      reason: `目标目录必须是绝对路径：${rawDir}`,
+      reason: text.dirNotAbsolute(rawDir),
     }
   }
 
@@ -75,7 +78,7 @@ export function checkDirectoryAllowed(
       allowed: false,
       code: 'dir_not_found',
       canonicalDir: null,
-      reason: `目标目录不存在：${expanded}`,
+      reason: text.dirNotFound(expanded),
     }
   }
 
@@ -86,7 +89,7 @@ export function checkDirectoryAllowed(
         allowed: false,
         code: 'invalid_dir',
         canonicalDir: null,
-        reason: `目标路径不是目录：${expanded}`,
+        reason: text.dirNotAFolder(expanded),
       }
     }
     const canonicalDir = normalizePathNoTrailingSlash(realpathSync.native(expanded))
@@ -98,8 +101,7 @@ export function checkDirectoryAllowed(
           allowed: false,
           code: 'blocked_dir',
           canonicalDir: null,
-          reason:
-            '禁止将 ~/.orca/bots/ 作为 Gemini.app 工作目录（避免在 Bot 目录写入 .gemini-bridge 产物）；请改传具体代码仓/worktree 目录或改用网页版',
+          reason: text.dirBlocked,
         }
       }
     }
@@ -114,7 +116,7 @@ export function checkDirectoryAllowed(
       allowed: false,
       code: 'dir_not_found',
       canonicalDir: null,
-      reason: `无法解析目标目录：${err instanceof Error ? err.message : String(err)}`,
+      reason: text.dirUnresolved(err instanceof Error ? err.message : String(err)),
     }
   }
 }

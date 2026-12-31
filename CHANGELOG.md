@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- Update the command line and the Orca plugin together, then start new agent sessions: a session that was already open keeps the old MCP server running. Both versions share one state directory, and 0.2.0 does not recognize a slot that this version left in `error` with an English reason, so `prepare-slots` of 0.2.0 would free it while Gemini may still be working.
+
 ### Added
 
 - The Orca plugin also notifies you when a task finishes or fails, once per round, under the same setting as the approval notification. Tasks you cancel, and tasks that had already ended when the plugin started, are not announced.
@@ -13,10 +17,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- With the language set to `en`, the command line including `--help`, the MCP tool descriptions and errors, and the plugin's fallback messages are in English, and the plugin's settings and command names read in both languages. Some error reasons, and the Web label in task results, are still Chinese. Start a new agent session to see the English tool descriptions.
+- With the language set to `en`, the command line including `--help`, the MCP tool descriptions and errors, and the plugin's fallback messages are in English, and the plugin's settings and command names read in both languages. So are the reasons why a task failed or was refused, and the Web label in task results. A reason is stored in the language that was set at that moment and is not translated later. Start a new agent session to see the English tool descriptions.
+- Error reasons only say what happened and leave the advice to the next steps, which some of them contradicted: a background process that exited, a dialog on the Gemini page, all slots in use, and two conversations with the title of one `Bridge Slot N`. Codes and `reason` values are the same as before.
 
 ### Fixed
 
+- A task that ran out of time, or whose approval did, no longer says that it was stopped when that could not be confirmed. It says that the slot waits for you to release it.
+- A follow-up to a task whose slot is in `error` says that the slot waits for you to release it. It used to say that the slot was busy and to try again later.
 - A Gemini Web task is no longer recorded as not sent when a dialog opens after Send was pressed, or when the press itself fails. It is `maybe_sent`, and its slot stays in `error` until you release it. `retry_safe` is `true` for a failed web task only when it is certain that nothing was pressed; most failures recorded by earlier versions do not say, so they stay `false`.
 
 ## [0.2.0] - 2026-12-31

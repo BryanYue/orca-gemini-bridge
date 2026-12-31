@@ -35,7 +35,7 @@ orca-gemini-bridge doctor
 - Install globally first. `setup-agent` refuses to run through `npx`, whose temporary directory can disappear.
 - `all` skips a tool that has no config file yet. Name the tool, for example `--agent codex`, to create one.
 - Start a new session in your agent so that it loads the server.
-- The language setting covers the command line, the MCP server and the plugin. Some error reasons for tasks, folders and slots, and the Web label in task results, are still in Chinese.
+- The language setting covers the command line, the MCP server and the plugin. The reason why a task failed is stored in the language that was set at that moment, and stays in it.
 - After you switch the language, start a new agent session: most clients read the MCP tool descriptions only when they connect.
 
 ## Run your first task

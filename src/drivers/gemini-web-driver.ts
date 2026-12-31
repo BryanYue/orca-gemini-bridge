@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, statSync } from 'node:fs'
 import path from 'node:path'
-import { atomicWriteJson, loadConfig } from '../core/config.ts'
-import { t } from '../core/i18n.ts'
+import { atomicWriteJson } from '../core/config.ts'
+import { t, type BridgeLanguage } from '../core/i18n.ts'
 import { resolveEgoBrowserBin } from '../core/paths.ts'
+import { reasonText, type ReasonText } from '../core/reasons.ts'
 import {
   getWebModelMenuKeywords,
   WEB_THINKING_MENU_LABELS,
@@ -111,6 +112,12 @@ function loadBaseline(resultPath: string): WebBaselineState | null {
 }
 
 export class DefaultEgoRunner implements EgoCommandRunner {
+  private readonly language: () => BridgeLanguage
+
+  constructor(language: () => BridgeLanguage = () => 'zh') {
+    this.language = language
+  }
+
   runScript(script: string, serverName: string, timeoutMs: number): Promise<EgoCommandResult> {
     return new Promise((resolve) => {
       const args: string[] = []
@@ -136,7 +143,7 @@ export class DefaultEgoRunner implements EgoCommandRunner {
         if (settled) return
         settled = true
         child.kill('SIGTERM')
-        resolve({ ok: false, stdout, stderr: `${stderr}\nego-browser 执行超时` })
+        resolve({ ok: false, stdout, stderr: `${stderr}\n${reasonText(this.language()).webTimedOut}` })
       }, timeoutMs)
 
       child.stdout.on('data', (chunk: string) => {
@@ -150,7 +157,7 @@ export class DefaultEgoRunner implements EgoCommandRunner {
         settled = true
         clearTimeout(timer)
         // ENOENT: there is no ego-browser to start, so no script ran and the user needs ego lite.
-        const stderr = err.code === 'ENOENT' ? t(loadConfig().language).egoBrowserMissing : err.message
+        const stderr = err.code === 'ENOENT' ? t(this.language()).egoBrowserMissing : err.message
         resolve({ ok: false, stdout, stderr, started: child.pid !== undefined })
       })
       child.on('close', (code) => {
@@ -1923,8 +1930,10 @@ export function buildWebDispatchScript(params: {
   /** Absolute path of the file the script writes right before it can send. */
   stagePath: string
   marker?: string
+  language?: BridgeLanguage
 }): string {
   const marker = params.marker ?? RESULT_MARKER
+  const text = reasonText(params.language ?? 'zh')
   const webMode: WebMode = params.webMode ?? 'chat'
   const modelKeywords = params.model
     ? getWebModelMenuKeywords(params.model, params.modelMenuKeywords)
@@ -1946,6 +1955,17 @@ const THINKING_EN = ${JSON.stringify(thinkingLabels?.en ?? '')};
 const CONV_URL = ${JSON.stringify(params.convUrl ?? '')};
 const MARKER = ${JSON.stringify(marker)};
 const STAGE_PATH = ${JSON.stringify(params.stagePath)};
+const TEXT = ${JSON.stringify({
+    stageFileFailed: text.webStageFileFailed('{cause}'),
+    notSignedIn: text.webNotSignedIn,
+    noInputBox: text.webNoInputBox,
+    taskModeFailed: text.webTaskModeFailed,
+    promptNotEntered: text.webPromptNotEntered,
+    dialog: text.webDialog,
+    dialogAfterSend: text.webDialogAfterSend,
+    sendUnconfirmed: text.webSendUnconfirmed,
+    noSendButton: text.webNoSendButton,
+  })};
 
 // The only judge of whether anything was pressed: every failure below reports it as maybeSent.
 let sendStarted = false;
@@ -1961,7 +1981,7 @@ async function markSending() {
     const { writeFileSync } = await import("node:fs");
     writeFileSync(STAGE_PATH, '{"stage":"sending"}\\n', { mode: 0o600 });
   } catch (err) {
-    throw new Error("无法写入发送阶段文件，已放弃发送（" + ((err && err.code) || err) + "）");
+    throw new Error(TEXT.stageFileFailed.replace("{cause}", () => String((err && err.code) || err)));
   }
   sendStarted = true;
 }
@@ -2312,9 +2332,9 @@ try {
 
   const checkUrl = (inspection && inspection.url) || await page.evaluate(() => location.href).catch(() => "");
   if (checkUrl.includes("accounts.google.com") || (inspection && inspection.needsLogin)) {
-    emit({ ok: false, needsLogin: true, maybeSent: sendStarted, error: "ego-browser 中的 Gemini 网页版未登录，请先在 ego lite 打开 gemini.google.com 登录个人账号 " + formatDiag(inspection, checkUrl) });
+    emit({ ok: false, needsLogin: true, maybeSent: sendStarted, error: TEXT.notSignedIn + " " + formatDiag(inspection, checkUrl) });
   } else if (!inspection || !inspection.composerFound) {
-    emit({ ok: false, maybeSent: sendStarted, error: "未在 Gemini 网页版找到输入框（页面可能仍在加载或结构已变化） " + formatDiag(inspection, checkUrl) });
+    emit({ ok: false, maybeSent: sendStarted, error: TEXT.noInputBox + " " + formatDiag(inspection, checkUrl) });
   } else {
     let taskReady = true;
     if (WEB_MODE === "task") {
@@ -2336,7 +2356,7 @@ try {
 
     if (!taskReady) {
       await cleanupMarkers(page);
-      emit({ ok: false, maybeSent: sendStarted, error: "未能切换到 Gemini 网页版「任务」模式（未确认任务模式激活） " + formatDiag(inspection, checkUrl) });
+      emit({ ok: false, maybeSent: sendStarted, error: TEXT.taskModeFailed + " " + formatDiag(inspection, checkUrl) });
     } else {
       await selectModelAndThinking(page, inspection);
       inspection = await inspectPage(page, true) || inspection;
@@ -2354,7 +2374,7 @@ try {
       const filled = await fillComposer(page, PROMPT, Boolean(inspection.composerInShadow), PROMPT_ANCHOR.promptSnippet);
       if (!filled) {
         await cleanupMarkers(page);
-        emit({ ok: false, maybeSent: sendStarted, error: "未能将提示词写入 Gemini 网页版输入框 " + formatDiag(inspection, checkUrl) });
+        emit({ ok: false, maybeSent: sendStarted, error: TEXT.promptNotEntered + " " + formatDiag(inspection, checkUrl) });
       } else {
         for (let w = 0; w < 4; w++) {
           await new Promise((r) => setTimeout(r, 250));
@@ -2440,13 +2460,11 @@ try {
         if (!submitted) {
           let what;
           if (dialogHit) {
-            what = sendStarted
-              ? "点了发送之后，网页弹出了对话框 "
-              : "Gemini 网页版弹出确认/引导对话框，请在浏览器中手动处理后重试 ";
+            what = sendStarted ? TEXT.dialogAfterSend : TEXT.dialog;
           } else {
-            what = clicked || enterPressed ? "已触发发送但未检测到消息提交 " : "未能找到或点击发送按钮 ";
+            what = clicked || enterPressed ? TEXT.sendUnconfirmed : TEXT.noSendButton;
           }
-          emit({ ok: false, maybeSent: sendStarted, error: what + formatDiag(inspection, convUrl) });
+          emit({ ok: false, maybeSent: sendStarted, error: what + " " + formatDiag(inspection, convUrl) });
         } else {
           emit({
             ok: true,
@@ -2486,13 +2504,13 @@ try {
   const spaces = await listTaskSpaces();
   const entry = spaces.find((s) => s.name === NAME);
   if (!entry) {
-    emit({ reachable: false, busy: false, done: false, error: "网页版 TaskSpace 不存在：" + NAME });
+    emit({ reachable: false, busy: false, done: false, spaceMissing: true });
   } else {
     const task = ${buildTaskSpaceAcquireJs(false)};
     const page = task.page("p1");
     const url = await page.evaluate(() => location.href);
     if (url.includes("accounts.google.com")) {
-      emit({ reachable: true, busy: false, done: false, needsLogin: true, error: "Gemini 网页版登录态已失效" });
+      emit({ reachable: true, busy: false, done: false, needsLogin: true });
     } else {
       const state = await page.evaluate((base) => {
         const extractFn = ${extractGeminiWebState.toString()};
@@ -2598,11 +2616,18 @@ try {
 
 export class GeminiWebDriver implements WebDriver {
   readonly runner: EgoCommandRunner
+  private readonly language: () => BridgeLanguage
   private readonly lastSeenText = new Map<string, { text: string; stableCount: number }>()
   private readonly unreachableStreaks = new Map<string, number>()
 
-  constructor(options?: { runner?: EgoCommandRunner }) {
-    this.runner = options?.runner ?? new DefaultEgoRunner()
+  /** `language` is asked each time there is something to say, so a change of the setting counts at once. */
+  constructor(options?: { runner?: EgoCommandRunner; language?: () => BridgeLanguage }) {
+    this.language = options?.language ?? (() => 'zh')
+    this.runner = options?.runner ?? new DefaultEgoRunner(this.language)
+  }
+
+  private get text(): ReasonText {
+    return reasonText(this.language())
   }
 
   async dispatch(input: WebDispatchInput): Promise<WebDispatchOutput> {
@@ -2621,6 +2646,7 @@ export class GeminiWebDriver implements WebDriver {
       modelMenuKeywords: input.modelMenuKeywords ?? null,
       convUrl: input.slot.convId,
       stagePath,
+      language: this.language(),
     })
     const res = await this.runner.runScript(script, input.egoServerName, Math.min(60000, input.timeoutSec * 1000))
     // Only a file: that is what the script writes there.
@@ -2671,7 +2697,7 @@ export class GeminiWebDriver implements WebDriver {
       ok: false,
       maybeSent: sendStarted,
       notSent: res.started === false,
-      error: res.stderr.trim() || res.stdout.trim() || 'ego-browser 返回无法解析',
+      error: res.stderr.trim() || res.stdout.trim() || this.text.webUnreadableReply,
     }
   }
 
@@ -2683,6 +2709,7 @@ export class GeminiWebDriver implements WebDriver {
     const parsed = parseEgoFromStreams<{
       reachable: boolean
       busy: boolean
+      spaceMissing?: boolean
       needsLogin?: boolean
       responseText?: string
       responseCount?: number
@@ -2726,7 +2753,7 @@ export class GeminiWebDriver implements WebDriver {
         reachable: false,
         busy: false,
         done: false,
-        error: res.stderr.trim() || '读取 Gemini 网页版状态失败',
+        error: res.stderr.trim() || this.text.webStateUnreadable,
       }
     }
     if (parsed.needsLogin) {
@@ -2738,12 +2765,12 @@ export class GeminiWebDriver implements WebDriver {
         busy: false,
         done: false,
         needsLogin: true,
-        error: parsed.error ?? null,
+        error: parsed.error ?? this.text.webSignInExpired,
       }
     }
     if (!parsed.reachable) {
       const msg = parsed.error ?? ''
-      if (msg.includes('TaskSpace 不存在')) {
+      if (parsed.spaceMissing) {
         this.unreachableStreaks.delete(resultPath)
         this.lastSeenText.delete(resultPath)
         persistPollState({ lastSeenText: undefined, stableCount: 0, unreachableStreak: 0 })
@@ -2751,7 +2778,7 @@ export class GeminiWebDriver implements WebDriver {
           reachable: false,
           busy: false,
           done: false,
-          error: msg || null,
+          error: this.text.webSpaceMissing(spaceName),
         }
       }
       const streak = currentStreak + 1

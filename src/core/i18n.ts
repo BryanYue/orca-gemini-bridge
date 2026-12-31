@@ -243,7 +243,6 @@ export interface UiStrings {
   notifyDoneTitle: (title: string) => string
   notifyDoneBody: string
   notifyFailedTitle: (title: string) => string
-  notifyFailedSeePanel: (reason: string) => string
   workerFallbackHistoryMsg: string
   workerFullExportTooLarge: string
   workerTaskNotFound: (id: string) => string
@@ -520,7 +519,6 @@ const ZH_STRINGS: UiStrings = {
   notifyDoneTitle: (title) => `Gemini 任务完成：${title}`,
   notifyDoneBody: '在 Gemini Bridge 面板查看结果。',
   notifyFailedTitle: (title) => `Gemini 任务失败：${title}`,
-  notifyFailedSeePanel: (reason) => `原因见 Gemini Bridge 面板（代码 ${reason}）。`,
   workerFallbackHistoryMsg: '当前轮尚未写入 result.md，已展示最近一轮历史结果',
   workerFullExportTooLarge: '结果文件超过 512 KB 单次直读上限，请使用分片流式读取或直接打开源文件',
   workerTaskNotFound: (id) => `未找到任务：${id}`,
@@ -812,7 +810,6 @@ const EN_STRINGS: UiStrings = {
   notifyDoneTitle: (title) => `Gemini task finished: ${title}`,
   notifyDoneBody: 'See the result in the Gemini Bridge panel.',
   notifyFailedTitle: (title) => `Gemini task failed: ${title}`,
-  notifyFailedSeePanel: (reason) => `See the Gemini Bridge panel for the reason (code ${reason}).`,
   workerFallbackHistoryMsg: 'Current turn has not written result.md yet; showing previous turn result',
   workerFullExportTooLarge:
     'Result exceeds the 512 KB single-call limit. Use chunked streaming or open the file directly.',

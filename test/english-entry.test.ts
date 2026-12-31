@@ -7,7 +7,8 @@ import { createMcpHandler } from '../src/cli/mcp-server.ts'
 import { loadConfig, saveConfig } from '../src/core/config.ts'
 import { t } from '../src/core/i18n.ts'
 import { BridgeOrchestrator } from '../src/core/orchestrator.ts'
-import { ensureSlotsLocked, loadSlots, saveSlots, saveTask, STOP_UNCONFIRMED } from '../src/core/store.ts'
+import { reasonText } from '../src/core/reasons.ts'
+import { ensureSlotsLocked, loadSlots, saveSlots, saveTask } from '../src/core/store.ts'
 import type { SlotRecord, TaskRecord } from '../src/core/types.ts'
 import { withStateSandbox } from './support/sandbox.ts'
 
@@ -146,7 +147,7 @@ test('English: nothing the command line words itself holds Chinese', async (tc) 
     await run(['prune'], 0)
     await run(['prune', '--dry-run'], 0)
 
-    slots({ 'web-1': { status: 'error', lastError: STOP_UNCONFIRMED.web } })
+    slots({ 'web-1': { status: 'error', lastError: reasonText('en').stopUnconfirmed.web } })
     await run(['slots', '--release', 'web-1'], 0)
 
     saveTask(record({ status: 'queued', slotId: null }), stateDir)

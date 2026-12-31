@@ -539,13 +539,7 @@ function finishedNotice(task: TaskRecord, language: BridgeLanguage): { title: st
   if (task.status === 'done') {
     return { title: s.notifyDoneTitle(task.title), body: s.notifyDoneBody }
   }
-  let cause = task.error ?? s.unknownError
-  // Several errors are stored in Chinese whatever the language is.
-  if (language === 'en' && /[\u3400-\u9fff]/.test(cause)) {
-    const pointer = s.notifyFailedSeePanel(task.reason ?? 'unknown')
-    cause = task.reason === 'maybe_sent' ? s.maybeSentError(pointer) : pointer
-  }
-  return { title: s.notifyFailedTitle(task.title), body: cause }
+  return { title: s.notifyFailedTitle(task.title), body: task.error ?? s.unknownError }
 }
 
 /**
@@ -766,8 +760,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   lastPruneAt = 0
   cachedTelemetry = null
 
-  const appDriver = new GeminiAppDriver()
-  const webDriver = new GeminiWebDriver()
+  const language = () => loadConfig().language
+  const appDriver = new GeminiAppDriver({ language })
+  const webDriver = new GeminiWebDriver({ language })
   const orchestrator = new BridgeOrchestrator({ appDriver, webDriver })
 
   const readCurrentView = (forceTelemetry = false): BridgeStateView => {

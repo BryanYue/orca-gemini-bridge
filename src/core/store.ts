@@ -23,6 +23,7 @@ import {
   getTaskPath,
   getTasksDir,
 } from './paths.ts'
+import { reasonText, type ReasonText } from './reasons.ts'
 import type {
   BridgeConfig,
   BridgeCounts,
@@ -30,7 +31,6 @@ import type {
   BridgeSnapshot,
   DoctorReport,
   SlotRecord,
-  TargetKind,
   TaskRecord,
 } from './types.ts'
 
@@ -248,11 +248,6 @@ export function isPinnedAppSlotTitle(title: string | null): boolean {
   return Boolean(title && /^Bridge Slot \d+$/.test(title.trim()))
 }
 
-export const STOP_UNCONFIRMED: Record<TargetKind, string> = {
-  app: '未能确认停止 Gemini.app 任务，请检查对话后手动释放槽位',
-  web: '未能确认停止 Gemini 网页版任务，请检查浏览器后手动释放槽位',
-}
-
 /**
  * Takes the task off its slot, which is free again unless `heldFor` says why it has to wait for the user. Only a
  * "Bridge Slot N" stays bound when free: in any other the next task opens a conversation of its own.
@@ -276,10 +271,10 @@ export function endLease(slot: SlotRecord, now: number, heldFor: string | null =
  * is no harm to a task with a conversation of its own, but the next one in a "Bridge Slot N" is sent into the same
  * conversation, and the next one in a Web slot loads its page in place of the one still replying.
  */
-function endLostLease(slot: SlotRecord, task: TaskRecord | null, now: number): void {
+function endLostLease(slot: SlotRecord, task: TaskRecord | null, now: number, text: ReasonText): void {
   const finished = task?.status === 'done' || (task?.target === 'app' && checkResultDone(task.resultPath).done)
   const inTheWay = slot.target === 'web' || isPinnedAppSlotTitle(slot.convTitle)
-  endLease(slot, now, inTheWay && !finished ? STOP_UNCONFIRMED[slot.target] : null)
+  endLease(slot, now, inTheWay && !finished ? text.stopUnconfirmed[slot.target] : null)
 }
 
 export function hasDeadLeases(stateDir?: string): boolean {
@@ -311,12 +306,13 @@ export function reapDeadLeases(stateDir?: string): { slotsChanged: boolean; task
     const active = task !== null && isActiveStatus(task.status)
     if (active && (task.workerPid ? isPidAlive(task.workerPid) : slot.leasePid)) continue
 
-    endLostLease(slot, task, now)
+    const text = reasonText(loadConfig(stateDir).language)
+    endLostLease(slot, task, now, text)
     slotsChanged = true
     if (active) {
       task.status = 'failed'
       task.reason = 'worker_exited'
-      task.error = '后台轮询进程已意外退出，请检查任务目录 result.md 后决定是否追问或重试'
+      task.error = text.pollerExited
       task.finishedAt = now
       saveTask(task, stateDir)
       tasksChanged += 1
@@ -359,12 +355,13 @@ export async function bindPollerPidLocked(
       if (!pollerPid || pollerPid <= 0) {
         task.status = 'failed'
         task.reason = 'poller_spawn_failed'
-        task.error = '无法启动后台轮询进程，已自动释放槽位'
+        const text = reasonText(loadConfig(stateDir).language)
+        task.error = text.pollerNotStarted(null)
         task.finishedAt = now
         const slot = slots.find((s) => s.id === slotId && s.currentTaskId === taskId)
         if (slot) {
-          endLostLease(slot, task, now)
-          if (slot.lastError) task.error = `无法启动后台轮询进程。${slot.lastError}`
+          endLostLease(slot, task, now, text)
+          task.error = text.pollerNotStarted(slot.lastError)
           slot.lastError ??= task.error
         }
         saveTask(task, stateDir)

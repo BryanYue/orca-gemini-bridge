@@ -11,7 +11,9 @@ import {
   writeFileSync,
 } from 'node:fs'
 import path from 'node:path'
+import { loadConfig } from './config.ts'
 import { ensureStateDirs, getLocksDir, sanitizeId } from './paths.ts'
+import { reasonText } from './reasons.ts'
 
 export interface LockOwner {
   pid: number
@@ -254,7 +256,7 @@ export async function withLock<T>(
         continue
       }
       if (now >= deadline) {
-        throw new Error(`获取锁超时：${name}`)
+        throw new Error(reasonText(loadConfig(root).language).lockTimeout(name))
       }
       await sleepMs(pollMs)
     }
