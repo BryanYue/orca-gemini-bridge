@@ -728,7 +728,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     orca.panels.handle('bridge.focusGemini', async (input) => {
       const taskId = input?.taskId
       const convTitle = taskId ? (loadTask(taskId)?.convTitle ?? null) : null
-      return appDriver.focusWindow(convTitle)
+      return appDriver.focusWindow(convTitle, taskId)
     }),
   )
 

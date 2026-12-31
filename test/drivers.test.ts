@@ -18,7 +18,6 @@ import {
   findTaskModeButton,
   GeminiAppDriver,
   isComposerEmpty,
-  listSidebarConversations,
   normalizeSidebarTitle,
 } from '../src/drivers/gemini-app-driver.ts'
 import {
@@ -49,10 +48,8 @@ test('parses real Gemini.app 1.159.5 Task mode AX tree fixture accurately', () =
   assert.equal(findFolderButton(nodes)?.index, 104)
   assert.match(findModelSelectorButton(nodes)?.label ?? '', /Pro/)
 
-  const convs = listSidebarConversations(nodes)
-  assert.ok(convs.includes('Demo Task Alpha'))
-  assert.ok(convs.includes('API Pagination Notes'))
-  assert.ok(!convs.includes('库'))
+  assert.ok(findSidebarConversationButton(nodes, 'Demo Task Alpha'))
+  assert.ok(findSidebarConversationButton(nodes, 'API Pagination Notes'))
 })
 
 test('detects Chinese/English confirmation cards and enforces bound-slot isolation', async () => {
@@ -61,6 +58,7 @@ test('detects Chinese/English confirmation cards and enforces bound-slot isolati
     '\t1 列表 边栏',
     '\t\t2 button (selected) Bridge Slot 1',
     '\t\t3 button Bridge Slot 10',
+    '\t9 heading 读 .gemini-bridge/t1/brief.md',
     '\t4 group',
     '\t\t5 text 要运行 “run_command” 吗？',
     '\t\t6 button 允许',
@@ -112,9 +110,6 @@ test('detects Chinese/English confirmation cards and enforces bound-slot isolati
     async setValue() {
       return { ok: true }
     },
-    async scroll() {
-      return { ok: true }
-    },
   }
 
   const slotBound: SlotRecord = {
@@ -133,7 +128,7 @@ test('detects Chinese/English confirmation cards and enforces bound-slot isolati
     updatedAt: 0,
   }
   const slotUnbound: SlotRecord = { ...slotBound, convTitle: null, currentTaskId: null }
-  const slotOther: SlotRecord = { ...slotBound, id: 'app-2', index: 2, convTitle: 'Bridge Slot 2' }
+  const slotOther: SlotRecord = { ...slotBound, id: 'app-2', index: 2, convTitle: 'Bridge Slot 2', currentTaskId: 't2' }
 
   const driver = new GeminiAppDriver({ computer: mockComputer, sleep: async () => {} })
   // Unbound slot must NEVER auto-click even under full_access
@@ -299,9 +294,6 @@ test('GeminiAppDriver starts new chat for unbound dispatch and does not misjudge
       phase = 'after_write'
       return { ok: true }
     },
-    async scroll() {
-      return { ok: true }
-    },
   }
 
   const slot: SlotRecord = {
@@ -392,9 +384,6 @@ test('GeminiAppDriver rejects unbound dispatch without new-chat button and unbou
       return { ok: true }
     },
     async setValue() {
-      return { ok: true }
-    },
-    async scroll() {
       return { ok: true }
     },
   }
@@ -580,6 +569,7 @@ test('GeminiAppDriver captures newly created sidebar conversation title after un
       '\t4 button (selected) 任务',
       '\t5 text entry area (settable) 分配任务',
       '\t8 button 停止',
+      '\t9 heading 读 .gemini-bridge/t-cap/brief.md 照做',
     ].join('\n'),
   }
   assert.equal(findSelectedSidebarConversation(parseTreeText(trees.after_send)), '状态机审计核验')
@@ -615,9 +605,6 @@ test('GeminiAppDriver captures newly created sidebar conversation title after un
       },
       async setValue() {
         phase = 'after_write'
-        return { ok: true }
-      },
-      async scroll() {
         return { ok: true }
       },
     },
@@ -682,6 +669,8 @@ test('GeminiAppDriver captures newly created sidebar conversation title after un
   // Verify real folder-access confirmation card with Unicode bidi marks + task-ID active check after title rename
   const liveFolderAccessTree = [
     '0 standard window Gemini - Demo Repo Audit Task',
+    '\t7 列表 边栏',
+    '\t\t8 button (selected) “Demo Repo Audit Task”，需要注意',
     '\t77 heading 读 .gemini-bridge/20261229-092329-41c383/brief.md 照做（工作目录 /Users/dev/workspace/demo-repo）。',
     '\t83 container 要授予对“\u2068demo-repo\u2069”的访问权限吗？',
     '\t\t84 heading 要授予对“\u2068demo-repo\u2069”的访问权限吗？',
@@ -726,9 +715,6 @@ test('GeminiAppDriver captures newly created sidebar conversation title after un
         return { ok: true, delivery: 'background' }
       },
       async setValue() {
-        return { ok: true }
-      },
-      async scroll() {
         return { ok: true }
       },
     },
@@ -819,9 +805,6 @@ test('GeminiAppDriver safe_auto allows task projectDir and blocks parent connect
           async setValue() {
             return { ok: true }
           },
-          async scroll() {
-            return { ok: true }
-          },
         },
       })
     }
@@ -871,6 +854,7 @@ test('GeminiAppDriver stopTask denies pending confirmation then clicks Stop and 
     '\t1 heading 读 .gemini-bridge/t-1/brief.md',
     '\t10 button 停止回答',
   ].join('\n')
+  const stoppedTree = generatingTree.split('\n').slice(0, 2).join('\n')
   const confirmNodes = parseTreeText(confirmTree)
   const hit = findDetectedConfirmation(confirmNodes)
   assert.equal(hit?.denyButton?.index, 4)
@@ -888,7 +872,7 @@ test('GeminiAppDriver stopTask denies pending confirmation then clicks Stop and 
       },
       async getAppState() {
         pollCount += 1
-        const treeText = pollCount === 1 ? confirmTree : generatingTree
+        const treeText = pollCount === 1 ? confirmTree : clicks.includes(10) ? stoppedTree : generatingTree
         return {
           ok: true,
           snapshot: {
@@ -909,9 +893,6 @@ test('GeminiAppDriver stopTask denies pending confirmation then clicks Stop and 
         return { ok: true, delivery: 'background' }
       },
       async setValue() {
-        return { ok: true }
-      },
-      async scroll() {
         return { ok: true }
       },
     },
@@ -1145,9 +1126,6 @@ test('ask mode reads sidebar attention suffix without switching, web scripts han
         return { ok: true }
       },
       async setValue() {
-        return { ok: true }
-      },
-      async scroll() {
         return { ok: true }
       },
     },

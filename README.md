@@ -54,7 +54,8 @@ Coding Agents (Claude Code / Codex CLI / Antigravity / Terminal)
 - **Permission levels**
   - `ask` (default: the bridge clicks no confirmation card; you approve each one).
   - `safe_auto` (opt-in): clicks Allow on read/edit tool cards, matched by tool name without path parsing; on folder-access cards whose folder name matches the task directory; and Continue on the "backup can't be completed" card, so the change proceeds without a backup.
-  - `full_access` (opt-in, high risk): clicks every recognised confirmation card, including command, network, and delete tools. The code does not restrict directories, so use it only with trusted ones.
+  - `full_access` (opt-in, high risk): clicks every tool, folder-access, and backup card, including command, network, and delete tools. The code does not restrict directories, so use it only with trusted ones.
+  - Any other card with Allow and Cancel is left to you at every level. The task shows as waiting for approval, with the text of the card.
   - These levels only decide which cards the bridge clicks. They are not a sandbox: the bridge cannot limit what Gemini.app reads or writes, and App tasks have no read-only mode.
   - The per-task `permission_cap` can only lower the level. An agent that can run shell commands can still change the global default with `gemini-bridge config --set-permission`.
   - A follow-up never runs at a higher level than the round before it, even if you have raised the default or pass a higher `permission_cap`. Dispatch a new task to use a higher level.
@@ -159,6 +160,7 @@ gemini-bridge prune --dry-run --json
 - **Live streaming cap while running**: During `running`, the panel's live view refreshes the first `64 KB` from offset 0. Longer outputs remain fully readable via streaming pagination once the task finishes.
 - **Chat-only caller jump**: Orca's Host API provides `terminal.focus` for terminal sessions and `orca bot chats open --focus` for Bot branch chats; ordinary chat sessions fall back to opening their workspace (`打开所在工作区`).
 - **Gemini Web sign-in**: If a task fails with `needs_login`, sign in once to `https://gemini.google.com/app` inside `ego lite` and retry.
+- **`maybe_sent`**: The bridge was cut off while sending, or could not confirm the send, so Gemini may have received the message. Look at the conversation in Gemini before you dispatch again. The slot stays in `error` until you release it in the panel or with `gemini-bridge slots --release <slot_id>`.
 - **Gemini.app Accessibility**: If `doctor` reports `orca computer` unavailable on macOS, grant Accessibility permission to Orca in System Settings → Privacy & Security → Accessibility.
 - **Permission caution**: `defaultPermission` defaults to `ask` (the bridge clicks no confirmation card). Only opt in to `safe_auto` or `full_access` if you explicitly accept automated confirmation clicking on trusted directories.
 

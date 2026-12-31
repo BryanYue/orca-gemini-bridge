@@ -193,6 +193,7 @@ export interface UiStrings {
   exportTooLarge: (maxMb: number) => string
   exportFailed: (err: string) => string
   unknownError: string
+  maybeSentError: (cause: string) => string
 
   // Worker status bar / notifications / messages
   statusBarApproval: (count: number) => string
@@ -399,6 +400,7 @@ const ZH_STRINGS: UiStrings = {
   exportTooLarge: (maxMb) => `结果文件超过 ${maxMb} MB 导出上限，请点击「打开结果」或「复制路径」直接查看源文件`,
   exportFailed: (err) => `导出失败：${err}`,
   unknownError: '未知错误',
+  maybeSentError: (cause) => `可能已经发出，请先到 Gemini 里看一眼，不要直接重派。原因：${cause}`,
 
   statusBarApproval: (n) => `Gemini 待审批 (${n})`,
   statusBarApprovalTooltip: (n) => `有 ${n} 个任务等待在 Gemini 中确认，点击打开任务面板`,
@@ -614,6 +616,8 @@ const EN_STRINGS: UiStrings = {
     `Result exceeds the ${maxMb} MB export limit. Use "Open Result" or "Copy Path" to inspect the file directly.`,
   exportFailed: (err) => `Export failed: ${err}`,
   unknownError: 'Unknown error',
+  maybeSentError: (cause) =>
+    `This may already have been sent. Check Gemini first, and do not send it again right away. Cause: ${cause}`,
 
   statusBarApproval: (n) => `Gemini Approval (${n})`,
   statusBarApprovalTooltip: (n) =>

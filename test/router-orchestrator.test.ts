@@ -902,9 +902,6 @@ test('startTask + pollOnce passes projectDir so safe_auto allows child project d
         async setValue() {
           return { ok: true }
         },
-        async scroll() {
-          return { ok: true }
-        },
       },
     })
     const wrappedAppDriver: AppDriver = {

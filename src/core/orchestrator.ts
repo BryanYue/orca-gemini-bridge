@@ -1,4 +1,4 @@
-import type { BridgeLanguage } from './i18n.ts'
+import { t, type BridgeLanguage } from './i18n.ts'
 import type { GeminiModel, ThinkingLevel, WebMode, WorkType } from './model-tier.ts'
 import type {
   PermissionLevel,
@@ -127,6 +127,16 @@ function truncateFollowupText(text: string): string {
   return `${text.slice(0, FOLLOWUP_TEXT_MAX_CHARS)}…`
 }
 
+/** A send that may have gone out has to say so first: the bare cause reads like a reason to try again. */
+function dispatchError(
+  res: { maybeSent?: boolean; error?: string },
+  fallback: string,
+  language: BridgeLanguage,
+): string {
+  const cause = res.error ?? fallback
+  return res.maybeSent ? t(language).maybeSentError(cause) : cause
+}
+
 export function isPinnedAppSlotTitle(title: string | null): boolean {
   return Boolean(title && /^Bridge Slot \d+$/.test(title.trim()))
 }
@@ -154,7 +164,7 @@ const DANGEROUS_TOOL_PATTERNS: readonly RegExp[] = [
 
 export function evaluateConfirmationPolicy(
   permission: PermissionLevel,
-  kind: 'backup_continue' | 'folder_access' | 'tool_confirmation',
+  kind: 'backup_continue' | 'folder_access' | 'tool_confirmation' | 'unknown',
   toolName: string | null,
   allowedFolderName?: string | readonly string[] | null,
   lang: BridgeLanguage = 'zh',
@@ -166,6 +176,16 @@ export function evaluateConfirmationPolicy(
       reason: isEn
         ? 'Permission is set to Ask; paused for manual approval'
         : '当前权限为「请求批准」，已暂停等待人工确认',
+    }
+  }
+
+  // Before Full Access: nobody can agree in advance to a question the bridge does not know.
+  if (kind === 'unknown') {
+    return {
+      allow: false,
+      reason: isEn
+        ? 'Unknown kind of confirmation card; paused for manual approval at every permission level'
+        : '不认识的确认弹窗，任何权限下都暂停等待人工确认',
     }
   }
 
@@ -687,7 +707,7 @@ export class BridgeOrchestrator {
             const nowDone = this.now()
             if (!res.ok) {
               freshTask.status = 'failed'
-              freshTask.error = res.error ?? '向 Gemini.app 派发失败'
+              freshTask.error = dispatchError(res, '向 Gemini.app 派发失败', config.language)
               freshTask.reason = res.maybeSent ? 'maybe_sent' : 'dispatch_failed'
               freshTask.maybeSent = Boolean(res.maybeSent)
               freshTask.finishedAt = nowDone
@@ -793,7 +813,7 @@ export class BridgeOrchestrator {
             freshTask.status = 'failed'
             freshTask.reason = res.maybeSent ? 'maybe_sent' : res.needsLogin ? 'needs_login' : 'dispatch_failed'
             freshTask.maybeSent = Boolean(res.maybeSent)
-            freshTask.error = res.error ?? '向 Gemini 网页版派发失败'
+            freshTask.error = dispatchError(res, '向 Gemini 网页版派发失败', config.language)
             freshTask.finishedAt = nowDone
             saveTask(freshTask, this.stateDir)
             freshSlot.currentTaskId = null
@@ -1112,7 +1132,7 @@ export class BridgeOrchestrator {
             if (!res.ok) {
               const nowFail = this.now()
               freshTask.status = 'failed'
-              freshTask.error = res.error ?? '追问投递失败'
+              freshTask.error = dispatchError(res, '追问投递失败', config.language)
               freshTask.reason = res.maybeSent ? 'maybe_sent' : 'dispatch_failed'
               freshTask.maybeSent = Boolean(res.maybeSent)
               freshTask.finishedAt = nowFail
@@ -1192,7 +1212,7 @@ export class BridgeOrchestrator {
             freshTask.status = 'failed'
             freshTask.reason = res.maybeSent ? 'maybe_sent' : res.needsLogin ? 'needs_login' : 'dispatch_failed'
             freshTask.maybeSent = Boolean(res.maybeSent)
-            freshTask.error = res.error ?? '网页版追问失败'
+            freshTask.error = dispatchError(res, '网页版追问失败', config.language)
             freshTask.finishedAt = nowFu
             saveTask(freshTask, this.stateDir)
             freshSlot.currentTaskId = null
@@ -1830,16 +1850,25 @@ export class BridgeOrchestrator {
       } catch {
         stopped = false
       }
-      await this.releaseSlotInternal(
-        result.ownedSlot.id,
-        stopped
-          ? null
-          : result.task.target === 'app'
-            ? '未能确认停止 Gemini.app 任务，请检查对话后手动释放槽位'
-            : '未能确认停止 Gemini 网页版任务，请检查浏览器后手动释放槽位',
-        stopped,
-        taskId,
-      )
+      const unconfirmed = stopped
+        ? null
+        : result.task.target === 'app'
+          ? '未能确认停止 Gemini.app 任务，请检查对话后手动释放槽位'
+          : '未能确认停止 Gemini 网页版任务，请检查浏览器后手动释放槽位'
+      if (unconfirmed) {
+        await withLock(
+          'slots',
+          () => {
+            const freshTask = loadTask(taskId, this.stateDir)
+            if (freshTask?.status !== 'cancelled') return
+            freshTask.error = unconfirmed
+            saveTask(freshTask, this.stateDir)
+            result.task = freshTask
+          },
+          { stateDir: this.stateDir, label: `cancel-unconfirmed-${taskId}` },
+        )
+      }
+      await this.releaseSlotInternal(result.ownedSlot.id, unconfirmed, stopped, taskId)
     }
     return result.task
   }
