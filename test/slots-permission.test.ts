@@ -12,6 +12,7 @@ import type { AppDriver, AppPrepareSlotOutput } from '../src/drivers/driver.ts'
 import { GeminiAppDriver } from '../src/drivers/gemini-app-driver.ts'
 import { parseTreeText } from '../src/drivers/orca-computer.ts'
 import { withStateSandbox } from './support/sandbox.ts'
+import './support/on-macos.ts'
 
 // Larger than any real pid, so the lease counts as dead.
 const DEAD_PID = 2 ** 30

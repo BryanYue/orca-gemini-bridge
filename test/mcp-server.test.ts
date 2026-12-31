@@ -11,6 +11,7 @@ import { loadSlots, loadTasks } from '../src/core/store.ts'
 import type { AppDriver, WebDriver } from '../src/drivers/driver.ts'
 import { GeminiAppDriver } from '../src/drivers/gemini-app-driver.ts'
 import { GeminiWebDriver } from '../src/drivers/gemini-web-driver.ts'
+import './support/on-macos.ts'
 
 test('MCP server supports initialize, tools/list, validation, and non-blocking status while dispatch waits', async () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'gb-mcp-'))

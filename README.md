@@ -35,7 +35,7 @@ Coding Agents (Claude Code / Codex CLI / Antigravity / Terminal)
 - **Dual-carrier routing**
   - Without `--dir`, tasks go to **Gemini Web** (`readonly_text` or `web_task`). The Web never reads or writes your local files.
   - Web `code` / `review` tasks (no `--dir`, or `target=web`) default to Gemini Web **Task mode** (`web_task`) when `mode` is omitted (explicit `mode: "readonly_text"` stays in plain chat).
-  - With `--dir`, automatic routing picks **Gemini.app** Task mode unless `mode` is `readonly_text` or `web_task`. The App route needs macOS. If the Web carrier is disabled, `--dir` with `readonly_text` fails with `web_disabled`; it is not sent to the App, which can write files.
+  - With `--dir`, automatic routing picks **Gemini.app** Task mode unless `mode` is `readonly_text` or `web_task`. The App route needs macOS: elsewhere anything that would use the App fails with `app_unsupported`, also with `--allow-web-fallback`. If the Web carrier is disabled, `--dir` with `readonly_text` fails with `web_disabled`; it is not sent to the App, which can write files.
   - There is no automatic failover between App and Web. The one exception: an auto-routed `--dir` task whose App slots are all busy moves to the Web only if the caller passes `--allow-web-fallback` (MCP `allow_web_fallback: true`) and the web overflow setting is on. An explicit `target=app` never overflows. An overflowed task gets the brief text only.
 - **Markdown-preserving Web extraction & streaming**
   - Extracts structured Markdown directly from the Gemini Web DOM — preserving GFM tables (`| --- |`), fenced code blocks with language tags, 4-space indentation, headings, nested lists, inline code, bold/italic, and links while stripping copy/export UI buttons.
