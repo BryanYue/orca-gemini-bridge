@@ -36,7 +36,9 @@ Planned as 0.2.0. It contains everything since 0.1.3. There was no separate 0.1.
 - A follow-up runs at the lowest of the current setting, the previous round and the request. To give a task more permission, dispatch a new one. (#10)
 - `prepare-slots` skips slots that are in use, and slots that wait for you to release them because Gemini may still be working. `ok: true` no longer means that every slot was prepared. (#10, #18)
 - An approval timeout frees the App slot only when the stop is confirmed. Otherwise the slot stays in `error`. (#9)
+- If the background process of a task exits before the task has finished, a `Bridge Slot N` or Web slot stays in `error` until you release it. Other App slots are free again.
 - Gemini.app conversations are identified by task id, not by title. A new `Bridge Slot N` conversation needs a unique title, or the dispatch fails and sends nothing. (#11)
+- The first message into a `Bridge Slot N` reads the whole sidebar first. The longer the sidebar, the longer this takes: several seconds with many conversations. If it is too long to read to its end (about 900 conversations), the task is refused.
 - Any Gemini.app card with one Allow and one Cancel button that the bridge does not recognize is reported as waiting for approval. No permission level clicks Allow on it. (#12)
 - A cancel reports a stop only after the conversation shows neither a card nor the Stop button. (#12)
 - Off macOS, anything that would use Gemini.app fails with `app_unsupported`, also with `allow_web_fallback`. (#15)

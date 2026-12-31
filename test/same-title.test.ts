@@ -164,7 +164,13 @@ test('ask leaves the window alone while no conversation with the title waits for
 
 for (const [way, leave] of [
   ['another App task was sent', (env) => env.start()],
-  ['prepare-slots ran', (env) => assert.rejects(env.orch.prepareAppSlots({ mountDir: env.projectDir }), /Bridge Slot 2/)],
+  [
+    'prepare-slots ran',
+    (env) => {
+      env.app.conversations = env.app.conversations.filter((c) => c.name !== 'pin')
+      return assert.rejects(env.orch.prepareAppSlots({ mountDir: env.projectDir }), /Bridge Slot 2/)
+    },
+  ],
   [
     'a task was sent to a Bridge Slot further down the sidebar',
     async (env) => {
