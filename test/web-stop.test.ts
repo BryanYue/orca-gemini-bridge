@@ -1,11 +1,13 @@
 // A Web slot is free again only if Gemini was seen to stop. The real scripts run against a made-up tab in which Gemini
 // writes on until it is really stopped, whether anyone looks or not.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { loadTasks } from '../src/core/store.ts'
+import { loadSlots, reapDeadLeasesLocked, saveSlots } from '../src/core/store.ts'
+import type { TaskRecord } from '../src/core/types.ts'
 import { GeminiWebDriver } from '../src/drivers/gemini-web-driver.ts'
 import { createBridge } from './support/bridge.ts'
-import { openGeminiTab, type FakeTabOptions } from './support/fake-gemini-tab.ts'
+import { openGeminiTab, STOP_DIALOG, type FakeTabOptions } from './support/fake-gemini-tab.ts'
 import { withStateSandbox } from './support/sandbox.ts'
 
 type World = ReturnType<typeof createBridge> & { tab: ReturnType<typeof openGeminiTab> }
@@ -56,24 +58,29 @@ for (const language of ['zh', 'en'] as const)
         })
       })
 
+const ASKS = STOP_DIALOG.zh
+const OFFER =
+  '<mat-dialog-container role="dialog"><button mat-dialog-close>以后再说</button><button mat-dialog-close>试用</button></mat-dialog-container>'
+
 const CASES: Array<[name: string, page: FakeTabOptions, pressed: string[], slot: 'idle' | 'error']> = [
-  // The box that asks again.
-  ['the box has its buttons the other way round', { mode: 'task', boxes: [[YES.zh, '不要']] }, [STOP.zh, YES.zh], 'idle'],
-  ['the English box has them the other way round', { mode: 'task', language: 'en', boxes: [[YES.en, 'No']] }, [STOP.en, 'No'], 'error'],
-  ['the box has three buttons', { mode: 'task', boxes: [['不要', '稍后', YES.zh]] }, [STOP.zh], 'error'],
-  ['the box has one button', { mode: 'task', boxes: [['知道了']] }, [STOP.zh], 'error'],
-  ['two boxes open', { mode: 'task', boxes: [['不要', YES.zh], ['以后再说', '试用']] }, [STOP.zh], 'error'],
-  ['the box is of another kind', { mode: 'task', boxTag: 'dialog' }, [STOP.zh], 'error'],
-  // A box that is none of our business.
-  ['another box was open before', { mode: 'task', openBefore: ['以后再说', '试用'] }, [STOP.zh, YES.zh], 'idle'],
-  ['another box was open before, and none opens', { openBefore: ['以后再说', '试用'] }, [STOP.zh], 'idle'],
+  // The dialog that asks again is known by its names. Whatever is not known is not pressed.
+  ['the dialog speaks another language', { mode: 'task', dialogs: [ASKS.replace(YES.zh, 'はい')] }, [STOP.zh, 'はい'], 'idle'],
+  ['its button has another name', { mode: 'task', dialogs: [ASKS.replace('confirm-cancel-button', 'ok')] }, [STOP.zh], 'error'],
+  ['the dialog has another name', { mode: 'task', dialogs: [ASKS.replaceAll('response-generation-cancel-dialog', 'x-dialog')] }, [STOP.zh], 'error'],
+  ['the dialog is of another kind', { mode: 'task', dialogs: [ASKS.replaceAll('mat-dialog-container', 'dialog')] }, [STOP.zh], 'error'],
+  ['another dialog opens as well', { mode: 'task', dialogs: [ASKS, OFFER] }, [STOP.zh, YES.zh], 'error'],
+  // A dialog that is none of our business.
+  ['another dialog was open before', { mode: 'task', openBefore: OFFER }, [STOP.zh, YES.zh], 'idle'],
+  ['another dialog was open before, and none opens', { openBefore: OFFER }, [STOP.zh], 'idle'],
+  ['someone had been asked already and has not answered', { openBefore: ASKS }, [STOP.zh], 'idle'],
   // How long it takes.
   ['it takes twice as long as ever seen', { mode: 'task', stopsAfter: 11_000 }, [STOP.zh, YES.zh], 'idle'],
   ['it says yes and goes on', { mode: 'task', stopsAfter: null, readableAfter: 3000 }, [STOP.zh, YES.zh], 'error'],
-  ['it goes on without a box', { stopsAfter: null }, [STOP.zh], 'error'],
+  ['it goes on without a dialog', { stopsAfter: null }, [STOP.zh], 'error'],
   // What can be seen of it.
   ['the conversation comes back after Stop is gone', { mode: 'task', stopsAfter: 1000, readableAfter: 6000 }, [STOP.zh, YES.zh], 'idle'],
   ['the conversation does not come back', { mode: 'task', readableAfter: null }, [STOP.zh, YES.zh], 'error'],
+  ['something else is in its place', { mode: 'task', readableAfter: null, loading: 'Loading the conversation' }, [STOP.zh, YES.zh], 'error'],
   ['the page cannot be looked at any more', { lost: true }, [STOP.zh], 'error'],
   ['there is no word of the reply yet', { reply: 'thinking' }, [STOP.zh], 'idle'],
   ['nothing on the page has a name', { plain: true }, [STOP.zh], 'idle'],
@@ -105,28 +112,67 @@ test('when the time is up and the Stop button is not known, the slot is held', a
   })
 })
 
-/** Begins a round for which there is no tab yet, and stops right before it is sent. `goOn` sends it. */
-async function beginRound({ stateDir, tab, orch, start }: World, round: string) {
-  if (round === 'follow-up') {
-    tab.reply = 'finished'
-    const { id } = await start('web')
-    assert.equal((await orch.pollUntilSettled(id, 1)).status, 'done')
-    tab.reply = 'writing'
-    tab.open = false
-  }
-  let goOn!: () => void
-  const reached = new Promise<void>((atTheDoor) => {
-    tab.beforeSend = () => {
-      tab.beforeSend = async () => {}
-      atTheDoor()
-      return new Promise<void>((resolve) => (goOn = resolve))
+test('while Gemini stops and shows no reply, what was read of it before stays', async () => {
+  await withTab({ mode: 'task' }, async ({ tab, orch, start }) => {
+    const { id, resultPath } = await start('web')
+    tab.growsIn(5000)
+    await orch.pollOnce(id)
+    const before = readFileSync(resultPath, 'utf8')
+    assert.ok(before.length > 100, before)
+    // Someone else stops it in the browser, so the bridge goes on looking.
+    tab.press(`form button[aria-label="${STOP.zh}"]`)
+    tab.growsIn(500)
+    tab.press('button[data-test-id="confirm-cancel-button"]')
+    for (let look = 0; look < 3; look++) {
+      tab.growsIn(1000)
+      assert.equal((await orch.pollOnce(id))?.status, 'running')
+      assert.equal(readFileSync(resultPath, 'utf8'), before)
     }
+    assert.equal((await orch.pollUntilSettled(id, 1)).status, 'done')
+    const after = readFileSync(resultPath, 'utf8')
+    assert.ok(after.startsWith(before.trim()) && after.length > before.length, after)
   })
-  const [first] = loadTasks(stateDir)
-  const sending = first ? orch.startFollowup({ taskId: first.id, text: 'more' }) : start('web')
-  await reached
-  return { id: loadTasks(stateDir)[0].id, goOn: () => (goOn(), sending) }
+})
+
+const gate = () => {
+  let open!: () => void
+  const opened = new Promise<void>((resolve) => (open = resolve))
+  return { open, opened }
 }
+
+interface Sending {
+  id: string
+  goOn: () => Promise<TaskRecord>
+}
+
+/** Begins a round and stops right before it is sent. `goOn` sends it. */
+async function beginRound({ tab, orch, start, slot }: World, round: string, { tabOpen = false } = {}): Promise<Sending> {
+  let first: TaskRecord | undefined
+  if (tabOpen || round === 'follow-up') {
+    const { reply } = tab
+    tab.reply = 'finished'
+    first = await start('web')
+    assert.equal((await orch.pollUntilSettled(first.id, 1)).status, 'done')
+    tab.reply = reply
+    tab.open = tabOpen
+  }
+  const [atTheDoor, door] = [gate(), gate()]
+  tab.beforeSend = () => {
+    tab.beforeSend = async () => {}
+    atTheDoor.open()
+    return door.opened
+  }
+  const sending = round === 'follow-up' ? orch.startFollowup({ taskId: first!.id, text: 'more' }) : start('web')
+  await atTheDoor.opened
+  return { id: slot('web-1').currentTaskId!, goOn: () => (door.open(), sending) }
+}
+
+const PAGES: Array<[name: string, page: FakeTabOptions, slot: 'idle' | 'error']> = [
+  ['stops', {}, 'idle'],
+  ['does not stop', { stopLabel: '■' }, 'error'],
+  // All there is to read is the question.
+  ['does not stop and has no word yet', { stopLabel: '■', reply: 'thinking' }, 'error'],
+]
 
 for (const round of ['first round', 'follow-up']) {
   for (const [ending, end] of Object.entries(ENDINGS))
@@ -146,11 +192,9 @@ for (const round of ['first round', 'follow-up']) {
     })
 
   for (const sendSeen of [true, false])
-    for (const [name, page, slot] of [
-      ['stops', {}, 'idle'],
-      ['does not stop', { stopLabel: '■' }, 'error'],
-    ] as Array<[string, FakeTabOptions, 'idle' | 'error']>)
-      test(`a cancel before there is a tab holds nothing; what ${sendSeen ? 'is' : 'may be'} sent after it ${name}: ${slot} (${round})`, async () => {
+    for (const [name, page, slot] of PAGES) {
+      const sent = `what ${sendSeen ? 'is' : 'may be'} sent after it ${name}: ${slot} (${round})`
+      test(`a cancel before there is a tab holds nothing; ${sent}`, async () => {
         await withTab(page, async (world) => {
           const { id, goOn } = await beginRound(world, round)
           await world.call('cancel', { task_id: id })
@@ -161,7 +205,176 @@ for (const round of ['first round', 'follow-up']) {
           await assertSlot(world, id, slot)
         })
       })
+
+      // The usual one: the tab is there from the task before, and nothing in it tells the cancel anything.
+      for (const last of ['the send', 'the cancel'] as const)
+        test(`a cancel while it is being sent in an open tab, ${last} is done last; ${sent}`, async () => {
+          await withTab(page, async (world) => {
+            const sending = await beginRound(world, round, { tabOpen: true })
+            world.tab.sendSeen = sendSeen
+            const task = await cancelWhileSending(world, sending, last)
+            const reply = JSON.parse(await world.call('status', { task_id: sending.id }))
+            assert.deepEqual([reply.status, 'error' in reply], ['cancelled', slot === 'error'])
+            assert.equal(Boolean(task.error), slot === 'error')
+            await assertSlot(world, sending.id, slot)
+            assert.deepEqual(world.tab.pressed, slot === 'idle' ? [STOP.zh] : [])
+          })
+        })
+    }
 }
+
+/** Both try to stop it. `last` says how that went after the other one is done. Returns what `last` says of the task. */
+async function cancelWhileSending(world: World, { id, goOn }: Sending, last: 'the send' | 'the cancel'): Promise<TaskRecord> {
+  if (last === 'the send') {
+    await world.orch.cancel(id)
+    assert.equal(world.slot('web-1').status, 'error')
+    return goOn()
+  }
+  const { webDriver } = world.orch
+  const { stopTask } = webDriver
+  const [looked, sent] = [gate(), gate()]
+  webDriver.stopTask = async (...args) => {
+    webDriver.stopTask = stopTask
+    const outcome = await stopTask(...args)
+    looked.open()
+    await sent.opened
+    return outcome
+  }
+  const cancelling = world.orch.cancel(id)
+  await looked.opened
+  await goOn()
+  // The cancel may still press Stop, so nobody else gets the tab before it is done.
+  assert.equal(world.slot('web-1').currentTaskId, id)
+  sent.open()
+  return cancelling
+}
+
+for (const [name, page, held] of PAGES)
+  test(`the time runs out while a follow-up is being sent without a tab yet, and what is sent ${name}: ${held}`, async () => {
+    await withTab(page, async (world) => {
+      const { id, goOn } = await beginRound(world, 'follow-up')
+      // What the driver says of a page it could not read.
+      world.orch.webDriver.poll = async () => ({ reachable: true, busy: true, done: false })
+      assert.equal((await world.orch.pollUntilSettled(id, 1)).reason, 'timeout')
+      assert.equal(world.slot('web-1').status, 'idle')
+      await goOn()
+      await assertSlot(world, id, held)
+    })
+  })
+
+test('the send is done between the two steps in which a cancel ends', async () => {
+  await withTab({}, async (world) => {
+    const { id, goOn } = await beginRound(world, 'first round', { tabOpen: true })
+    const orch = world.orch as unknown as { releaseSlotInternal: (...args: unknown[]) => Promise<void> }
+    const release = orch.releaseSlotInternal
+    orch.releaseSlotInternal = async (...args) => {
+      await goOn()
+      return release.apply(orch, args)
+    }
+    await world.call('cancel', { task_id: id })
+    await assertSlot(world, id, 'idle')
+  })
+})
+
+test('a cancel that saw Gemini stop is right, although the send cannot tell any more', async () => {
+  await withTab({ reply: 'thinking' }, async (world) => {
+    const { tab, call } = world
+    const { id, goOn } = await beginRound(world, 'first round', { tabOpen: true })
+    tab.afterSend = async () => {
+      await call('cancel', { task_id: id })
+      assert.deepEqual(tab.pressed, [STOP.zh])
+    }
+    await goOn()
+    await assertSlot(world, id, 'idle')
+  })
+})
+
+test('a cancel while the message goes out does not take the question for a reply that has stopped', async () => {
+  await withTab({ stopLabel: '■', reply: 'thinking' }, async (world) => {
+    const { id, goOn } = await beginRound(world, 'first round', { tabOpen: true })
+    world.tab.afterSend = async () => void (await world.orch.cancel(id))
+    await goOn()
+    await assertSlot(world, id, 'error')
+  })
+})
+
+for (const sendSeen of [true, false])
+  for (const tabOpen of [true, false])
+    test(`the tab is closed right after what ${sendSeen ? 'was' : 'may have been'} sent: error (${tabOpen ? 'open' : 'no'} tab at the cancel)`, async () => {
+      await withTab({}, async (world) => {
+        const { tab, call } = world
+        const { id, goOn } = await beginRound(world, 'first round', { tabOpen })
+        await call('cancel', { task_id: id })
+        tab.sendSeen = sendSeen
+        tab.afterSend = async () => void (tab.open = false)
+        await goOn()
+        await assertSlot(world, id, 'error')
+      })
+    })
+
+for (const sendIsDone of [true, false])
+  test(`the task before stood still, and this one went out right after that was seen: error (the send ${sendIsDone ? 'is done' : 'goes on'})`, async () => {
+    await withTab({ stopLabel: '■' }, async (world) => {
+      const { tab, orch, start, slot } = world
+      tab.reply = 'finished'
+      await orch.pollUntilSettled((await start('web')).id, 1)
+      tab.reply = 'writing'
+      // The cancel looks before the dispatch has opened a new chat.
+      const { dispatch } = orch.webDriver
+      const [asked, looked, isOut, door] = [gate(), gate(), gate(), gate()]
+      orch.webDriver.dispatch = async (input) => {
+        asked.open()
+        await looked.opened
+        return dispatch(input)
+      }
+      tab.afterSend = () => (isOut.open(), door.opened)
+      const sending = start('web')
+      await asked.opened
+      const id = slot('web-1').currentTaskId!
+      const { runScript } = tab.runner
+      tab.runner.runScript = async (...args) => {
+        tab.runner.runScript = runScript
+        const seen = await runScript(...args)
+        looked.open()
+        if (sendIsDone) door.open()
+        await (sendIsDone ? sending : isOut.opened)
+        return seen
+      }
+      await orch.cancel(id)
+      assert.equal(slot('web-1').status, 'error')
+      door.open()
+      await sending
+      await assertSlot(world, id, 'error')
+    })
+  })
+
+for (const first of ['the clean-up', 'the send'])
+  test(`the process that cancelled it died, and ${first} comes first: idle`, async () => {
+    await withTab({}, async (world) => {
+      const { stateDir, orch, slot } = world
+      const { id, goOn } = await beginRound(world, 'first round', { tabOpen: true })
+      const { stopTask } = orch.webDriver
+      const stopping = gate()
+      orch.webDriver.stopTask = () => {
+        orch.webDriver.stopTask = stopTask
+        stopping.open()
+        return new Promise(() => {})
+      }
+      void orch.cancel(id)
+      await stopping.opened
+      const cleanUp = async () => {
+        saveSlots(loadSlots(stateDir).map((one) => ({ ...one, leasePid: one.leasePid && 2 ** 30 })), stateDir)
+        await reapDeadLeasesLocked(stateDir)
+      }
+      if (first === 'the clean-up') {
+        await cleanUp()
+        assert.equal(slot('web-1').status, 'error')
+      }
+      await goOn()
+      if (first === 'the send') await cleanUp()
+      await assertSlot(world, id, 'idle')
+    })
+  })
 
 test('what is sent after a cancel leaves the slot to the task that has it by then', async () => {
   await withTab({ stopLabel: '■' }, async (world) => {
@@ -173,3 +386,33 @@ test('what is sent after a cancel leaves the slot to the task that has it by the
     assert.equal(JSON.parse(await world.call('status', { task_id: id })).attention.code, 'stop_unconfirmed')
   })
 })
+
+for (const [who, next] of [
+  ['another task', ({ start }) => start('web')],
+  ['a follow-up', ({ orch }, id) => orch.startFollowup({ taskId: id, text: 'more' })],
+] as Array<[string, (world: World, id: string) => Promise<TaskRecord>]>)
+  for (const held of [false, true])
+    test(`the user released the slot, and ${who} ${held ? 'has left it to them' : 'is at work in it'}: it stays as it is`, async () => {
+      await withTab({}, async (world) => {
+        const { orch, call, slot, task } = world
+        const { id, goOn } = await beginRound(world, 'first round', { tabOpen: true })
+        await call('cancel', { task_id: id })
+        await orch.releaseSlot('web-1')
+        const later = await next(world, id)
+        if (held) {
+          const { stopTask } = orch.webDriver
+          orch.webDriver.stopTask = async () => false
+          await call('cancel', { task_id: later.id })
+          orch.webDriver.stopTask = stopTask
+        }
+        const now = () => {
+          const { status, error, slotHeld, resultPath } = task(later.id)
+          return [slot('web-1').status, slot('web-1').currentTaskId, status, error, slotHeld, resultPath]
+        }
+        const before = now()
+        assert.deepEqual(before.slice(0, 3), held ? ['error', null, 'cancelled'] : ['busy', later.id, 'running'])
+        await goOn()
+        assert.deepEqual(now(), before)
+        if (later.id !== id) assert.equal(task(id).error, null)
+      })
+    })

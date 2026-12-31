@@ -619,8 +619,8 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
   } catch (err) {
     const code = err instanceof BridgeError ? err.code : 'internal_error'
     const message = err instanceof Error ? err.message : String(err)
-    const heldSlot = err instanceof BridgeError ? err.details.heldSlot : undefined
-    const attention = stage ? errorAttention(code, stage, loadConfig().language, heldSlot) : undefined
+    const about = err instanceof BridgeError ? err.details : undefined
+    const attention = stage ? errorAttention(code, stage, loadConfig().language, about) : undefined
     if (asJson) {
       printJson({ ok: false, code, error: message, ...(attention ? { attention } : {}) })
     } else {

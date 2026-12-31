@@ -1,13 +1,16 @@
 // A Gemini tab in which a reply is being written, for the scripts that look at it and stop it. It does what the real
-// page was seen to do on 2027-01-01: in Task mode Stop only opens a box that asks again, Gemini writes on until its
-// second button is pressed, and stopping then takes up to 6 seconds, in which the conversation cannot be read. Leaving
-// the page stops nothing. The words of the box in English are made up, nobody has seen them yet.
+// page was seen to do on 2027-01-01: in Task mode Stop only opens a dialog that asks again, Gemini writes on until that
+// is confirmed, and stopping then takes 2 to 6 seconds, in which no reply can be found on the page. Leaving the page
+// stops nothing. The dialog is the real one, in fixtures/stop-dialog-*.html, without its styling.
+import { readFileSync, writeFileSync } from 'node:fs'
 import type { EgoCommandRunner } from '../../src/drivers/gemini-web-driver.ts'
 
 const WORDS = {
-  zh: { stop: '停止回答', ask: '要取消生成回答吗？', box: ['不要', '是，取消'], ended: { chat: '你已让系统停止这条回答', task: '你已停止此任务' } },
-  en: { stop: 'Stop response', ask: 'Cancel this response?', box: ['No', 'Yes, cancel'], ended: { chat: 'You stopped this response', task: 'You stopped this task' } },
+  zh: { stop: '停止回答', ended: { chat: '你已让系统停止这条回答', task: '你已停止此任务' } },
+  en: { stop: 'Stop response', ended: { chat: 'You stopped this response', task: 'You stopped this task' } },
 }
+const dialog = (language: 'zh' | 'en') => readFileSync(new URL(`../fixtures/stop-dialog-${language}.html`, import.meta.url), 'utf8')
+export const STOP_DIALOG = { zh: dialog('zh'), en: dialog('en') }
 const CONVERSATION = 'https://gemini.google.com/app/c0ffee'
 /** What one look at the page takes. */
 const LOOK_MS = 50
@@ -19,16 +22,16 @@ export interface FakeTabOptions {
   stopLabel?: string
   /** `thinking`: no word of the reply is there yet. `finished`: it has just been written to its end. */
   reply?: 'writing' | 'thinking' | 'finished'
-  /** The buttons of each box that Stop opens. Only `box[1]` of the words above stops Gemini. */
-  boxes?: string[][]
-  /** The element a box is made of. */
-  boxTag?: string
-  /** The buttons of a box that is open already. */
-  openBefore?: string[]
+  /** The dialogs that Stop opens, as HTML. The button that does not just close one stops Gemini. */
+  dialogs?: string[]
+  /** A dialog that is open already. */
+  openBefore?: string
   /** How long Gemini goes on after it was told to stop. null: it never stops. */
   stopsAfter?: number | null
   /** From when on the conversation can be read again after that. null: never. */
   readableAfter?: number | null
+  /** What the page says where the conversation was, as long as that cannot be read. */
+  loading?: string
   /** The page cannot be looked at any more once Stop was pressed. */
   lost?: boolean
   /** The question and the reply are elements without a name of their own, as in the other page that Gemini has. */
@@ -46,8 +49,8 @@ class El {
   readonly shadowRoot = null
   parentElement: El | null = null
   childNodes: Child[] = []
+  onClick?: () => void
   private readonly attrs: Record<string, string>
-  private readonly onClick?: () => void
 
   constructor(tag: string, attrs: Record<string, string> = {}, children: Array<El | string> = [], onClick?: () => void) {
     this.tagName = tag.toUpperCase()
@@ -92,15 +95,24 @@ class El {
   removeAttribute(name: string) {
     delete this.attrs[name]
   }
+  /** `*`, `tag`, `[name]`, `[name="value"]`, `tag[name="value"]`, one inside another, and lists of those. */
   querySelectorAll(selector: string): El[] {
-    const matches = selector.split(',').map((one) => {
-      const [, tag, name, value] = one.trim().match(/^(\*|[\w-]*)(?:\[([\w-]+)(?:="([^"]*)")?\])?$/)!
-      return (el: El) =>
-        (!tag || tag === '*' || el.tagName === tag.toUpperCase()) &&
-        (!name || (el.hasAttribute(name) && (value === undefined || el.getAttribute(name) === value)))
-    })
+    const paths = selector.split(',').map((path) =>
+      path.trim().split(/\s+/).map((part) => {
+        const [, tag, name, value] = part.match(/^(\*|[\w-]*)(?:\[([\w-]+)(?:="([^"]*)")?\])?$/)!
+        return (el: El) =>
+          (!tag || tag === '*' || el.tagName === tag.toUpperCase()) &&
+          (!name || (el.hasAttribute(name) && (value === undefined || el.getAttribute(name) === value)))
+      }),
+    )
+    const isAt = (el: El | null, path: Array<(el: El) => boolean>): boolean => {
+      if (!el || !path.at(-1)!(el)) return false
+      const above = path.slice(0, -1)
+      for (let up = el.parentElement; above.length > 0 && !isAt(up, above); up = up.parentElement) if (!up) return false
+      return true
+    }
     const all = (el: El): El[] => el.children.flatMap((child) => [child, ...all(child)])
-    return all(this).filter((el) => matches.some((match) => match(el)))
+    return all(this).filter((el) => paths.some((path) => isAt(el, path)))
   }
   querySelector(selector: string) {
     return this.querySelectorAll(selector)[0] ?? null
@@ -110,6 +122,24 @@ class El {
   }
 }
 
+/** The one element that a piece of well-formed HTML describes. */
+function parse(html: string): El {
+  const root = new El('root')
+  let at = root
+  for (const [, close, tag, attrs, words] of html.matchAll(/<(\/?)([\w-]+)([^>]*)>|([^<]+)/g)) {
+    if (words !== undefined) {
+      if (words.trim()) at.append(words)
+    } else if (close) {
+      at = at.parentElement!
+    } else {
+      const el = new El(tag, Object.fromEntries([...attrs.matchAll(/([\w-]+)(?:="([^"]*)")?/g)].map(([, name, value = '']) => [name, value])))
+      at.append(el)
+      at = el
+    }
+  }
+  return root.children[0]
+}
+
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
   ...args: string[]
 ) => (...vals: unknown[]) => Promise<void>
@@ -117,9 +147,8 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as
 /** `time` is the clock of the bridge, so that the reply also grows between two looks of the poller. */
 export function openGeminiTab(time: { clock: number }, options: FakeTabOptions = {}) {
   const { mode = 'chat', language = 'zh', stopsAfter = mode === 'task' ? 5000 : 100 } = options
+  const { dialogs = mode === 'task' ? [STOP_DIALOG[language]] : [], readableAfter = stopsAfter, loading = '' } = options
   const words = WORDS[language]
-  const { boxes = mode === 'task' ? [words.box] : [], boxTag = 'mat-dialog-container' } = options
-  const readableAfter = options.readableAfter === undefined ? stopsAfter : options.readableAfter
 
   const tab = {
     /** false: the tab was closed, or there never was one. */
@@ -135,8 +164,9 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
     /** How long the last stop script ran, and how long it may. */
     took: 0,
     allowed: 0,
-    /** A dispatch waits for this before it sends anything. */
+    /** A dispatch waits for these, right before it sends and before it says that it has. */
     beforeSend: async () => {},
+    afterSend: async () => {},
     runner: undefined as unknown as EgoCommandRunner,
     /** Lets time pass and says whether the reply has grown. */
     growsIn: (ms: number) => {
@@ -145,14 +175,15 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
       catchUp()
       return text.textContent.length > before
     },
+    /** What someone does who presses a button in the browser. */
+    press: (selector: string) => body.querySelector(selector)!.click(),
   }
 
   const [asked, answered, content] = options.plain ? ['div', 'div', 'div'] : ['user-query', 'model-response', 'message-content']
   const question = new El(asked)
   const text = new El(content)
   const answer = new El(answered, {}, [text])
-  const conversation = () => (tab.reply === 'thinking' ? [question] : [question, answer])
-  const loading = new El('div', {}, ['Loading the conversation'])
+  const placeholder = new El('div', {}, [loading])
   // Something the page keeps hidden for a reason of its own.
   const main = new El('main', {}, [new El('div', { 'aria-hidden': 'true' }, [new El('button', { 'aria-label': words.stop })])])
   const input = new El('div', { role: 'textbox', contenteditable: 'true', 'aria-label': 'Ask Gemini' })
@@ -160,11 +191,12 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
   const app = new El('chat-app', {}, [main])
   const overlay = new El('div', { class: 'cdk-overlay-container' })
   const body = new El('body', {}, [app, overlay])
-  const show = () => {
-    for (const part of [composer, loading, question, answer]) part.remove()
-    for (const part of conversation()) main.append(part)
-    main.append(composer)
+  /** `parts` is all that is in the middle of the page. */
+  const show = (...parts: El[]) => {
+    for (const part of [composer, placeholder, question, answer]) part.remove()
+    for (const part of [...parts, composer]) main.append(part)
   }
+  const showConversation = () => show(question, ...(tab.reply === 'thinking' ? [] : [answer]))
 
   let last = time.clock
   let due: Array<{ at: number; run: () => void }> = []
@@ -185,32 +217,24 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
     writeUntil(time.clock)
   }
 
-  const button = (label: string, onClick: () => void) =>
-    new El('button', {}, [label], () => {
-      tab.pressed.push(label)
-      onClick()
-    })
   /** Angular hides everything next to its overlay from screen readers for as long as a dialog is open. */
-  const openBox = (buttons: string[], onConfirm?: () => void) => {
-    const box = new El(boxTag, {}, [words.ask])
-    const close = () => after(100, () => {
-      box.remove()
-      if (overlay.children.length === 0) app.removeAttribute('aria-hidden')
-    })
-    for (const label of buttons) {
-      box.append(button(label, () => {
-        close()
-        if (label === words.box[1]) onConfirm?.()
-      }))
+  const openDialog = (html: string, onConfirm?: () => void) => {
+    const box = parse(html)
+    for (const button of box.querySelectorAll('button')) {
+      button.onClick = () => {
+        tab.pressed.push(button.textContent.trim())
+        after(100, () => {
+          box.remove()
+          if (overlay.children.length === 0) app.removeAttribute('aria-hidden')
+        })
+        if (!button.hasAttribute('mat-dialog-close')) onConfirm?.()
+      }
     }
     overlay.append(box)
     app.setAttribute('aria-hidden', 'true')
   }
   const obey = () => {
-    if (mode === 'task') {
-      for (const part of conversation()) part.remove()
-      main.append(loading)
-    }
+    if (mode === 'task') show(placeholder)
     if (stopsAfter !== null) {
       after(stopsAfter, () => {
         tab.writing = false
@@ -218,32 +242,38 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
         if (tab.reply !== 'thinking') text.append(words.ended[mode])
       })
     }
-    if (mode === 'task' && readableAfter !== null) after(readableAfter, show)
+    if (mode === 'task' && readableAfter !== null) after(readableAfter, showConversation)
   }
   let pressed = false
   const stop = new El('button', { 'aria-label': options.stopLabel ?? words.stop }, [], () => {
     tab.pressed.push(stop.getAttribute('aria-label')!)
     pressed = true
-    if (boxes.length === 0) obey()
-    else after(300, () => boxes.forEach((buttons) => openBox(buttons, obey)))
+    if (dialogs.length === 0) obey()
+    else after(300, () => dialogs.forEach((html) => openDialog(html, obey)))
   })
 
-  const send = (prompt: string) => {
-    tab.open = true
+  /** The page a dispatch begins with. */
+  const goHome = () => {
     tab.left = false
     pressed = false
     due = []
+    stop.remove()
+    show()
+  }
+  const send = (prompt: string) => {
+    goHome()
+    tab.open = true
     last = time.clock
     text.childNodes = []
     question.childNodes = []
     question.append(prompt)
-    show()
+    showConversation()
     if (tab.reply !== 'thinking') text.append('The first words.')
     if (tab.reply !== 'finished') {
       tab.writing = true
       composer.append(stop)
     }
-    if (options.openBefore) openBox(options.openBefore)
+    if (options.openBefore) openDialog(options.openBefore)
   }
 
   const page = {
@@ -268,10 +298,16 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
 
   tab.runner = {
     runScript: async (script, _server, timeoutMs) => {
-      const name = JSON.parse(script.match(/^const NAME = (".*");$/m)![1]) as string
-      if (/^const PROMPT = /m.test(script)) {
+      const constant = (name: string) => JSON.parse(script.match(new RegExp(`^const ${name} = (".*");$`, 'm'))?.[1] ?? 'null') as string | null
+      const name = constant('NAME')
+      const prompt = constant('PROMPT')
+      if (prompt !== null) {
+        if (tab.open) goHome()
         await tab.beforeSend()
-        send(JSON.parse(script.match(/^const PROMPT = (".*");$/m)![1]) as string)
+        const stagePath = constant('STAGE_PATH')
+        if (stagePath) writeFileSync(stagePath, '{"stage":"sending"}\n')
+        send(prompt)
+        await tab.afterSend()
         const sent = tab.sendSeen
           ? { ok: true, taskSpaceName: name, convUrl: CONVERSATION, done: false }
           : { ok: false, maybeSent: true, error: 'not seen to go out' }

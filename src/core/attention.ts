@@ -3,8 +3,8 @@
  * Worked out from the stored record each time and never stored, so it follows the language setting and also
  * covers the records of earlier versions. The wording is in i18n.ts.
  */
-import { t, type BridgeLanguage } from './i18n.ts'
-import type { TargetKind, TaskRecord } from './types.ts'
+import { t, type BridgeLanguage, type StepsAbout } from './i18n.ts'
+import type { TaskRecord } from './types.ts'
 
 export type AttentionCode =
   | 'approval_needed'
@@ -34,7 +34,7 @@ function attention(
   code: AttentionCode,
   phase: AttentionPhase,
   language: BridgeLanguage,
-  about: { heldSlot?: string | null; target?: TargetKind } = {},
+  about: StepsAbout = {},
 ): TaskAttention {
   const s = t(language)
   const unsent = phase === 'before_send'
@@ -45,10 +45,11 @@ function attention(
 /** Undefined for a task that needs nothing: queued, running, done, or cancelled and seen to stop. */
 export function taskAttention(task: TaskRecord, language: BridgeLanguage): TaskAttention | undefined {
   if (task.status === 'needs_approval') return attention('approval_needed', 'after_send', language)
+  const its = { target: task.target, space: task.taskSpaceName, heldSlot: task.slotId }
   if (task.status === 'cancelled') {
     // Without an error, the process that cancelled it died before it had stopped Gemini.
     const unconfirmed = task.error || task.slotHeld
-    return unconfirmed ? attention('stop_unconfirmed', 'after_send', language, { heldSlot: task.slotId }) : undefined
+    return unconfirmed ? attention('stop_unconfirmed', 'after_send', language, its) : undefined
   }
   if (task.status !== 'failed') return undefined
 
@@ -63,7 +64,7 @@ export function taskAttention(task: TaskRecord, language: BridgeLanguage): TaskA
       // did in earlier versions when a dialog opened after the click, so there the record has to say it.
       if (isEgoBrowserMissing(task.error)) return attention('no_ego_browser', 'before_send', language)
       if (task.target === 'app' || task.notSent) {
-        return attention('not_sent', 'before_send', language, { target: task.target })
+        return attention('not_sent', 'before_send', language, its)
       }
       break
     case 'needs_login':
@@ -75,18 +76,18 @@ export function taskAttention(task: TaskRecord, language: BridgeLanguage): TaskA
       )
     case 'timeout':
     case 'approval_timeout':
-      return attention('timed_out', 'after_send', language, { heldSlot })
+      return attention('timed_out', 'after_send', language, { ...its, heldSlot })
     case 'worker_exited':
-      return attention('tracking_lost', started, language, { heldSlot })
+      return attention('tracking_lost', started, language, { ...its, heldSlot })
     case 'poller_spawn_failed':
     case 'web_unreachable':
     case 'slot_missing':
-      return attention('tracking_lost', 'after_send', language, { heldSlot })
+      return attention('tracking_lost', 'after_send', language, { ...its, heldSlot })
     case 'maybe_sent':
-      return attention('maybe_sent', 'sending', language, { heldSlot: task.slotId })
+      return attention('maybe_sent', 'sending', language, its)
   }
   // Also for dispatch_exception and for a reason this version does not know.
-  return attention('maybe_sent', 'sending', language)
+  return attention('maybe_sent', 'sending', language, { ...its, heldSlot: null })
 }
 
 /** The error is stored in the language of its time. */
@@ -112,18 +113,18 @@ const REFUSALS = new Set([
   'task_busy',
 ])
 
-/** For an error of dispatch or follow-up, which comes without a task. `heldSlot`: see BridgeError. */
+/** For an error of dispatch or follow-up, which comes without a task. `about`: see BridgeError. */
 export function errorAttention(
   code: string,
   stage: SendStage,
   language: BridgeLanguage,
-  heldSlot?: string,
+  about?: StepsAbout,
 ): TaskAttention {
   if (stage === 'after' || (stage === 'during' && !REFUSALS.has(code))) {
     return attention('maybe_sent', 'sending', language)
   }
   if (code !== 'busy' && code !== 'task_busy') return attention('rejected', 'before_send', language)
-  return attention('busy', 'before_send', language, { heldSlot })
+  return attention('busy', 'before_send', language, about)
 }
 
 export function formatNextSteps({ next_steps }: TaskAttention, language: BridgeLanguage): string {

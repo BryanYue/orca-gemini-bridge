@@ -267,14 +267,15 @@ export function endLease(slot: SlotRecord, now: number, heldFor: string | null =
 }
 
 /**
- * Ends the lease of a task nobody follows any more. Unless it had finished, Gemini may still be at work on it. That
- * is no harm to a task with a conversation of its own, but the next one in a "Bridge Slot N" is sent into the same
- * conversation, and the next one in a Web slot loads its page in place of the one still replying.
+ * Ends the lease of a task nobody follows any more. Unless it had finished or was seen to stop, Gemini may still be at
+ * work on it. That is no harm to a task with a conversation of its own, but the next one in a "Bridge Slot N" is sent
+ * into the same conversation, and the next one in a Web slot loads its page in place of the one still replying.
  */
 function endLostLease(slot: SlotRecord, task: TaskRecord | null, now: number, text: ReasonText): void {
   const finished = task?.status === 'done' || (task?.target === 'app' && checkResultDone(task.resultPath).done)
+  const stopped = task?.status === 'cancelled' && task.slotHeld === false
   const inTheWay = slot.target === 'web' || isPinnedAppSlotTitle(slot.convTitle)
-  endLease(slot, now, inTheWay && !finished ? text.stopUnconfirmed[slot.target] : null)
+  endLease(slot, now, inTheWay && !finished && !stopped ? text.stopUnconfirmed[slot.target] : null)
   // On the Web a later round may be in another slot, and it speaks of that one.
   if (task && slot.status === 'error' && slot.id === task.slotId) task.slotHeld = true
 }

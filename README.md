@@ -235,7 +235,7 @@ An error of `dispatch` or `followup` that comes without a task has the same fiel
 - **Follow-ups.** On the Web, a new chat gets the task title and up to 4,000 characters of the last answer there is, also when the round after it failed. In Gemini.app, the task continues in its own conversation.
 - **Model settings (Web only).** `--model auto|fast|thinking|pro` and `--effort low|medium|high|xhigh`, or a `--work-type` preset: `extract` (fast, medium), `implement` (fast, high), `code` and `review` (pro, xhigh). `xhigh` selects the page's High option. Gemini.app ignores all three. If your account's model menu uses other names, map them with `orca-gemini-bridge config --set-model-keywords "fast=2.5 Flash,pro=2.5 Pro"`, putting in your menu's names (keys: `fast`, `thinking`, `pro`).
 - **Slots.** 5 App and 5 Web by default, 1–10 each.
-- **Stopping a Web task.** After a cancel or a timeout, the bridge presses Stop, confirms when Gemini asks, and watches until Gemini has stopped, which can take up to 20 seconds. If it does not see that, it leaves the tab on the conversation for you to stop it there, and the slot stays in `error` until you release it. Closing the tab does not stop Gemini.
+- **Stopping a Web task.** After a cancel or a timeout, the bridge presses Stop, confirms when Gemini asks, and watches until Gemini has stopped, which can take up to 20 seconds. If it does not see that, it leaves the tab on the conversation for you to stop it there, and the slot stays in `error` until you release it. That tab is in ego lite, in the Space named after the slot, such as `gemini-bridge-web-1`. A chat that Gemini is still writing opens empty in any other tab. Closing the tab does not stop Gemini.
 - **Results.** Web answers are written to `result.md` as they arrive, keeping tables and code blocks.
 - **Focus.** The bridge brings Gemini.app to the front only when you ask, with **Open Gemini to Approve** in the plugin.
 - **Orca notifications.** The plugin notifies you when a task needs approval, finishes or fails, but not when you cancel it, nor about tasks that had already ended when it started.
@@ -256,8 +256,8 @@ Claude Code / Codex / Antigravity / terminal
 ## Troubleshooting
 
 - **`needs_login`:** sign in to <https://gemini.google.com/app> in ego lite. Send the task again only if the error says that nothing reached Gemini. Otherwise look for it in Gemini first: the login can also be lost after the message was sent.
-- **`maybe_sent`:** the send was cut off or could not be confirmed. Look at the conversation in Gemini before you dispatch again, then release the slot.
-- **A slot stuck in `error`:** check the conversation, then `orca-gemini-bridge slots --release <slot_id>` or use the panel.
+- **`maybe_sent`:** the send was cut off or could not be confirmed. Look for the conversation before you dispatch again, for a Web task in the bridge's own tab first (see **Stopping a Web task** above), then release the slot.
+- **A slot stuck in `error`:** check that its conversation has stopped, for a Web task in that same tab, then `orca-gemini-bridge slots --release <slot_id>` or use the panel.
 - **`orca computer` unavailable:** give Orca Accessibility permission in System Settings → Privacy & Security → Accessibility.
 - **`npm install` stops with `EEXIST`:** another package already owns a command named `gemini-bridge` or `gemini-bridge-mcp`. Find it with `npm ls -g` and remove it if you do not need it.
 - **The wrong copy runs:** `orca-gemini-bridge doctor` shows where each command name on `PATH` points.

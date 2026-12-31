@@ -13,7 +13,7 @@ import {
   type WebMode,
 } from '../core/model-tier.ts'
 import type { SlotRecord } from '../core/types.ts'
-import type { WebDispatchInput, WebDispatchOutput, WebDriver, WebPollOutput } from './driver.ts'
+import type { StopOutcome, WebDispatchInput, WebDispatchOutput, WebDriver, WebPollOutput } from './driver.ts'
 
 export interface EgoCommandResult {
   ok: boolean
@@ -2589,12 +2589,8 @@ try {
         asked: Boolean(document.querySelector('user-query, [data-test-id="user-query"], [data-testid="user-query"]')),
       };
       if (!pressStop) {
-        const buttons = opened.length === 1 ? Array.from(opened[0].querySelectorAll('button')) : [];
-        if (buttons.length === 2 && !opened[0].hasAttribute('data-gb-dialog')) {
-          opened[0].setAttribute('data-gb-dialog', 'answered');
-          const label = (el) => String(el.innerText || el.textContent || '').trim();
-          (buttons.find((el) => label(el) === '是，取消') || buttons[1]).click();
-        }
+        const confirm = 'response-generation-cancel-dialog button[data-test-id="confirm-cancel-button"]';
+        opened.map((el) => el.querySelector(confirm)).find(Boolean)?.click();
         return seen;
       }
       const all = (root) => Array.from(root.querySelectorAll('*')).flatMap((el) => [el, ...(el.shadowRoot ? all(el.shadowRoot) : [])]);
@@ -2628,7 +2624,7 @@ try {
       // was none yet, the question has to do.
       stopped = !now.busy && (first.reply ? now.reply === first.reply : Boolean(now.reply || now.asked));
     }
-    console.log(MARKER + JSON.stringify({ stopped }));
+    console.log(MARKER + JSON.stringify({ stopped, pressed: first.pressed }));
   }
 } catch {
   console.log(MARKER + JSON.stringify({ stopped: false }));
@@ -2681,24 +2677,27 @@ export class GeminiWebDriver implements WebDriver {
     const parsed = parseEgoFromStreams<
       WebDispatchOutput & { prevCount?: number; prevLastText?: string; prevBlockSignatures?: string[] }
     >(res.stdout, res.stderr)
+    // Either one is enough to doubt it, and it takes both to rule it out.
+    const maybeSent = !parsed?.ok && (sendStarted || Boolean(parsed?.maybeSent))
+    // Also for a send nobody saw: to stop it, the question has to be told from the reply.
+    if (parsed?.ok || maybeSent) {
+      const anchor = makePromptAnchor(input.prompt)
+      saveBaseline(input.resultPath, {
+        prevCount: typeof parsed?.prevCount === 'number' ? parsed.prevCount : 0,
+        prevLastText: typeof parsed?.prevLastText === 'string' ? parsed.prevLastText : '',
+        promptFirstLine: anchor.promptFirstLine,
+        promptLastLine: anchor.promptLastLine,
+        promptSnippet: anchor.promptSnippet,
+        promptNorm: anchor.promptNorm,
+        prevBlockSignatures: Array.isArray(parsed?.prevBlockSignatures)
+          ? parsed.prevBlockSignatures.filter((s): s is string => typeof s === 'string')
+          : [],
+        lastSeenText: undefined,
+        stableCount: 0,
+        unreachableStreak: 0,
+      })
+    }
     if (parsed) {
-      if (parsed.ok) {
-        const anchor = makePromptAnchor(input.prompt)
-        saveBaseline(input.resultPath, {
-          prevCount: typeof parsed.prevCount === 'number' ? parsed.prevCount : 0,
-          prevLastText: typeof parsed.prevLastText === 'string' ? parsed.prevLastText : '',
-          promptFirstLine: anchor.promptFirstLine,
-          promptLastLine: anchor.promptLastLine,
-          promptSnippet: anchor.promptSnippet,
-          promptNorm: anchor.promptNorm,
-          prevBlockSignatures: Array.isArray(parsed.prevBlockSignatures)
-            ? parsed.prevBlockSignatures.filter((s): s is string => typeof s === 'string')
-            : [],
-          lastSeenText: undefined,
-          stableCount: 0,
-          unreachableStreak: 0,
-        })
-      }
       return {
         ok: parsed.ok,
         taskSpaceName: parsed.taskSpaceName,
@@ -2706,8 +2705,7 @@ export class GeminiWebDriver implements WebDriver {
         appliedModeLabel: cleanAppliedModeLabel(parsed.appliedModeLabel),
         responseText: parsed.responseText,
         done: parsed.done,
-        // Either one is enough to doubt it, and it takes both to rule it out.
-        maybeSent: !parsed.ok && (sendStarted || Boolean(parsed.maybeSent)),
+        maybeSent,
         notSent: !parsed.ok && !sendStarted && parsed.maybeSent === false,
         error: parsed.error,
         needsLogin: parsed.needsLogin,
@@ -2717,7 +2715,7 @@ export class GeminiWebDriver implements WebDriver {
     // that file nothing is proven either: the script may still be running when it is looked for.
     return {
       ok: false,
-      maybeSent: sendStarted,
+      maybeSent,
       notSent: res.started === false,
       error: res.stderr.trim() || res.stdout.trim() || this.text.webUnreadableReply,
     }
@@ -2897,14 +2895,20 @@ export class GeminiWebDriver implements WebDriver {
     }
   }
 
-  async stopTask(slot: SlotRecord, egoServerName: string, resultPath: string): Promise<boolean> {
+  async stopTask(slot: SlotRecord, egoServerName: string, resultPath: string): Promise<StopOutcome> {
     const spaceName = slot.taskSpaceName || `gemini-bridge-web-${slot.index}`
-    const script = buildWebStopScript(spaceName, RESULT_MARKER, loadBaseline(resultPath))
+    const baseline = loadBaseline(resultPath)
+    const script = buildWebStopScript(spaceName, RESULT_MARKER, baseline)
     const res = await this.runner.runScript(script, egoServerName, WEB_STOP_MS + 5000)
-    const parsed = parseEgoFromStreams<{ stopped?: boolean; spaceMissing?: boolean }>(res.stdout, res.stderr)
-    // Closing the tab does not stop Gemini. Without a tab there is nothing to stop only if this round has not been
-    // sent: the first of these files is there while it is being sent, the second once it has been.
-    if (parsed?.spaceMissing) return ![getStagePath(resultPath), getBaselinePath(resultPath)].some((file) => existsSync(file))
-    return Boolean(parsed?.stopped)
+    const parsed = parseEgoFromStreams<{ stopped?: boolean; pressed?: boolean; spaceMissing?: boolean }>(
+      res.stdout,
+      res.stderr,
+    )
+    // The first of these files is there while this round is being sent, the second once it has been or may have been.
+    const isSent = [getStagePath(resultPath), getBaselinePath(resultPath)].some((file) => existsSync(file))
+    if (!isSent) return parsed?.stopped || parsed?.spaceMissing ? 'not_sent' : false
+    // Closing the tab does not stop Gemini. And if there was no second file yet, what stood still may be the question or
+    // the task before, so only pressing Stop tells.
+    return Boolean(parsed?.stopped && (baseline || parsed.pressed))
   }
 }

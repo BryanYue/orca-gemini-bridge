@@ -89,9 +89,12 @@ export interface WebPollOutput {
   error?: string | null
 }
 
+/** Whether Gemini was seen to stop. `not_sent`: it is not at work, and there is no sign that the round was sent. */
+export type StopOutcome = boolean | 'not_sent'
+
 export interface WebDriver {
   dispatch(input: WebDispatchInput): Promise<WebDispatchOutput>
   poll(slot: SlotRecord, resultPath: string, egoServerName: string): Promise<WebPollOutput>
-  /** True only if Gemini was seen to stop, or if the round of `resultPath` has not been sent to it yet. */
-  stopTask(slot: SlotRecord, egoServerName: string, resultPath: string): Promise<boolean>
+  /** Stops the round of `resultPath`. */
+  stopTask(slot: SlotRecord, egoServerName: string, resultPath: string): Promise<StopOutcome>
 }
