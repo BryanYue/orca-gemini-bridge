@@ -18,7 +18,6 @@ import {
   findTaskModeButton,
   GeminiAppDriver,
   isComposerEmpty,
-  listSidebarConversations,
   normalizeSidebarTitle,
 } from '../src/drivers/gemini-app-driver.ts'
 import {
@@ -49,10 +48,8 @@ test('parses real Gemini.app 1.159.5 Task mode AX tree fixture accurately', () =
   assert.equal(findFolderButton(nodes)?.index, 104)
   assert.match(findModelSelectorButton(nodes)?.label ?? '', /Pro/)
 
-  const convs = listSidebarConversations(nodes)
-  assert.ok(convs.includes('Demo Task Alpha'))
-  assert.ok(convs.includes('API Pagination Notes'))
-  assert.ok(!convs.includes('库'))
+  assert.ok(findSidebarConversationButton(nodes, 'Demo Task Alpha'))
+  assert.ok(findSidebarConversationButton(nodes, 'API Pagination Notes'))
 })
 
 test('detects Chinese/English confirmation cards and enforces bound-slot isolation', async () => {
@@ -572,6 +569,7 @@ test('GeminiAppDriver captures newly created sidebar conversation title after un
       '\t4 button (selected) 任务',
       '\t5 text entry area (settable) 分配任务',
       '\t8 button 停止',
+      '\t9 heading 读 .gemini-bridge/t-cap/brief.md 照做',
     ].join('\n'),
   }
   assert.equal(findSelectedSidebarConversation(parseTreeText(trees.after_send)), '状态机审计核验')
@@ -671,6 +669,8 @@ test('GeminiAppDriver captures newly created sidebar conversation title after un
   // Verify real folder-access confirmation card with Unicode bidi marks + task-ID active check after title rename
   const liveFolderAccessTree = [
     '0 standard window Gemini - Demo Repo Audit Task',
+    '\t7 列表 边栏',
+    '\t\t8 button (selected) “Demo Repo Audit Task”，需要注意',
     '\t77 heading 读 .gemini-bridge/20261229-092329-41c383/brief.md 照做（工作目录 /Users/dev/workspace/demo-repo）。',
     '\t83 container 要授予对“\u2068demo-repo\u2069”的访问权限吗？',
     '\t\t84 heading 要授予对“\u2068demo-repo\u2069”的访问权限吗？',
