@@ -165,17 +165,17 @@ export function knownConfig(config: BridgeConfig): Partial<BridgeConfig> {
   return Object.fromEntries(known.map((key) => [key, config[key]]))
 }
 
-export function loadConfig(stateDir?: string): BridgeConfig {
-  const cfgPath = getConfigPath(stateDir)
-  if (!existsSync(cfgPath)) {
-    return { ...DEFAULT_CONFIG }
-  }
+/** What config.json holds, or null when it is missing or cannot be read. */
+export function readConfig(stateDir?: string): BridgeConfig | null {
   try {
-    const raw = JSON.parse(readFileSync(cfgPath, 'utf8'))
-    return normalizeConfig(raw, DEFAULT_CONFIG)
+    return normalizeConfig(JSON.parse(readFileSync(getConfigPath(stateDir), 'utf8')), DEFAULT_CONFIG)
   } catch {
-    return { ...DEFAULT_CONFIG }
+    return null
   }
+}
+
+export function loadConfig(stateDir?: string): BridgeConfig {
+  return readConfig(stateDir) ?? { ...DEFAULT_CONFIG }
 }
 
 export function saveConfig(partial: Partial<BridgeConfig>, stateDir?: string): BridgeConfig {
@@ -184,27 +184,4 @@ export function saveConfig(partial: Partial<BridgeConfig>, stateDir?: string): B
   const next = normalizeConfig({ ...current, ...partial, updatedAt: Date.now() }, current)
   atomicWriteJson(getConfigPath(root), next, 0o600)
   return next
-}
-
-export function configFromPluginSettings(settings: Record<string, unknown>, base?: BridgeConfig): BridgeConfig {
-  const seed = base ?? DEFAULT_CONFIG
-  return normalizeConfig(
-    {
-      ...seed,
-      language: settings.language,
-      defaultPermission: settings.defaultPermission,
-      defaultModel: settings.defaultModel,
-      defaultThinkingLevel: settings.defaultThinkingLevel,
-      modelMenuKeywords: settings.modelMenuKeywords,
-      maxAppSlots: settings.maxAppSlots,
-      maxWebSlots: settings.maxWebSlots,
-      approvalTimeoutMin: settings.approvalTimeoutMin,
-      webEnabled: settings.webEnabled,
-      webAllowOverflow: settings.webAllowOverflow,
-      egoServerName: settings.egoServerName,
-      systemNotifications: settings.systemNotifications,
-      updatedAt: Date.now(),
-    },
-    seed,
-  )
 }

@@ -15,7 +15,6 @@ Planned as 0.2.0. It contains everything since 0.1.3. There was no separate 0.1.
   3. Only if both lead into your old `orca-gemini-bridge` folder, delete them: `rm ~/.local/bin/gemini-bridge ~/.local/bin/gemini-bridge-mcp`. If one points somewhere else, leave that one.
 - A copy in `~/.local/bin` counts only if that directory is on `PATH`. `doctor` now reports the command as missing otherwise.
 - Orca asks you to approve the updated plugin again.
-- With the plugin, change settings in Orca Settings → Plugins → Gemini Bridge (Unofficial): each time it starts, it writes its own settings (language, Chinese by default, and permission level included) over `config.json`.
 - Installing the plugin does not give Antigravity the tools. Run `orca-gemini-bridge setup-agent --agent antigravity` for it.
 - Some results change. See **Changed** below.
 
@@ -54,6 +53,7 @@ Planned as 0.2.0. It contains everything since 0.1.3. There was no separate 0.1.
 - The Web driver no longer presses Enter after a successful click on Send, which could send a prompt twice. (#9)
 - A send cut off after it started is reported as `maybe_sent`, and the error text says to check Gemini before you send again. (#9, #11)
 - Saving settings keeps the keys this version does not know. (#10)
+- The Orca plugin no longer overwrites `config.json` with its own settings each time it starts. What you set with `orca-gemini-bridge config`, such as the language or a lower permission level, now stays, and the plugin's settings page follows it.
 - Gemini.app: the sidebar returns to the top after a search, every waiting task reports its approval, and an approval stays reported until it is seen to be given. (#12, #18)
 - Windows directory paths such as `C:\…` and `\\server\share` are accepted. Windows remains experimental and unverified. (#15)
 - A build starts from an empty `dist/`, so output of deleted sources is not packaged. (#14)

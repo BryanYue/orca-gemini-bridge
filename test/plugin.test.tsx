@@ -1351,6 +1351,52 @@ test('worker copies exactly the install command and reports a clipboard that ref
   })
 })
 
+test('worker start and restart keep what the command line set, and the settings page follows', async () => {
+  const { saveConfig } = await import('../src/core/config.ts')
+  await withStateSandbox(async (tmp) => {
+    const shared = {
+      defaultModel: 'auto',
+      maxAppSlots: 5,
+      maxWebSlots: 5,
+      approvalTimeoutMin: 0,
+      webEnabled: true,
+      webAllowOverflow: true,
+      egoServerName: '',
+      systemNotifications: false,
+    } as const
+    const chosen = {
+      language: 'en',
+      defaultPermission: 'ask',
+      modelMenuKeywords: 'fast=2.5 Flash',
+      defaultThinkingLevel: 'high',
+    } as const
+    saveConfig({ ...shared, ...chosen }, tmp)
+    const before = readFileSync(path.join(tmp, 'config.json'), 'utf8')
+
+    let settings: Record<string, string | number | boolean> = {
+      ...shared,
+      language: 'zh',
+      defaultPermission: 'full_access',
+      modelMenuKeywords: '',
+      defaultThinkingLevel: 'medium',
+    }
+    for (const writes of [4, 0]) {
+      const host = mockHost({ settings })
+      const worker = await mountWorker(workerMain, { host })
+      await new Promise((r) => setTimeout(r, 50))
+      assert.equal(host.callsOf('settings.set').length, writes)
+      assert.deepEqual(host.data().settings, { ...shared, ...chosen })
+      assert.equal(readFileSync(path.join(tmp, 'config.json'), 'utf8'), before)
+      const state = (await worker.request('bridge.getState')) as BridgeStateView
+      assert.equal(state.config.language, 'en')
+      assert.equal(state.config.defaultPermission, 'ask')
+      assert.deepEqual(worker.refusals, [])
+      await worker.deactivate()
+      settings = host.data().settings as typeof settings
+    }
+  })
+})
+
 test('worker refresh preserves CLI config.json and setPermission surfaces settings.set errors', async () => {
   const { loadConfig, saveConfig } = await import('../src/core/config.ts')
   await withStateSandbox(async (tmp) => {

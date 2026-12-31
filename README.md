@@ -36,7 +36,6 @@ orca-gemini-bridge doctor
 - `all` skips a tool that has no config file yet. Name the tool, for example `--agent codex`, to create one.
 - Start a new session in your agent so that it loads the server.
 - The language setting covers `doctor`, `setup-agent` and routing errors; `--help` and some messages stay in Chinese.
-- With the [Orca plugin](#orca-plugin-optional), change the language in the plugin's settings instead.
 
 ## Run your first task
 
@@ -136,7 +135,9 @@ orca plugin install https://github.com/BryanYue/orca-gemini-bridge
 
 The command stops with `approval_required`, lists the access the plugin asks for, and prints the command to re-run with `--approve`. An update needs approval again. The plugin worker runs as `trusted-worker`, with your user's rights; its capability list is not a sandbox.
 
-**With the plugin, change settings in Orca Settings → Plugins → Gemini Bridge (Unofficial):** each time it starts, it writes its own 12 settings over `config.json`, so changes made with `orca-gemini-bridge config` are lost. It defaults to Chinese, so for English choose `English` under `界面语言 / Language`. A permission level you lowered only on the command line also goes back to the plugin's higher one, so lower `默认权限档位` (default permission level) there. Claude Code and Codex get the bridge tools from the plugin, but Antigravity does not: run `orca-gemini-bridge setup-agent --agent antigravity` for it.
+Change settings with `orca-gemini-bridge config` or in Orca Settings → Plugins → Gemini Bridge (Unofficial): both change the same settings. The settings page shows a command-line change only after the plugin starts again, for example when you restart Orca. Use the settings page only while the plugin is enabled: what you change there while it is disabled is overwritten by the current settings when you enable it again.
+
+Claude Code and Codex get the bridge tools from the plugin, but Antigravity does not: run `orca-gemini-bridge setup-agent --agent antigravity` for it.
 
 ## What you can rely on
 
