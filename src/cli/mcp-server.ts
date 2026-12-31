@@ -5,19 +5,14 @@ import readline from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { captureCallerContext } from '../core/caller.ts'
 import { isPermissionLevel, loadConfig } from '../core/config.ts'
-import { readResultText } from '../core/handoff.ts'
 import { isGeminiModelInput, isWorkType, normalizeModel, type WorkType } from '../core/model-tier.ts'
 import { BridgeError, BridgeOrchestrator } from '../core/orchestrator.ts'
 import { ensureStateDirs } from '../core/paths.ts'
 import { decideRoute } from '../core/router.ts'
 import { isFullyQualifiedPath } from '../core/security.ts'
-import {
-  bindPollerPidLocked,
-  buildSnapshot,
-  loadTask,
-  reapDeadLeasesLocked,
-} from '../core/store.ts'
-import type { PermissionLevel, TargetRequest, TaskMode, TaskRecord } from '../core/types.ts'
+import { bindPollerPidLocked, loadTask, reapDeadLeasesLocked } from '../core/store.ts'
+import { buildTaskListPayload, buildTaskPayload } from '../core/task-payload.ts'
+import type { PermissionLevel, TargetRequest, TaskMode } from '../core/types.ts'
 import { GeminiAppDriver } from '../drivers/gemini-app-driver.ts'
 import { GeminiWebDriver } from '../drivers/gemini-web-driver.ts'
 
@@ -288,47 +283,6 @@ function resolveTimeoutMin(args: Record<string, unknown>): number {
   return Math.min(240, Math.max(1, n))
 }
 
-function buildTaskPayload(task: TaskRecord, stateDir?: string, includeResult = false): Record<string, unknown> {
-  const config = loadConfig(stateDir)
-  const payload: Record<string, unknown> = {
-    status: task.status,
-    task_id: task.id,
-    title: task.title,
-    target: task.target,
-    mode: task.mode,
-    web_mode: task.webMode,
-    slot_id: task.slotId,
-    project_dir: task.projectDir,
-    result_path: task.resultPath,
-    model: task.model,
-    thinking_level: task.thinkingLevel,
-    work_type: task.workType,
-    applied_mode_label: task.appliedModeLabel ?? null,
-    caller: task.caller ?? null,
-    permission_effective: task.permissionEffective,
-    permission_clamped: task.permissionClamped,
-    overflowed_from_app: task.overflowedFromApp,
-    routed_reason: task.routedReason,
-  }
-  if (task.status === 'running') {
-    payload.message = '任务正在后台执行，请勿重派；稍后调用 status(task_id=...) 获取结果。'
-  }
-  if (task.status === 'needs_approval') {
-    payload.approval_prompt = task.approvalPrompt
-    payload.approval_reason = task.approvalReason
-    payload.approval_timeout_min = config.approvalTimeoutMin
-    payload.message = '任务在 Gemini.app 中等待人工审批，请在 Orca 侧边栏点击「切去 Gemini 审批」处理。'
-  }
-  if (task.error) payload.error = task.error
-  if (task.reason) payload.reason = task.reason
-  if (includeResult || task.status === 'done') {
-    payload.result = readResultText(task.resultPath)
-  } else if (task.resultPreview) {
-    payload.result_preview = task.resultPreview
-  }
-  return payload
-}
-
 export function createMcpHandler(options: McpHandlerOptions) {
   const { orchestrator, stateDir } = options
   const spawnPoller = options.spawnPoller ?? defaultSpawnPoller
@@ -385,7 +339,7 @@ export function createMcpHandler(options: McpHandlerOptions) {
           ? started
           : await orchestrator.waitForTask(started.id, waitSeconds)
 
-      const payload = buildTaskPayload(settled, stateDir, settled.status === 'done')
+      const payload = buildTaskPayload(settled, { surface: 'mcp', includeResult: settled.status === 'done', stateDir })
       return {
         isError: settled.status === 'failed',
         content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
@@ -432,7 +386,7 @@ export function createMcpHandler(options: McpHandlerOptions) {
           ? started
           : await orchestrator.waitForTask(started.id, waitSeconds)
 
-      const payload = buildTaskPayload(settled, stateDir, settled.status === 'done')
+      const payload = buildTaskPayload(settled, { surface: 'mcp', includeResult: settled.status === 'done', stateDir })
       return {
         isError: settled.status === 'failed',
         content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
@@ -450,35 +404,19 @@ export function createMcpHandler(options: McpHandlerOptions) {
             content: [{ type: 'text', text: `未找到任务：${taskId}` }],
           }
         }
-        return {
-          content: [
-            { type: 'text', text: JSON.stringify(buildTaskPayload(task, stateDir, true), null, 2) },
-          ],
-        }
+        const payload = buildTaskPayload(task, { surface: 'mcp', includeResult: true, stateDir })
+        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] }
       }
-      const showAll = Boolean(args.all ?? false)
-      const snap = buildSnapshot(stateDir)
-      const tasks = showAll
-        ? snap.tasks
-        : snap.tasks.filter(
-            (t) => t.status === 'queued' || t.status === 'running' || t.status === 'needs_approval',
-          )
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({ counts: snap.counts, tasks, slots: snap.slots }, null, 2),
-          },
-        ],
-      }
+      const list = buildTaskListPayload(Boolean(args.all ?? false), stateDir)
+      return { content: [{ type: 'text', text: JSON.stringify(list, null, 2) }] }
     }
 
     if (name === 'cancel') {
       const taskId = requireNonEmptyString(args, 'task_id')
       const task = await orchestrator.cancel(taskId)
-      return {
-        content: [{ type: 'text', text: JSON.stringify(buildTaskPayload(task, stateDir, false), null, 2) }],
-      }
+      // Unlike the command line, MCP sends the whole result when the task had already finished.
+      const payload = buildTaskPayload(task, { surface: 'mcp', includeResult: task.status === 'done', stateDir })
+      return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] }
     }
 
     throw new BridgeError('unknown_tool', `Unknown tool: ${name}`)

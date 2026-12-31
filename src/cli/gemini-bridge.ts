@@ -7,7 +7,6 @@ import { isPermissionLevel, knownConfig, loadConfig, saveConfig } from '../core/
 import { isBridgeLanguage, t } from '../core/i18n.ts'
 import { runDoctor } from '../core/doctor.ts'
 import { carrierLines, formatRedacted, redactDoctorReport } from '../core/doctor-redact.ts'
-import { readResultText } from '../core/handoff.ts'
 import {
   isGeminiModelInput,
   isThinkingLevel,
@@ -19,7 +18,6 @@ import { BridgeError, BridgeOrchestrator, formatTaskSummary } from '../core/orch
 import { decideRoute } from '../core/router.ts'
 import {
   bindPollerPidLocked,
-  buildSnapshot,
   DEFAULT_PRUNE_MAX_AGE_DAYS,
   DEFAULT_PRUNE_MAX_TERMINAL,
   ensureSlotsLocked,
@@ -27,7 +25,8 @@ import {
   pruneHistoryLocked,
   reapDeadLeasesLocked,
 } from '../core/store.ts'
-import type { PermissionLevel, TargetRequest, TaskMode, TaskRecord } from '../core/types.ts'
+import { buildTaskListPayload, buildTaskPayload } from '../core/task-payload.ts'
+import type { PermissionLevel, TargetRequest, TaskMode } from '../core/types.ts'
 import { GeminiAppDriver } from '../drivers/gemini-app-driver.ts'
 import { GeminiWebDriver } from '../drivers/gemini-web-driver.ts'
 import { runSetupAgent } from './setup-agent.ts'
@@ -162,44 +161,6 @@ function numFlag(flags: Record<string, string | boolean>, key: string, fallback:
 function boolFlag(flags: Record<string, string | boolean>, key: string): boolean {
   const v = flags[key]
   return v === true || v === 'true' || v === '1'
-}
-
-function formatTaskOutput(task: TaskRecord, includeFullResult: boolean): Record<string, unknown> {
-  const config = loadConfig()
-  const out: Record<string, unknown> = {
-    status: task.status,
-    task_id: task.id,
-    title: task.title,
-    target: task.target,
-    mode: task.mode,
-    web_mode: task.webMode,
-    slot_id: task.slotId,
-    project_dir: task.projectDir,
-    result_path: task.resultPath,
-    model: task.model,
-    thinking_level: task.thinkingLevel,
-    work_type: task.workType,
-    applied_mode_label: task.appliedModeLabel ?? null,
-    caller: task.caller ?? null,
-    permission_effective: task.permissionEffective,
-    permission_clamped: task.permissionClamped,
-    overflowed_from_app: task.overflowedFromApp,
-    routed_reason: task.routedReason,
-  }
-  if (task.status === 'needs_approval') {
-    out.approval_prompt = task.approvalPrompt
-    out.approval_reason = task.approvalReason
-    out.approval_timeout_min = config.approvalTimeoutMin
-    out.approval_required_at = task.approvalRequiredAt
-  }
-  if (task.error) out.error = task.error
-  if (task.reason) out.reason = task.reason
-  if (includeFullResult) {
-    out.result = readResultText(task.resultPath)
-  } else if (task.resultPreview) {
-    out.result_preview = task.resultPreview
-  }
-  return out
 }
 
 /** package.json sits two levels above both src/cli and dist/cli, and ships with every install. */
@@ -494,7 +455,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
           ? task
           : await orch.waitForTask(task.id, Math.min(160, Math.max(0.1, waitSeconds)))
 
-      const payload = formatTaskOutput(finalTask, finalTask.status === 'done')
+      const payload = buildTaskPayload(finalTask, { surface: 'cli', includeResult: finalTask.status === 'done' })
       if (asJson) {
         printJson(payload)
       } else {
@@ -552,7 +513,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
           : await orch.waitForTask(task.id, Math.min(160, Math.max(0.1, waitSeconds)))
 
       if (asJson) {
-        printJson(formatTaskOutput(finalTask, finalTask.status === 'done'))
+        printJson(buildTaskPayload(finalTask, { surface: 'cli', includeResult: finalTask.status === 'done' }))
       } else {
         process.stdout.write(`${formatTaskSummary(finalTask)}\n`)
         if (finalTask.resultPath) process.stdout.write(`result: ${finalTask.resultPath}\n`)
@@ -570,7 +531,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
           throw new BridgeError('task_not_found', `未找到任务：${taskId}`)
         }
         if (asJson) {
-          printJson(formatTaskOutput(task, true))
+          printJson(buildTaskPayload(task, { surface: 'cli', includeResult: true }))
         } else {
           process.stdout.write(`${formatTaskSummary(task)}\n`)
           if (task.approvalPrompt) process.stdout.write(`待审批: ${task.approvalPrompt}\n`)
@@ -580,15 +541,12 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
         return 0
       }
 
-      const snap = buildSnapshot()
-      const showAll = boolFlag(flags, 'all')
-      const tasks = showAll
-        ? snap.tasks
-        : snap.tasks.filter((t) => t.status === 'queued' || t.status === 'running' || t.status === 'needs_approval')
+      const list = buildTaskListPayload(boolFlag(flags, 'all'))
+      const { counts, tasks } = list
       if (asJson) {
-        printJson({ counts: snap.counts, tasks, slots: snap.slots })
+        printJson(list)
       } else if (tasks.length === 0) {
-        process.stdout.write(`当前无活跃任务（App ${snap.counts.appBusy}/${snap.counts.appTotal}, Web ${snap.counts.webBusy}/${snap.counts.webTotal}）\n`)
+        process.stdout.write(`当前无活跃任务（App ${counts.appBusy}/${counts.appTotal}, Web ${counts.webBusy}/${counts.webTotal}）\n`)
       } else {
         for (const t of tasks) {
           process.stdout.write(`${formatTaskSummary(t)} (${t.id})\n`)
@@ -601,7 +559,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       const taskId = strFlag(flags, 'task-id')
       if (!taskId) throw new BridgeError('invalid_params', 'cancel 需要 --task-id')
       const task = await orch.cancel(taskId)
-      if (asJson) printJson(formatTaskOutput(task, false))
+      if (asJson) printJson(buildTaskPayload(task, { surface: 'cli', includeResult: false }))
       else if (task.status === 'cancelled' && task.error) {
         process.stdout.write(`任务 ${task.id} 已取消，但不确定 Gemini 是否已停下：${task.error}\n`)
       } else process.stdout.write(`已中止任务 ${task.id}\n`)
