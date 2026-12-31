@@ -37,7 +37,7 @@ description: 通过 gemini-bridge MCP 按三档分诊规则将合适的个人任
   - 投递完成后默认再短等 `45s`（上限 `160s`），整次调用还要加上等空槽和投递的时间。返回 `status: "running"` 时**切勿重派**，稍后调 `status(task_id=...)` 回收。
   - 返回 `status: "needs_approval"` 时提醒用户在 Orca 侧边栏点击「切去 Gemini 审批」。
   - 返回 `reason: "maybe_sent"` 表示发送时中断或没能确认，Gemini 可能已经收到。**不要直接重派**，先请用户到 Gemini 里看一眼；槽位留在 `error`，确认后再释放。
-  - 只有待审批会发通知；任务完成或失败不通知，需要用 `status` 查。
+  - Orca 插件启用且通知开着时，待审批、完成、失败会通知用户（取消不通知）。通知发给用户，不会回到本会话，结果仍用 `status` 取。
 - 追问：`followup(task_id, text, work_type?, model?, effort?, permission_cap?, timeout_min?, wait_seconds?, background?)`（网页版新开会话，只带任务标题和上一轮结果前 4000 字符，避免多轮卡转；原任务书里的要求需要时请在追问里重述）。
 - 取消：`cancel(task_id)`。确认停下后才释放槽位；确认不了时槽位置为 `error`，需在面板里手动释放。
 - **Lead Bot / 编排协调者**：需要并行收发编排邮件的协调者会话，调用 `dispatch` / `followup` 时优先传 `background: true`（或较短 `wait_seconds`），稍后用 `status(task_id=...)` 回收。`background: true` 只省掉投递后的等待：`dispatch` 仍要等空槽（默认最长 `60s`）并完成投递才返回；`followup` 不排队，槽位忙时直接报 `busy`。

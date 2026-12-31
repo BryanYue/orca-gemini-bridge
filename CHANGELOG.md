@@ -4,6 +4,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- The Orca plugin also notifies you when a task finishes or fails, once per round, under the same setting as the approval notification. Tasks you cancel, and tasks that had already ended when the plugin started, are not announced.
+
 ## [0.2.0] - 2026-12-31
 
 This is the first release published to npm. It contains everything since 0.1.3. There was no separate 0.1.4 release.
