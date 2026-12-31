@@ -159,6 +159,7 @@ gemini-bridge prune --dry-run --json
 - **运行中实时画面上限**：任务 `running` 期间实时视图只从 `offset: 0` 重读前 `64 KB`；更长输出待任务完成后可通过流式分页完整浏览。
 - **普通聊天会话跳转**：Orca 宿主 API 支持终端聚焦与 Bot 支线会话聚焦；普通聊天会话仅打开所在工作区（「打开所在工作区」）。
 - **网页版登录态**：若提示 `needs_login`，在 `ego lite` 中重新登录 `https://gemini.google.com/app` 后重试。
+- **`maybe_sent`**：桥接器发送时中断，或没能确认是否发出，Gemini 可能已经收到。先到 Gemini 里看那条对话，不要直接重派。槽位会留在 `error`，确认后到面板里释放，或运行 `gemini-bridge slots --release <slot_id>`。
 - **macOS 辅助功能权限**：若 `doctor` 提示 `orca computer` 不可用，请在「系统设置 → 隐私与安全性 → 辅助功能」中为 Orca 授权。
 - **权限提示**：默认权限为 `ask`（桥接器不点任何确认卡）；仅当你明确接受自动点击确认卡的风险时，再按需手动切换为 `safe_auto` 或 `full_access`。
 

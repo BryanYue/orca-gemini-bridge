@@ -9,7 +9,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { saveConfig } from '../src/core/config.ts'
 import { BridgeOrchestrator } from '../src/core/orchestrator.ts'
-import { resolveEgoBrowserBin } from '../src/core/paths.ts'
 import { loadSlots, loadTask, reapDeadLeases } from '../src/core/store.ts'
 import type { SlotRecord } from '../src/core/types.ts'
 import type { AppDriver } from '../src/drivers/driver.ts'
@@ -20,6 +19,7 @@ import {
   type EgoCommandRunner,
 } from '../src/drivers/gemini-web-driver.ts'
 import { runDispatchScript, SEND_ACTIONS, type CutPoint, type FakePageOptions } from './support/fake-gemini-page.ts'
+import { withFakeHome } from './support/sandbox.ts'
 
 const RESULT_MARKER = '__GEMINI_BRIDGE_JSON__:'
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -55,25 +55,6 @@ async function play(
 
 const throwAtCut = () => {
   throw new Error('page gone')
-}
-
-async function withFakeHome(run: (home: string) => Promise<void>): Promise<void> {
-  const home = mkdtempSync(path.join(os.tmpdir(), 'gb-send-'))
-  const previous = process.env.HOME
-  process.env.HOME = home
-  try {
-    const bin = path.join(home, '.local', 'bin', 'ego-browser')
-    mkdirSync(path.dirname(bin), { recursive: true })
-    const fake = path.join(repoRoot, 'test', 'support', 'fake-ego-browser.ts')
-    writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`)
-    chmodSync(bin, 0o755)
-    assert.equal(resolveEgoBrowserBin(), bin)
-    await run(home)
-  } finally {
-    if (previous === undefined) delete process.env.HOME
-    else process.env.HOME = previous
-    rmSync(home, { recursive: true, force: true })
-  }
 }
 
 const webSlot: SlotRecord = {

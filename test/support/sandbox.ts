@@ -1,6 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import assert from 'node:assert/strict'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { resolveEgoBrowserBin } from '../../src/core/paths.ts'
 
 /**
  * Runs `run` with bridge state in a throwaway directory and the worker timer off,
@@ -22,5 +25,25 @@ export async function withStateSandbox(run: (stateDir: string) => Promise<void>)
       else process.env[key] = value
     }
     rmSync(stateDir, { recursive: true, force: true })
+  }
+}
+
+/** Runs `run` with a HOME whose ego-browser is test/support/fake-ego-browser.ts. */
+export async function withFakeHome(run: (home: string) => Promise<void>): Promise<void> {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'gb-send-'))
+  const previous = process.env.HOME
+  process.env.HOME = home
+  try {
+    const bin = path.join(home, '.local', 'bin', 'ego-browser')
+    mkdirSync(path.dirname(bin), { recursive: true })
+    const fake = fileURLToPath(new URL('fake-ego-browser.ts', import.meta.url))
+    writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`)
+    chmodSync(bin, 0o755)
+    assert.equal(resolveEgoBrowserBin(), bin)
+    await run(home)
+  } finally {
+    if (previous === undefined) delete process.env.HOME
+    else process.env.HOME = previous
+    rmSync(home, { recursive: true, force: true })
   }
 }

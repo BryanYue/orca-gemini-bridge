@@ -61,6 +61,7 @@ test('detects Chinese/English confirmation cards and enforces bound-slot isolati
     '\t1 列表 边栏',
     '\t\t2 button (selected) Bridge Slot 1',
     '\t\t3 button Bridge Slot 10',
+    '\t9 heading 读 .gemini-bridge/t1/brief.md',
     '\t4 group',
     '\t\t5 text 要运行 “run_command” 吗？',
     '\t\t6 button 允许',
@@ -133,7 +134,7 @@ test('detects Chinese/English confirmation cards and enforces bound-slot isolati
     updatedAt: 0,
   }
   const slotUnbound: SlotRecord = { ...slotBound, convTitle: null, currentTaskId: null }
-  const slotOther: SlotRecord = { ...slotBound, id: 'app-2', index: 2, convTitle: 'Bridge Slot 2' }
+  const slotOther: SlotRecord = { ...slotBound, id: 'app-2', index: 2, convTitle: 'Bridge Slot 2', currentTaskId: 't2' }
 
   const driver = new GeminiAppDriver({ computer: mockComputer, sleep: async () => {} })
   // Unbound slot must NEVER auto-click even under full_access

@@ -41,7 +41,7 @@ export interface AppDriver {
   dispatch(input: AppDispatchInput): Promise<AppDispatchOutput>
   poll(slot: SlotRecord, permission: PermissionLevel, projectDir?: string | null): Promise<AppPollOutput>
   stopTask(slot: SlotRecord): Promise<boolean>
-  focusWindow(convTitle?: string | null): Promise<{ ok: boolean; error?: string }>
+  focusWindow(convTitle?: string | null, taskId?: string | null): Promise<{ ok: boolean; error?: string }>
   prepareSlot?(slotIndex: number, mountDir: string): Promise<AppPrepareSlotOutput>
 }
 
