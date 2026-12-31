@@ -5,6 +5,7 @@ import readline from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { captureCallerContext } from '../core/caller.ts'
 import { isPermissionLevel, loadConfig } from '../core/config.ts'
+import { t } from '../core/i18n.ts'
 import { isGeminiModelInput, isWorkType, normalizeModel, type WorkType } from '../core/model-tier.ts'
 import { BridgeError, BridgeOrchestrator } from '../core/orchestrator.ts'
 import { ensureStateDirs } from '../core/paths.ts'
@@ -119,12 +120,17 @@ export const MCP_TOOLS = [
   },
   {
     name: 'status',
-    description: '查询任务状态、槽位占用与最新 result.md；传入 task_id 时返回单任务详情与完整结果。',
+    description:
+      '查询任务状态、槽位占用与最新 result.md；传入 task_id 时返回单任务详情与完整结果。要等一个任务做完，传 task_id 加 wait_seconds，不要反复查询。',
     inputSchema: {
       type: 'object',
       properties: {
         task_id: { type: 'string', description: '可选：指定任务 ID' },
         all: { type: 'boolean', description: '未传 task_id 时是否包含历史任务', default: false },
+        wait_seconds: {
+          type: 'number',
+          description: `可选，只能和 task_id 一起传：等到任务结束、需要审批或到时间再返回，返回内容与不传时相同；上限 ${MAX_WAIT_SECONDS} 秒，超过按上限算。到时间任务仍在继续，可再次调用。不传立即返回`,
+        },
       },
     },
   },
@@ -394,14 +400,29 @@ export function createMcpHandler(options: McpHandlerOptions) {
     }
 
     if (name === 'status') {
-      await reapDeadLeasesLocked(stateDir)
       const taskId = typeof args.task_id === 'string' ? args.task_id.trim() : ''
+      // Unlike dispatch and followup, status waits only when asked to.
+      const raw = args.wait_seconds
+      const waitSeconds = raw === undefined || raw === null || raw === '' ? null : resolveWaitSeconds(args)
+      if (waitSeconds !== null && !taskId) {
+        throw new BridgeError('invalid_params', t(loadConfig(stateDir).language).statusWaitNeedsTaskId)
+      }
+      await reapDeadLeasesLocked(stateDir)
       if (taskId) {
-        const task = loadTask(taskId, stateDir)
+        let task = loadTask(taskId, stateDir)
         if (!task) {
           return {
             isError: true,
             content: [{ type: 'text', text: `未找到任务：${taskId}` }],
+          }
+        }
+        if (waitSeconds !== null) {
+          try {
+            task = await orchestrator.waitForRound(taskId, waitSeconds)
+          } catch (err) {
+            // Answered here: the general failure reply opens in Chinese whatever the language.
+            if (!(err instanceof BridgeError && err.code === 'new_round')) throw err
+            return { isError: true, content: [{ type: 'text', text: `[${err.code}] ${err.message}` }] }
           }
         }
         const payload = buildTaskPayload(task, { surface: 'mcp', includeResult: true, stateDir })

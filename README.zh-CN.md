@@ -121,7 +121,7 @@ MCP 服务有四个工具：`dispatch`、`followup`、`status`、`cancel`。`set
 
 它只改自己那一段，并且先检查全部文件再动手：有一个不能安全地改，就一个都不写，打印可手动粘贴的片段。写入出错时全部恢复。第一次改动已有文件前，会在旁边留一份私有备份。`--uninstall` 移除这一段；`~/.agents/skills` 里的共享 Skill 保留。Orca 自己的 profile 不会动。
 
-通过 MCP 调 `dispatch` 和 `followup`，默认等 45 秒，没跑完就返回 `running` 和 `task_id`。需要审批的任务会立即以 `needs_approval` 返回。
+通过 MCP 调 `dispatch` 和 `followup`，默认等 45 秒，没跑完就返回 `running` 和 `task_id`。需要审批的任务会立即以 `needs_approval` 返回。要等结果，调 `status` 时传 `task_id` 和 `wait_seconds`（最多 160），不要反复查询。
 
 ## Orca 插件（可选）
 
@@ -174,6 +174,9 @@ orca-gemini-bridge dispatch --brief task.md --dir /path/to/repo --target app --j
 # 对已结束的任务追问
 orca-gemini-bridge followup --task-id <task_id> --text "再比较一下边界情况" --json
 
+# 等任务做完，或等到需要你处理
+orca-gemini-bridge wait --task-id <task_id> --json
+
 # 查看和清理
 orca-gemini-bridge status --json
 orca-gemini-bridge status --all --json
@@ -185,7 +188,18 @@ orca-gemini-bridge prune --dry-run --json
 orca-gemini-bridge --version
 ```
 
-`dispatch --background` 只省掉投递之后的等待：命令仍要先等到空槽（默认最长 60 秒），把任务书发出去才返回。`--wait-seconds` 默认 120，最大 160。全部参数见 `orca-gemini-bridge --help`。
+`dispatch --background` 只省掉投递之后的等待：命令仍要先等到空槽（默认最长 60 秒），把任务书发出去才返回。`dispatch` 和 `followup` 的 `--wait-seconds` 默认 120，最大 160。全部参数见 `orca-gemini-bridge --help`。
+
+`wait` 的输出和 `status --task-id` 一样，在任务结束或需要审批时返回。不传 `--wait-seconds` 就一直等；它从不取消任务：到时间或按 Ctrl-C，任务照常继续。它只等开始等的那一轮，中途有追问开了新一轮，会以 1 退出。
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | 完成 |
+| 1 | 失败，或命令本身没做成（找不到任务、已开始新一轮） |
+| 2 | 参数错误 |
+| 3 | 在等你审批 |
+| 4 | 已取消 |
+| 124 | 到了 `--wait-seconds`，任务仍在继续 |
 
 ## 运行机制
 
