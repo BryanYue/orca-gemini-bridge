@@ -510,6 +510,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       } else {
         process.stdout.write(`${formatTaskSummary(finalTask)}\n`)
         if (finalTask.resultPath) process.stdout.write(`result: ${finalTask.resultPath}\n`)
+        if (finalTask.error) process.stderr.write(`${finalTask.error}\n`)
       }
       return finalTask.status === 'failed' ? 1 : 0
     }
@@ -554,7 +555,9 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       if (!taskId) throw new BridgeError('invalid_params', 'cancel 需要 --task-id')
       const task = await orch.cancel(taskId)
       if (asJson) printJson(formatTaskOutput(task, false))
-      else process.stdout.write(`已中止任务 ${task.id}\n`)
+      else if (task.status === 'cancelled' && task.error) {
+        process.stdout.write(`任务 ${task.id} 已取消，但不确定 Gemini 是否已停下：${task.error}\n`)
+      } else process.stdout.write(`已中止任务 ${task.id}\n`)
       return 0
     }
 

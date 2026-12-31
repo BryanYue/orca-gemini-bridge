@@ -1830,16 +1830,25 @@ export class BridgeOrchestrator {
       } catch {
         stopped = false
       }
-      await this.releaseSlotInternal(
-        result.ownedSlot.id,
-        stopped
-          ? null
-          : result.task.target === 'app'
-            ? '未能确认停止 Gemini.app 任务，请检查对话后手动释放槽位'
-            : '未能确认停止 Gemini 网页版任务，请检查浏览器后手动释放槽位',
-        stopped,
-        taskId,
-      )
+      const unconfirmed = stopped
+        ? null
+        : result.task.target === 'app'
+          ? '未能确认停止 Gemini.app 任务，请检查对话后手动释放槽位'
+          : '未能确认停止 Gemini 网页版任务，请检查浏览器后手动释放槽位'
+      if (unconfirmed) {
+        await withLock(
+          'slots',
+          () => {
+            const freshTask = loadTask(taskId, this.stateDir)
+            if (freshTask?.status !== 'cancelled') return
+            freshTask.error = unconfirmed
+            saveTask(freshTask, this.stateDir)
+            result.task = freshTask
+          },
+          { stateDir: this.stateDir, label: `cancel-unconfirmed-${taskId}` },
+        )
+      }
+      await this.releaseSlotInternal(result.ownedSlot.id, unconfirmed, stopped, taskId)
     }
     return result.task
   }
