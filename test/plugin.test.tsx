@@ -2,6 +2,7 @@ import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
 import * as panel from '../src/panel.tsx'
 import * as workerMain from '../src/worker.ts'
 import type { BridgeStateView } from '../src/protocol.ts'
+import { withStateSandbox } from './support/sandbox.ts'
 
 function sampleState(withApproval: boolean): BridgeStateView {
   return {
@@ -440,30 +441,32 @@ test('worker caps task previews so 25 long Chinese tasks stay well under 256 KiB
 })
 
 test('worker activates with 5+5 default slots, answers requests, and updates status bar without refusals', async () => {
-  const host = mockHost({
-    settings: {
-      language: 'zh',
-      defaultPermission: 'ask',
-      defaultModel: 'auto',
-      defaultThinkingLevel: 'medium',
-      modelMenuKeywords: '',
-      maxAppSlots: 5,
-      maxWebSlots: 5,
-      approvalTimeoutMin: 0,
-      webEnabled: true,
-      webAllowOverflow: true,
-      egoServerName: '',
-      systemNotifications: false,
-    },
+  await withStateSandbox(async () => {
+    const host = mockHost({
+      settings: {
+        language: 'zh',
+        defaultPermission: 'ask',
+        defaultModel: 'auto',
+        defaultThinkingLevel: 'medium',
+        modelMenuKeywords: '',
+        maxAppSlots: 5,
+        maxWebSlots: 5,
+        approvalTimeoutMin: 0,
+        webEnabled: true,
+        webAllowOverflow: true,
+        egoServerName: '',
+        systemNotifications: false,
+      },
+    })
+    const worker = await mountWorker(workerMain, { host })
+    const state = (await worker.request('bridge.refresh')) as BridgeStateView
+    assert.equal(state.config.defaultPermission, 'ask')
+    assert.equal(state.config.maxAppSlots, 5)
+    assert.equal(state.config.maxWebSlots, 5)
+    assert.ok(host.callsOf('statusBar.update').length >= 1)
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
   })
-  const worker = await mountWorker(workerMain, { host })
-  const state = (await worker.request('bridge.refresh')) as BridgeStateView
-  assert.equal(state.config.defaultPermission, 'ask')
-  assert.equal(state.config.maxAppSlots, 5)
-  assert.equal(state.config.maxWebSlots, 5)
-  assert.ok(host.callsOf('statusBar.update').length >= 1)
-  assert.deepEqual(worker.refusals, [])
-  await worker.deactivate()
 })
 
 test('panel distinguishes terminal vs chat callers, expands finished list, dismisses feedback, cleans mode label, and shows events progress percent', async () => {
@@ -758,15 +761,9 @@ function assertStrictJsonValue(value: unknown, pathLabel = '$'): void {
 }
 
 test('real worker readTaskResultRobust returns strict JSON without undefined fields', async () => {
-  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
-  const os = await import('node:os')
+  const { mkdirSync, writeFileSync } = await import('node:fs')
   const path = await import('node:path')
-  const tmp = mkdtempSync(path.join(os.tmpdir(), 'gb-json-'))
-  const prevStateDir = process.env.GEMINI_BRIDGE_STATE_DIR
-  const prevDisable = process.env.GEMINI_BRIDGE_DISABLE_TIMER
-  try {
-    process.env.GEMINI_BRIDGE_STATE_DIR = tmp
-    process.env.GEMINI_BRIDGE_DISABLE_TIMER = '1'
+  await withStateSandbox(async (tmp) => {
     mkdirSync(path.join(tmp, 'tasks'), { recursive: true })
     mkdirSync(path.join(tmp, 'task-files', 't-nonempty'), { recursive: true })
     mkdirSync(path.join(tmp, 'task-files', 't-empty'), { recursive: true })
@@ -862,13 +859,7 @@ test('real worker readTaskResultRobust returns strict JSON without undefined fie
     assertStrictJsonValue(fullRpc)
     assert.equal('message' in fullRpc, false)
     await worker.deactivate()
-  } finally {
-    if (prevStateDir === undefined) delete process.env.GEMINI_BRIDGE_STATE_DIR
-    else process.env.GEMINI_BRIDGE_STATE_DIR = prevStateDir
-    if (prevDisable === undefined) delete process.env.GEMINI_BRIDGE_DISABLE_TIMER
-    else process.env.GEMINI_BRIDGE_DISABLE_TIMER = prevDisable
-    rmSync(tmp, { recursive: true, force: true })
-  }
+  })
 })
 
 test('panel auto-streams from empty state once running task produces first output', async () => {
@@ -1287,16 +1278,8 @@ test('panel supports English i18n toggle, hides release on active slots, keeps s
 })
 
 test('worker refresh preserves CLI config.json and setPermission surfaces settings.set errors', async () => {
-  const { mkdtempSync, rmSync } = await import('node:fs')
-  const os = await import('node:os')
-  const path = await import('node:path')
   const { loadConfig, saveConfig } = await import('../src/core/config.ts')
-  const tmp = mkdtempSync(path.join(os.tmpdir(), 'gb-worker-cfg-'))
-  const prevStateDir = process.env.GEMINI_BRIDGE_STATE_DIR
-  const prevDisable = process.env.GEMINI_BRIDGE_DISABLE_TIMER
-  try {
-    process.env.GEMINI_BRIDGE_STATE_DIR = tmp
-    process.env.GEMINI_BRIDGE_DISABLE_TIMER = '1'
+  await withStateSandbox(async (tmp) => {
     const host = mockHost({
       settings: {
         language: 'zh',
@@ -1346,11 +1329,5 @@ test('worker refresh preserves CLI config.json and setPermission surfaces settin
     assert.equal(/[\u4e00-\u9fff]/.test(missingResult.error ?? ''), false)
     assert.equal(/[\u4e00-\u9fff]/.test(missingCopy.error ?? ''), false)
     await worker.deactivate()
-  } finally {
-    if (prevStateDir === undefined) delete process.env.GEMINI_BRIDGE_STATE_DIR
-    else process.env.GEMINI_BRIDGE_STATE_DIR = prevStateDir
-    if (prevDisable === undefined) delete process.env.GEMINI_BRIDGE_DISABLE_TIMER
-    else process.env.GEMINI_BRIDGE_DISABLE_TIMER = prevDisable
-    rmSync(tmp, { recursive: true, force: true })
-  }
+  })
 })
