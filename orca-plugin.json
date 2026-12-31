@@ -4,7 +4,7 @@
   "id": "gemini-bridge",
   "name": "Gemini Bridge (Unofficial)",
   "version": "0.1.3",
-  "description": "非官方 / Unofficial（与 Google 无关）：将闲置的 Gemini.app（任务模式）与 Gemini 网页版通过后台无抢焦点驱动桥接为通用 CLI / stdio MCP，并在 Orca 侧边栏实时监控任务、槽位、资源占用与审批状态。",
+  "description": "非官方 / Unofficial（与 Google 无关）：把 Gemini.app（任务模式）与 Gemini 网页版接到 CLI / stdio MCP，在后台驱动界面；在 Orca 侧边栏查看任务、槽位、审批状态与资源占用（打开或刷新时采样）。",
   "author": {
     "name": "BryanYue",
     "url": "https://github.com/BryanYue"
@@ -82,20 +82,20 @@
       {
         "key": "defaultPermission",
         "title": "默认权限档位",
-        "description": "控制 Gemini.app 遇到确认卡时的放行策略。默认全部人工确认（ask）；自动放行（safe_auto / full_access）需用户手动开启。主控 Agent 只能降权，不能越权提权。",
+        "description": "决定桥接器是否代点 Gemini.app 的确认卡。默认全部人工确认（ask）；自动放行（safe_auto / full_access）需用户手动开启。派发参数只能降权。本设置不是沙箱，限制不了 Gemini.app 自身读写文件。",
         "type": "string",
         "enum": ["ask", "safe_auto", "full_access"],
         "enumLabels": [
           "请求批准（默认：全部人工确认）",
-          "替我批准（需手动开启：按工具名放行读写与备份继续，文件夹弹窗校验当前任务目录名）",
-          "完全访问（高风险，需手动开启：自动放行标准确认卡，仅限个人可信目录）"
+          "替我批准（需手动开启：按工具名放行读写；备份失败时继续且不备份；文件夹弹窗只比对目录名）",
+          "完全访问（高风险，需手动开启：点掉识别到的确认卡，含命令、联网、删除；代码不限目录）"
         ],
         "default": "ask"
       },
       {
         "key": "defaultModel",
         "title": "默认模型",
-        "description": "通用语义档位（extract=Fast+中，implement=Fast+高，code=Pro+极高，review=Pro+极高；兼容 helium/carbon/neon 别名）。单次派发可传 work_type/model 覆盖。",
+        "description": "仅网页版生效，Gemini.app 不切换模型。通用语义档位（extract=Fast+中，implement=Fast+高，code=Pro+极高，review=Pro+极高；兼容 helium/carbon/neon 别名）。单次派发可传 work_type/model 覆盖。",
         "type": "string",
         "enum": ["auto", "fast", "thinking", "pro"],
         "enumLabels": [
@@ -109,21 +109,21 @@
       {
         "key": "defaultThinkingLevel",
         "title": "默认思考等级",
-        "description": "控制 Gemini 网页版思考等级（对应工作流 effort）。",
+        "description": "仅网页版生效：尽力切换网页的思考等级（对应工作流 effort）。",
         "type": "string",
         "enum": ["low", "medium", "high", "xhigh"],
         "enumLabels": [
           "低（快速高效）",
           "中（深度适中）",
           "高（详尽分析）",
-          "极高（xhigh；网页版映射最高档高）"
+          "极高（xhigh；网页版按「高」处理）"
         ],
         "default": "medium"
       },
       {
         "key": "modelMenuKeywords",
         "title": "网页模型菜单关键词映射（可选）",
-        "description": "当账号网页端显示自定义/预览模型名时覆盖匹配，例如 fast=Flash,thinking=Thinking,pro=Pro（留空使用内置候选）。",
+        "description": "当账号网页端显示自定义/预览模型名时优先按这里匹配，例如 fast=Flash,thinking=Thinking,pro=Pro（留空只用内置候选）。",
         "type": "string",
         "placeholder": "例如: fast=Flash,pro=Pro",
         "default": ""
@@ -149,7 +149,7 @@
       {
         "key": "approvalTimeoutMin",
         "title": "待审批超时止损（分钟）",
-        "description": "设为 0 关闭自动止损（持续保留进度等待人工确认或手动停止，等待审批期间不计入任务超时）；设为 1-240 分钟则超时自动中止。",
+        "description": "设为 0 关闭自动止损（持续保留进度等待人工确认或手动停止，等待审批期间不计入任务超时）；设为 1-240 分钟则超时后任务记为失败，并尝试停止 Gemini.app 中的任务。",
         "type": "integer",
         "minimum": 0,
         "maximum": 240,
@@ -164,23 +164,23 @@
       },
       {
         "key": "webAllowOverflow",
-        "title": "App 满载时纯文本任务溢出到网页版",
-        "description": "当 Gemini.app 槽位全忙且任务允许纯文本兜底时，自动转派至 Gemini 网页版。",
+        "title": "App 槽位满时允许溢出到网页版",
+        "description": "只对自动路由（target=auto）到 Gemini.app 的目录任务生效，且调用方须传 allow_web_fallback=true；显式 target=app 不溢出。溢出后网页版只收到任务书文本，不接触本地文件。两边之间没有故障自动切换。",
         "type": "boolean",
         "default": true
       },
       {
         "key": "egoServerName",
         "title": "ego-browser 实例名（可选）",
-        "description": "留空使用默认 ego-browser 实例；多账号分流时可填写对应实例名。",
+        "description": "留空使用默认 ego-browser 实例；填写后所有网页任务都改用这一个实例。",
         "type": "string",
-        "placeholder": "留空使用默认 ego-browser 实例；多账号可填实例名",
+        "placeholder": "留空使用默认 ego-browser 实例",
         "default": ""
       },
       {
         "key": "systemNotifications",
-        "title": "启用系统通知提醒",
-        "description": "任务进入待审批、超时止损或异常失败时发送 Orca / macOS 桌面通知。",
+        "title": "启用待审批通知",
+        "description": "任务进入待审批时发送 Orca 通知。完成、失败和超时中止不发通知。",
         "type": "boolean",
         "default": true
       }
