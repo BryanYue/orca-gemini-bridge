@@ -93,7 +93,7 @@ export function clampInteger(value: unknown, min: number, max: number, fallback:
   return Math.min(max, Math.max(min, Math.round(num)))
 }
 
-export function atomicWriteFile(filePath: string, content: string, mode = 0o600): void {
+export function atomicWriteFile(filePath: string, content: string | Uint8Array, mode = 0o600): void {
   const dir = path.dirname(filePath)
   const tmpPath = path.join(
     dir,

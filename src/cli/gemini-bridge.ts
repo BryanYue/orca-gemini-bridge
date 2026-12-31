@@ -30,6 +30,7 @@ import {
 import type { PermissionLevel, TargetRequest, TaskMode, TaskRecord } from '../core/types.ts'
 import { GeminiAppDriver } from '../drivers/gemini-app-driver.ts'
 import { GeminiWebDriver } from '../drivers/gemini-web-driver.ts'
+import { runSetupAgent } from './setup-agent.ts'
 
 const THIS_FILE = fileURLToPath(import.meta.url)
 
@@ -251,6 +252,9 @@ function printUsage(): void {
     [--set-language <zh|en>] [--set-permission <level>] [--set-model <auto|fast|thinking|pro>] [--set-effort <low|medium|high|xhigh>]
     [--set-model-keywords <fast=...,pro=...>] [--set-app-slots <1-10>] [--set-web-slots <1-10>] [--set-approval-timeout <0-240>] [--json]
 
+  setup-agent     把 MCP 和 Skill 接入 Claude Code、Codex、Antigravity（改动前备份，出错全部恢复；cursor 只打印片段）
+    --agent <claude|codex|antigravity|all|cursor> [--dry-run] [--uninstall] [--json]
+
   --version, -v   输出版本号
 `
   process.stdout.write(text)
@@ -265,6 +269,8 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
     process.stdout.write(`${packageVersion()}\n`)
     return 0
   }
+  // Needs no state either, and its --dry-run promises to write nothing.
+  if (cmd === 'setup-agent') return runSetupAgent(rest)
 
   // No state directory is made here: whatever writes state creates it itself.
   if (cmd === 'help' || cmd === '--help' || cmd === '-h') {

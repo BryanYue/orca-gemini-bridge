@@ -134,6 +134,26 @@ try {
   assert.deepEqual(responses.get(2)?.result?.tools?.map((tool) => tool.name).sort(), MCP_TOOL_NAMES)
   ok(`${MCP_BINS.join(' and ')}: identical handshake ${version}, tools ${MCP_TOOL_NAMES.join(', ')}`)
 
+  const codexConfig = path.join(dir.home, '.codex', 'config.toml')
+  mkdirSync(path.dirname(codexConfig))
+  writeFileSync(codexConfig, 'model = "x"\n')
+  const viaNpx = spawnSync('npx', ['--offline', '--yes', `file:${tarball}`, 'setup-agent', '--agent', 'codex'], {
+    cwd: dir.work,
+    env,
+    encoding: 'utf8',
+    timeout: 120_000,
+  })
+  assert.equal(viaNpx.status, 1, `setup-agent through npx must be refused: ${viaNpx.stdout}`)
+  assert.match(viaNpx.stderr, /_npx[\s\S]*npm install -g orca-gemini-bridge/)
+  assert.equal(readFileSync(codexConfig, 'utf8'), 'model = "x"\n')
+  run(binPath(CLI_BINS[1]), ['setup-agent', '--agent', 'codex'])
+  const registered = readFileSync(codexConfig, 'utf8')
+  assert.ok(registered.includes(`args = ["${path.join(packageDir, 'bin', 'gemini-bridge-mcp')}"]`), registered)
+  assert.ok(existsSync(path.join(dir.home, '.agents', 'skills', 'gemini-bridge', 'SKILL.md')))
+  run(binPath(CLI_BINS[1]), ['setup-agent', '--agent', 'codex', '--uninstall'])
+  assert.equal(readFileSync(codexConfig, 'utf8'), 'model = "x"\n')
+  ok('setup-agent registers the installed package, is refused through npx, and its uninstall restores the config')
+
   const installed = listTree(dir.prefix).filter((entry) => !entry.isDirectory)
   assert.ok(installed.length > 0, 'nothing found in the prefix before uninstall')
   run('npm', ['uninstall', '--global', PACKAGE_NAME])

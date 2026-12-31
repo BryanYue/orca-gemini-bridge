@@ -96,24 +96,27 @@ gemini-bridge doctor
 
 ### 2. Wire Standalone Coding Agents (MCP + Skill)
 
-When installed as an Orca plugin and approved, Orca registers `gemini-bridge` MCP from `orca-plugin.json` (`contributes.mcpServers`). Use `setup-hosts.mjs` only for standalone CLIs outside Orca.
+When installed as an Orca plugin and approved, Orca registers `gemini-bridge` MCP from `orca-plugin.json` (`contributes.mcpServers`). Use `setup-agent` only for standalone CLIs outside Orca.
 
-Preview changes first:
-
-```bash
-node scripts/setup-hosts.mjs --agent all --dry-run
-```
-
-Apply when ready (`antigravity`, `codex`, `claude`, or `all`):
+Preview changes first (writes nothing and shows only the entry it would add):
 
 ```bash
-node scripts/setup-hosts.mjs --agent all
+gemini-bridge setup-agent --agent all --dry-run
 ```
 
-Before writing, `setup-hosts.mjs` copies each existing config file to `<file>.bak` (`0600`; a later run overwrites it), then replaces the config atomically. The Codex TOML is edited by text replacement, not by a TOML parser, so check the diff. Skill folders are copied without a backup. It updates:
+Apply when ready (`antigravity`, `codex`, `claude`, or `all`, which skips tools without a config file):
+
+```bash
+gemini-bridge setup-agent --agent all
+```
+
+It changes only its own entry and checks every file before writing any. If one cannot be edited safely, it writes nothing and prints a snippet to paste. If a write fails, it restores all of them. The first time it changes a file, it keeps a copy next to it as `<file>.gemini-bridge-backup-<time>` (`0600`) and never overwrites that copy. It updates:
 - **Antigravity**: `~/.gemini/config/mcp_config.json` + `~/.agents/skills/gemini-bridge`
-- **Codex CLI**: `~/.codex/config.toml` + `~/.agents/skills/gemini-bridge`
-- **Claude Code**: `~/.claude.json`, `~/.claude/.claude.json` (if present) + `~/.claude/skills/gemini-bridge`
+- **Codex CLI**: `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`) + `~/.agents/skills/gemini-bridge`
+- **Claude Code**: `~/.claude.json`, `~/.claude/.claude.json` (if present) + `~/.claude/skills/gemini-bridge`; with `CLAUDE_CONFIG_DIR` set, `.claude.json` and `skills/` in that directory instead
+- **Cursor**: nothing is written; `--agent cursor` prints the snippet for `~/.cursor/mcp.json`
+
+`--uninstall` removes the entry. The shared Skill in `~/.agents/skills` stays because several tools read it. Orca's own profiles are never touched. `node scripts/setup-hosts.mjs` still works and does the same.
 
 ### 3. Install Orca Plugin (Optional)
 
