@@ -16,6 +16,7 @@ import {
 } from '../core/model-tier.ts'
 import { BridgeError, BridgeOrchestrator, formatTaskSummary } from '../core/orchestrator.ts'
 import { ensureStateDirs } from '../core/paths.ts'
+import { decideRoute } from '../core/router.ts'
 import {
   bindPollerPidLocked,
   buildSnapshot,
@@ -46,6 +47,7 @@ export function spawnDetachedPoller(taskId: string, timeoutMin: number): number 
     {
       detached: true,
       stdio: 'ignore',
+      windowsHide: true,
       env: process.env,
     },
   )
@@ -432,17 +434,23 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       const timeoutMin = numFlag(flags, 'timeout-min', 45)
       const waitSeconds = numFlag(flags, 'wait-seconds', 120)
       const background = boolFlag(flags, 'background')
+      const workType = (workTypeRaw as WorkType | undefined) ?? null
+      const allowWebFallback = boolFlag(flags, 'allow-web-fallback')
+
+      // Refused here as well as in startTask: capturing the caller below runs `orca agent show`.
+      const route = decideRoute({ target, projectDir: dir, mode, workType, allowWebFallback }, loadConfig())
+      if (!route.ok && route.code === 'app_unsupported') throw new BridgeError(route.code, route.reason)
 
       let task = await orch.startTask({
         briefText,
         projectDir: dir ?? null,
         target,
         mode,
-        workType: (workTypeRaw as WorkType | undefined) ?? null,
+        workType,
         effort,
         permissionCap: (permCapRaw as PermissionLevel | undefined) ?? null,
         model,
-        allowWebFallback: boolFlag(flags, 'allow-web-fallback'),
+        allowWebFallback,
         timeoutMin,
         caller: captureCallerContext(),
       })

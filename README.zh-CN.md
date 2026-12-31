@@ -35,7 +35,7 @@
 - **双载体自动路由**
   - 不带 `--dir` 的任务走 **Gemini 网页版**（`readonly_text` 或 `web_task`）。网页版不读写本地文件。
   - 网页版任务（不带 `--dir`，或 `target=web`）未显式指定 `mode` 且 `work_type` 为 `code` / `review` 时，默认走网页版「任务」模式（`web_task`）；显式传 `mode: "readonly_text"` 仍走普通对话。
-  - 带 `--dir` 时，自动路由选 **Gemini.app** 任务模式，除非 `mode` 是 `readonly_text` 或 `web_task`。App 路径只能在 macOS 上用。网页版被关闭时，带 `--dir` 的 `readonly_text` 任务直接报错 `web_disabled`，不会改派给能写文件的 App。
+  - 带 `--dir` 时，自动路由选 **Gemini.app** 任务模式，除非 `mode` 是 `readonly_text` 或 `web_task`。App 路径只能在 macOS 上用：其他系统上凡是要用 App 的请求都直接报错 `app_unsupported`，带 `--allow-web-fallback` 也一样。网页版被关闭时，带 `--dir` 的 `readonly_text` 任务直接报错 `web_disabled`，不会改派给能写文件的 App。
   - App 和网页版之间没有故障自动切换。唯一例外：自动路由的 `--dir` 任务遇到 App 槽位全忙，且调用方传了 `--allow-web-fallback`（MCP 为 `allow_web_fallback: true`）、溢出设置开着时，才改走网页版。显式 `target=app` 不会溢出。溢出的任务只带任务书文本。
 - **网页版 Markdown 保留与流式读取**
   - 直接从 Gemini 网页 DOM 序列化提取 Markdown：保留 GFM 表格（`| --- |`）、代码围栏语言与 4 空格缩进、标题、嵌套列表、行内代码、粗斜体和链接，自动剔除复制/导出等按钮文字。

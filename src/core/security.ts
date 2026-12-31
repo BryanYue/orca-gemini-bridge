@@ -9,6 +9,23 @@ function normalizePathNoTrailingSlash(p: string): string {
   return p.replace(/\/+$/, '')
 }
 
+/** Node's win32 rules also call `\p` absolute, although its drive depends on the current directory. */
+export function isFullyQualifiedPath(p: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform !== 'win32') return path.posix.isAbsolute(p)
+  return path.win32.isAbsolute(p) && path.win32.parse(p).root.length > 1
+}
+
+export function isSameOrInside(
+  dir: string,
+  root: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== 'win32') return dir === root || dir.startsWith(`${root}/`)
+  // relative() ignores case and resolves `..`; another drive or share comes back absolute.
+  const rel = path.win32.relative(root, dir)
+  return rel !== '..' && !rel.startsWith('..\\') && !path.win32.isAbsolute(rel)
+}
+
 function normalizeBlockedRoot(root: string): string {
   const expanded = path.resolve(expandHomePath(root))
   try {
@@ -44,7 +61,7 @@ export function checkDirectoryAllowed(
   }
 
   const expanded = expandHomePath(trimmed)
-  if (!path.isAbsolute(expanded)) {
+  if (!isFullyQualifiedPath(expanded)) {
     return {
       allowed: false,
       code: 'invalid_dir',
@@ -76,7 +93,7 @@ export function checkDirectoryAllowed(
     const blockedRoots = options?.blockedRoots ?? [path.join(os.homedir(), '.orca', 'bots')]
     for (const root of blockedRoots) {
       const blocked = normalizeBlockedRoot(root)
-      if (canonicalDir === blocked || canonicalDir.startsWith(`${blocked}/`)) {
+      if (isSameOrInside(canonicalDir, blocked)) {
         return {
           allowed: false,
           code: 'blocked_dir',

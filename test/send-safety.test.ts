@@ -20,6 +20,7 @@ import {
 } from '../src/drivers/gemini-web-driver.ts'
 import { runDispatchScript, SEND_ACTIONS, type CutPoint, type FakePageOptions } from './support/fake-gemini-page.ts'
 import { withFakeHome } from './support/sandbox.ts'
+import './support/on-macos.ts'
 
 const RESULT_MARKER = '__GEMINI_BRIDGE_JSON__:'
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))

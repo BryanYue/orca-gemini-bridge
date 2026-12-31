@@ -24,11 +24,44 @@ export interface RouteDecision {
 
 export interface RouteError {
   ok: false
-  code: 'invalid_params' | 'missing_dir' | 'web_disabled'
+  code: 'invalid_params' | 'missing_dir' | 'web_disabled' | 'app_unsupported'
   reason: string
 }
 
+/** Gemini.app is driven through macOS Accessibility, so every way into the App asks this first. */
+export function refuseAppOffMac(
+  config: Pick<BridgeConfig, 'webEnabled'> & { language?: BridgeLanguage },
+  platform: NodeJS.Platform = process.platform,
+): RouteError | null {
+  if (platform === 'darwin') return null
+  const isEn = config.language === 'en'
+  const enableWeb = config.webEnabled
+    ? ''
+    : isEn
+      ? '. Gemini Web is currently disabled in settings: set webEnabled=true first'
+      : '。网页版当前已在设置中禁用，需先改为 webEnabled=true'
+  return {
+    ok: false,
+    code: 'app_unsupported',
+    reason:
+      (isEn
+        ? `Gemini.app is only supported on macOS (this system: ${platform}), so nothing was sent. Dispatch a Gemini Web task without dir instead (target=web or auto): it cannot read local files, so put what it needs in the brief. allow_web_fallback only applies when the App slots are full and never sends a directory task to the cloud`
+        : `Gemini.app 只支持 macOS（当前系统：${platform}），没有派发任何内容。请改为派发不带 dir 的网页版任务（target=web 或 auto）：网页版读不到本地文件，需要的内容请写进任务书。allow_web_fallback 只在 App 槽位占满时生效，不会把带目录的任务改发到云端`) +
+      enableWeb,
+  }
+}
+
 export function decideRoute(
+  input: RouteInput,
+  config: Pick<BridgeConfig, 'webEnabled' | 'webAllowOverflow'> & { language?: BridgeLanguage },
+  platform: NodeJS.Platform = process.platform,
+): RouteDecision | RouteError {
+  const decision = routeRequest(input, config)
+  if (!decision.ok || decision.target !== 'app') return decision
+  return refuseAppOffMac(config, platform) ?? decision
+}
+
+function routeRequest(
   input: RouteInput,
   config: Pick<BridgeConfig, 'webEnabled' | 'webAllowOverflow'> & { language?: BridgeLanguage },
 ): RouteDecision | RouteError {

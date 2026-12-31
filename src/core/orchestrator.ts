@@ -28,7 +28,7 @@ import {
 } from './handoff.ts'
 import { withLock } from './lock.ts'
 import { resolveModelAndThinking } from './model-tier.ts'
-import { canOverflowToWeb, decideRoute } from './router.ts'
+import { canOverflowToWeb, decideRoute, refuseAppOffMac } from './router.ts'
 import { checkDirectoryAllowed } from './security.ts'
 import {
   appendEvent,
@@ -463,6 +463,8 @@ export class BridgeOrchestrator {
   /** Slots in use are skipped and returned as they are, so one running task does not block the rest. */
   async prepareAppSlots(options: { count?: number; mountDir: string }): Promise<SlotRecord[]> {
     const config = loadConfig(this.stateDir)
+    const refused = refuseAppOffMac(config)
+    if (refused) throw new BridgeError(refused.code, refused.reason)
     const sec = checkDirectoryAllowed(options.mountDir)
     if (!sec.allowed || !sec.canonicalDir) {
       throw new BridgeError(sec.code, sec.reason ?? '目录校验未通过')
@@ -919,6 +921,8 @@ export class BridgeOrchestrator {
 
     const config = loadConfig(this.stateDir)
     if (existing.target === 'app') {
+      const refused = refuseAppOffMac(config)
+      if (refused) throw new BridgeError(refused.code, refused.reason)
       if (!existing.projectDir) {
         throw new BridgeError('invalid_state', '原任务缺少项目目录，无法追问')
       }
