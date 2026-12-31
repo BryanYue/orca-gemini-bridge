@@ -8,6 +8,7 @@ import { loadSlots } from '../../src/core/store.ts'
 import type { PermissionLevel, TaskRecord } from '../../src/core/types.ts'
 import { GeminiAppDriver } from '../../src/drivers/gemini-app-driver.ts'
 import { FakeGeminiApp, type FakeConversation } from './fake-gemini-app.ts'
+import './on-macos.ts'
 
 export const TITLE = '整理项目待办'
 /** The conversation the bridge opens for the first task. */

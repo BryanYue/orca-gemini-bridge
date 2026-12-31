@@ -13,6 +13,7 @@ import { GeminiAppDriver } from '../src/drivers/gemini-app-driver.ts'
 import { GeminiWebDriver } from '../src/drivers/gemini-web-driver.ts'
 import { FakeGeminiApp } from './support/fake-gemini-app.ts'
 import { withFakeHome, withStateSandbox } from './support/sandbox.ts'
+import './support/on-macos.ts'
 
 const NO_OUTPUT = 'ego-browser 返回无法解析'
 const maybeSent = (language: BridgeLanguage, cause: string) =>

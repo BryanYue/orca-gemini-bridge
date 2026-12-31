@@ -12,6 +12,7 @@ import type { AppDriver, AppPrepareSlotOutput } from '../src/drivers/driver.ts'
 import { GeminiAppDriver } from '../src/drivers/gemini-app-driver.ts'
 import { parseTreeText } from '../src/drivers/orca-computer.ts'
 import { withStateSandbox } from './support/sandbox.ts'
+import './support/on-macos.ts'
 
 // Larger than any real pid, so the lease counts as dead.
 const DEAD_PID = 2 ** 30
@@ -287,6 +288,45 @@ test('CLI prepare-slots says which slots were skipped and which task holds them'
     }
   })
 })
+
+for (const [language, text] of [
+  ['zh', /^- app-1: error，已跳过：.*Gemini.*还在.*orca-gemini-bridge slots --release app-1$/],
+  ['en', /^- app-1: error, skipped: Gemini may still .*orca-gemini-bridge slots --release app-1$/],
+] as const) {
+  test(`CLI prepare-slots says which slot has to be released by hand, why and how (${language})`, async (t) => {
+    await withStateSandbox(async (stateDir) => {
+      const env = createEnv({
+        stateDir,
+        config: { maxAppSlots: 2, language },
+        driver: { stopTask: async () => false },
+      })
+      t.mock.method(GeminiAppDriver.prototype, 'prepareSlot', async (index: number) => ({
+        ok: true,
+        convTitle: `Bridge Slot ${index}`,
+      }))
+      const passThrough = process.stdout.write.bind(process.stdout)
+      let stdout = ''
+      t.mock.method(process.stdout, 'write', (chunk: string | Uint8Array, ...rest: []) => {
+        if (typeof chunk !== 'string') return passThrough(chunk, ...rest)
+        stdout += chunk
+        return true
+      })
+      try {
+        await env.orch.cancel((await env.start()).id)
+        const held = env.slot('app-1')
+        assert.equal(await runCli(['prepare-slots', '--dir', env.projectDir]), 0)
+        const lines = stdout.trimEnd().split('\n')
+        assert.match(lines[0], text)
+        assert.deepEqual(lines.slice(1), [`✓ app-2: idle (Bridge Slot 2) -> ${env.mountDir}`])
+        stdout = ''
+        assert.equal(await runCli(['prepare-slots', '--dir', env.projectDir, '--json']), 0)
+        assert.deepEqual(JSON.parse(stdout), { ok: true, slots: [held, env.slot('app-2')] })
+      } finally {
+        env.cleanup()
+      }
+    })
+  })
+}
 
 const LEVELS = { a: 'ask', s: 'safe_auto', f: 'full_access' } as const
 type Level = keyof typeof LEVELS

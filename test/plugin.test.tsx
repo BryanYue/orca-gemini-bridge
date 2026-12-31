@@ -1,3 +1,5 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
 import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
 import * as panel from '../src/panel.tsx'
 import * as workerMain from '../src/worker.ts'
@@ -1275,6 +1277,124 @@ test('panel supports English i18n toggle, hides release on active slots, keeps s
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.refusals, [])
   await view.unmount()
+})
+
+test('panel offers to copy the install command only while the plugin command is missing', async () => {
+  for (const [language, label] of [['zh', '复制安装命令'], ['en', 'Copy Install Command']] as const) {
+    const stateWith = (status: 'ok' | 'warn' | 'fail'): BridgeStateView => {
+      const base = sampleState(false)
+      const item = { id: 'mcp_binary', label: 'entry', status, detail: 'detail', steps: [] }
+      // Another failed check must not bring the button up.
+      const other = { id: 'gemini_app', label: 'app', status: 'fail' as const, detail: 'detail', steps: [] }
+      return {
+        ...base,
+        config: { ...base.config, language },
+        doctor: { ...base.doctor!, items: [item, other] },
+      }
+    }
+    let copies = 0
+    let copyWorks = true
+    const host = mockHost({
+      requests: {
+        'bridge.getState': () => stateWith('ok'),
+        'bridge.refresh': () => stateWith('ok'),
+        'bridge.copyInstallCommand': () => {
+          copies += 1
+          return { ok: copyWorks, command: 'npm install -g orca-gemini-bridge' }
+        },
+      },
+    })
+    const view = await mount(panel, { host })
+    await view.select({ label: language === 'zh' ? 'Gemini Bridge 视图' : 'Gemini Bridge Views' }, 'safety')
+    assert.equal(view.findAll({ text: label }).length, 0)
+    await view.post('bridge.stateChanged', stateWith('warn'))
+    assert.equal(view.findAll({ text: label }).length, 0)
+    await view.post('bridge.stateChanged', stateWith('fail'))
+    assert.equal(view.findAll({ text: label }).length, 1)
+
+    await view.press({ text: label })
+    assert.equal(copies, 1)
+    assert.ok(JSON.stringify(view.tree()).includes('npm install -g orca-gemini-bridge'))
+    copyWorks = false
+    await view.press({ text: label })
+    assert.ok(JSON.stringify(view.tree()).includes(language === 'zh' ? '复制失败' : 'Copy failed'))
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.refusals, [])
+    await view.unmount()
+  }
+})
+
+test('worker copies exactly the install command and reports a clipboard that refuses it', async () => {
+  await withStateSandbox(async (tmp) => {
+    // Stand-ins first on PATH: the real tools would overwrite the clipboard of whoever runs the tests.
+    const bin = path.join(tmp, 'bin')
+    const clipboard = path.join(tmp, 'clipboard.txt')
+    const clipboardTools = (script: string) => {
+      for (const name of ['pbcopy', 'xclip', 'wl-copy']) writeFileSync(path.join(bin, name), script, { mode: 0o755 })
+    }
+    mkdirSync(bin)
+    const previousPath = process.env.PATH
+    process.env.PATH = `${bin}${path.delimiter}${previousPath}`
+    try {
+      const worker = await mountWorker(workerMain, { host: mockHost({}) })
+      const command = 'npm install -g orca-gemini-bridge'
+      clipboardTools(`#!/bin/sh\nexec cat > '${clipboard}'\n`)
+      assert.deepEqual(await worker.request('bridge.copyInstallCommand'), { ok: true, command })
+      assert.equal(readFileSync(clipboard, 'utf8'), command)
+      clipboardTools('#!/bin/sh\nexit 1\n')
+      assert.deepEqual(await worker.request('bridge.copyInstallCommand'), { ok: false, command })
+      assert.deepEqual(worker.refusals, [])
+      await worker.deactivate()
+    } finally {
+      process.env.PATH = previousPath
+    }
+  })
+})
+
+test('worker start and restart keep what the command line set, and the settings page follows', async () => {
+  const { saveConfig } = await import('../src/core/config.ts')
+  await withStateSandbox(async (tmp) => {
+    const shared = {
+      defaultModel: 'auto',
+      maxAppSlots: 5,
+      maxWebSlots: 5,
+      approvalTimeoutMin: 0,
+      webEnabled: true,
+      webAllowOverflow: true,
+      egoServerName: '',
+      systemNotifications: false,
+    } as const
+    const chosen = {
+      language: 'en',
+      defaultPermission: 'ask',
+      modelMenuKeywords: 'fast=2.5 Flash',
+      defaultThinkingLevel: 'high',
+    } as const
+    saveConfig({ ...shared, ...chosen }, tmp)
+    const before = readFileSync(path.join(tmp, 'config.json'), 'utf8')
+
+    let settings: Record<string, string | number | boolean> = {
+      ...shared,
+      language: 'zh',
+      defaultPermission: 'full_access',
+      modelMenuKeywords: '',
+      defaultThinkingLevel: 'medium',
+    }
+    for (const writes of [4, 0]) {
+      const host = mockHost({ settings })
+      const worker = await mountWorker(workerMain, { host })
+      await new Promise((r) => setTimeout(r, 50))
+      assert.equal(host.callsOf('settings.set').length, writes)
+      assert.deepEqual(host.data().settings, { ...shared, ...chosen })
+      assert.equal(readFileSync(path.join(tmp, 'config.json'), 'utf8'), before)
+      const state = (await worker.request('bridge.getState')) as BridgeStateView
+      assert.equal(state.config.language, 'en')
+      assert.equal(state.config.defaultPermission, 'ask')
+      assert.deepEqual(worker.refusals, [])
+      await worker.deactivate()
+      settings = host.data().settings as typeof settings
+    }
+  })
 })
 
 test('worker refresh preserves CLI config.json and setPermission surfaces settings.set errors', async () => {

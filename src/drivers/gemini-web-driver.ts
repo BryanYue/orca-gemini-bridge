@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import path from 'node:path'
-import { atomicWriteJson } from '../core/config.ts'
+import { atomicWriteJson, loadConfig } from '../core/config.ts'
+import { t } from '../core/i18n.ts'
 import { resolveEgoBrowserBin } from '../core/paths.ts'
 import {
   getWebModelMenuKeywords,
@@ -144,11 +145,13 @@ export class DefaultEgoRunner implements EgoCommandRunner {
       child.stderr.on('data', (chunk: string) => {
         stderr += chunk
       })
-      child.on('error', (err) => {
+      child.on('error', (err: NodeJS.ErrnoException) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        resolve({ ok: false, stdout, stderr: err.message })
+        // ENOENT: there is no ego-browser to start, so no script ran and the user needs ego lite.
+        const stderr = err.code === 'ENOENT' ? t(loadConfig().language).egoBrowserMissing : err.message
+        resolve({ ok: false, stdout, stderr })
       })
       child.on('close', (code) => {
         if (settled) return

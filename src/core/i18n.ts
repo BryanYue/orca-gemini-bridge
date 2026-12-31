@@ -149,6 +149,7 @@ export interface UiStrings {
   telemetryEmptyDesc: string
   doctorHeading: string
   rerunDoctor: string
+  copyInstallCommand: string
   doctorEmptyTitle: string
   doctorEmptyDesc: string
   safetyCardTitle: string
@@ -179,6 +180,8 @@ export interface UiStrings {
   openResultFailed: (err: string) => string
   copyPathSuccess: (shortPath: string) => string
   copyPathFailed: (err: string) => string
+  copyInstallSuccess: (command: string) => string
+  copyInstallFailed: string
   pruneSuccess: (tasks: number, webDirs: number, appDirs: number, kept: number) => string
   pruneFailed: (err: string) => string
   cancelFailed: (err: string) => string
@@ -194,6 +197,12 @@ export interface UiStrings {
   exportFailed: (err: string) => string
   unknownError: string
   maybeSentError: (cause: string) => string
+  prepareSkippedHeld: (slotId: string) => string
+
+  // A missing ego-browser: doctor uses the first two, a task that cannot start it uses all three.
+  egoBrowserNotFound: string
+  installEgoLite: string
+  egoBrowserMissing: string
 
   // Worker status bar / notifications / messages
   statusBarApproval: (count: number) => string
@@ -229,6 +238,12 @@ export interface UiStrings {
   workerDoctorWarn: string
   workerFocusOk: string
   workerFocusFailed: (err: string) => string
+}
+
+const EGO_ZH = { notFound: '未找到 ego-browser', install: '安装并启动 ego lite 浏览器后，登录 https://gemini.google.com/app。' }
+const EGO_EN = {
+  notFound: 'ego-browser was not found',
+  install: 'Install and launch ego lite browser, then sign in to https://gemini.google.com/app.',
 }
 
 const ZH_STRINGS: UiStrings = {
@@ -355,6 +370,7 @@ const ZH_STRINGS: UiStrings = {
   telemetryEmptyDesc: '点击右上角刷新按钮采样进程内存与磁盘占用。',
   doctorHeading: '环境自检',
   rerunDoctor: '重新检查',
+  copyInstallCommand: '复制安装命令',
   doctorEmptyTitle: '尚未运行体检',
   doctorEmptyDesc: '点击「重新检查」核实 Gemini.app 关联目录、后台驱动权限与槽位状态。',
   safetyCardTitle: '安全策略与默认档位',
@@ -385,6 +401,8 @@ const ZH_STRINGS: UiStrings = {
   openResultFailed: (err) => `打开结果文件失败：${err}`,
   copyPathSuccess: (p) => `已复制结果路径：${p}`,
   copyPathFailed: (err) => `复制路径失败：${err}`,
+  copyInstallSuccess: (command) => `已复制：${command}。请在终端里执行，装好后点「重新检查」。`,
+  copyInstallFailed: '复制失败，请照着自检里的安装命令在终端里手动输入。',
   pruneSuccess: (tasks, webDirs, appDirs, kept) =>
     `已清理过期历史：任务 ${tasks} 条、task-files ${webDirs} 个、项目目录 ${appDirs} 个（保留 ${kept} 条）`,
   pruneFailed: (err) => `清理失败：${err}`,
@@ -401,6 +419,11 @@ const ZH_STRINGS: UiStrings = {
   exportFailed: (err) => `导出失败：${err}`,
   unknownError: '未知错误',
   maybeSentError: (cause) => `可能已经发出，请先到 Gemini 里看一眼，不要直接重派。原因：${cause}`,
+  prepareSkippedHeld: (slotId) =>
+    `${slotId}: error，已跳过：不确定 Gemini 是否还在这条对话里运行。请先到 Gemini 里看一眼，确认停下后运行 orca-gemini-bridge slots --release ${slotId}`,
+  egoBrowserNotFound: EGO_ZH.notFound,
+  installEgoLite: EGO_ZH.install,
+  egoBrowserMissing: `${EGO_ZH.notFound}。${EGO_ZH.install}再运行 orca-gemini-bridge doctor 查看详情。`,
 
   statusBarApproval: (n) => `Gemini 待审批 (${n})`,
   statusBarApprovalTooltip: (n) => `有 ${n} 个任务等待在 Gemini 中确认，点击打开任务面板`,
@@ -432,8 +455,8 @@ const ZH_STRINGS: UiStrings = {
   workerOpenPanelFailed: (err) => `未能打开「Gemini 任务」面板：${err}（请确认已打开任意工作区）`,
   workerOpenPanelSummary: (ab, at, wb, wt, p) =>
     `Gemini Bridge：App ${ab}/${at} · Web ${wb}/${wt} · 待审批 ${p}`,
-  workerDoctorOk: '环境自检通过',
-  workerDoctorWarn: '环境自检发现待处理项，请在侧边栏查看',
+  workerDoctorOk: '环境自检：网页版或 Gemini.app 至少一个可用（未检查网页登录），各项详情见侧边栏',
+  workerDoctorWarn: '环境自检：网页版和 Gemini.app 都不可用，请在侧边栏查看原因',
   workerFocusOk: '已切到 Gemini.app',
   workerFocusFailed: (err) => `切换失败：${err}`,
 }
@@ -570,6 +593,7 @@ const EN_STRINGS: UiStrings = {
   telemetryEmptyDesc: 'Click Refresh to sample process memory and disk usage.',
   doctorHeading: 'Environment Check',
   rerunDoctor: 'Re-run Check',
+  copyInstallCommand: 'Copy Install Command',
   doctorEmptyTitle: 'Not checked yet',
   doctorEmptyDesc: 'Click "Re-run Check" to verify Gemini.app folders, driver access, and slots.',
   safetyCardTitle: 'Safety Policy & Defaults',
@@ -600,6 +624,8 @@ const EN_STRINGS: UiStrings = {
   openResultFailed: (err) => `Failed to open result file: ${err}`,
   copyPathSuccess: (p) => `Copied path: ${p}`,
   copyPathFailed: (err) => `Failed to copy path: ${err}`,
+  copyInstallSuccess: (command) => `Copied: ${command}. Run it in a terminal, then click "Re-run Check".`,
+  copyInstallFailed: 'Copy failed; type the install command shown in the check into a terminal.',
   pruneSuccess: (tasks, webDirs, appDirs, kept) =>
     `Pruned history: ${tasks} tasks, ${webDirs} task-files dirs, ${appDirs} project dirs (${kept} kept)`,
   pruneFailed: (err) => `Prune failed: ${err}`,
@@ -618,6 +644,11 @@ const EN_STRINGS: UiStrings = {
   unknownError: 'Unknown error',
   maybeSentError: (cause) =>
     `This may already have been sent. Check Gemini first, and do not send it again right away. Cause: ${cause}`,
+  prepareSkippedHeld: (slotId) =>
+    `${slotId}: error, skipped: Gemini may still be running in this conversation. Check Gemini first. Once it has stopped, run orca-gemini-bridge slots --release ${slotId}`,
+  egoBrowserNotFound: EGO_EN.notFound,
+  installEgoLite: EGO_EN.install,
+  egoBrowserMissing: `${EGO_EN.notFound}. ${EGO_EN.install} Run orca-gemini-bridge doctor for details.`,
 
   statusBarApproval: (n) => `Gemini Approval (${n})`,
   statusBarApprovalTooltip: (n) =>
@@ -652,8 +683,8 @@ const EN_STRINGS: UiStrings = {
     `Failed to open "Gemini Tasks" panel: ${err} (ensure a workspace is open)`,
   workerOpenPanelSummary: (ab, at, wb, wt, p) =>
     `Gemini Bridge: App ${ab}/${at} · Web ${wb}/${wt} · Pending ${p}`,
-  workerDoctorOk: 'Environment check passed',
-  workerDoctorWarn: 'Environment check found items needing attention; see sidebar panel',
+  workerDoctorOk: 'Environment check: Gemini Web or Gemini.app is usable (web sign-in not checked); see sidebar panel',
+  workerDoctorWarn: 'Environment check: neither Gemini Web nor Gemini.app is usable; see sidebar panel',
   workerFocusOk: 'Switched to Gemini.app',
   workerFocusFailed: (err) => `Switch failed: ${err}`,
 }

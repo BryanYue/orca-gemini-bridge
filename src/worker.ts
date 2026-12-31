@@ -3,7 +3,8 @@ import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from '
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { configFromPluginSettings, isPermissionLevel, loadConfig, saveConfig } from './core/config.ts'
+import { INSTALL_COMMAND } from './core/command-check.ts'
+import { isPermissionLevel, loadConfig, readConfig, saveConfig } from './core/config.ts'
 import { runDoctor } from './core/doctor.ts'
 import { readResultText } from './core/handoff.ts'
 import { isBridgeLanguage, t } from './core/i18n.ts'
@@ -18,7 +19,7 @@ import {
   reapDeadLeasesLocked,
 } from './core/store.ts'
 import { collectResourceTelemetry } from './core/telemetry.ts'
-import type { BridgeSnapshot, TaskRecord } from './core/types.ts'
+import type { BridgeConfig, BridgeSnapshot, TaskRecord } from './core/types.ts'
 import { GeminiAppDriver } from './drivers/gemini-app-driver.ts'
 import { cleanAppliedModeLabel, GeminiWebDriver } from './drivers/gemini-web-driver.ts'
 import type {
@@ -444,20 +445,7 @@ function buildStateFingerprint(view: BridgeStateView): string {
   })
 }
 
-async function syncSettingsToDisk(orca: OrcaWorkerApi): Promise<void> {
-  try {
-    const raw = await orca.settings.get()
-    if (!raw || typeof raw !== 'object') return
-    const current = loadConfig()
-    const next = configFromPluginSettings(raw as Record<string, unknown>, current)
-    saveConfig(next)
-    await ensureSlotsLocked(next)
-  } catch (err) {
-    orca.log(`syncSettingsToDisk failed: ${err instanceof Error ? err.message : String(err)}`)
-  }
-}
-
-const SYNCED_SETTING_KEYS = new Set([
+const SYNCED_SETTING_KEYS = new Set<keyof BridgeConfig>([
   'language',
   'defaultPermission',
   'defaultModel',
@@ -472,14 +460,40 @@ const SYNCED_SETTING_KEYS = new Set([
   'systemNotifications',
 ])
 
-async function syncSettingKeyToDisk(orca: OrcaWorkerApi, key: string): Promise<void> {
+/**
+ * config.json is what every task runs with, whoever wrote it, so at startup the settings page follows it.
+ * The other way round only when there is no readable config.json.
+ */
+async function syncSettingsAtStartup(orca: OrcaWorkerApi): Promise<void> {
+  try {
+    const settings = await orca.settings.get()
+    const config = readConfig()
+    if (!config) {
+      saveConfig(Object.fromEntries([...SYNCED_SETTING_KEYS].map((key) => [key, settings[key]])))
+    } else {
+      for (const key of SYNCED_SETTING_KEYS) {
+        if (settings[key] === config[key]) continue
+        await orca.settings.set(key, config[key]).catch((err) => {
+          orca.log(`settings.set(${key}) failed: ${err instanceof Error ? err.message : String(err)}`)
+        })
+      }
+    }
+    await ensureSlotsLocked(loadConfig())
+  } catch (err) {
+    orca.log(`syncSettingsAtStartup failed: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
+async function syncSettingKeyToDisk(orca: OrcaWorkerApi, changed: string): Promise<void> {
+  const key = changed as keyof BridgeConfig
   if (!SYNCED_SETTING_KEYS.has(key)) return
   try {
     const val = await orca.settings.get(key)
     if (val === undefined) return
-    const next = saveConfig({ [key]: val })
+    // Orca reports our own settings.set too, and config.json has that value already.
+    if (val !== loadConfig()[key]) saveConfig({ [key]: val })
     if (key === 'maxAppSlots' || key === 'maxWebSlots') {
-      await ensureSlotsLocked(next)
+      await ensureSlotsLocked(loadConfig())
     }
   } catch (err) {
     orca.log(`syncSettingKeyToDisk(${key}) failed: ${err instanceof Error ? err.message : String(err)}`)
@@ -888,6 +902,13 @@ export default function activate(orca: OrcaWorkerApi): void {
   )
 
   activeDisposables.push(
+    orca.panels.handle('bridge.copyInstallCommand', async () => ({
+      ok: await copyTextToClipboard(INSTALL_COMMAND),
+      command: INSTALL_COMMAND,
+    })),
+  )
+
+  activeDisposables.push(
     orca.panels.handle('bridge.pruneHistory', async (input) => {
       try {
         const result = await pruneHistoryLocked({ dryRun: Boolean(input?.dryRun) })
@@ -1030,25 +1051,16 @@ export default function activate(orca: OrcaWorkerApi): void {
   )
 
   activeDisposables.push(
-    orca.settings.onDidChange((change) => {
-      const key = change && typeof change === 'object' && 'key' in change ? String(change.key) : ''
-      if (key) {
-        void syncSettingKeyToDisk(orca, key)
-          .then(() => pushState(true, false))
-          .catch((err) => {
-            orca.log(`onDidChange failed: ${err instanceof Error ? err.message : String(err)}`)
-          })
-      } else {
-        void syncSettingsToDisk(orca)
-          .then(() => pushState(true, false))
-          .catch((err) => {
-            orca.log(`onDidChange failed: ${err instanceof Error ? err.message : String(err)}`)
-          })
-      }
+    orca.settings.onDidChange(({ key }) => {
+      void syncSettingKeyToDisk(orca, key)
+        .then(() => pushState(true, false))
+        .catch((err) => {
+          orca.log(`onDidChange failed: ${err instanceof Error ? err.message : String(err)}`)
+        })
     }),
   )
 
-  void syncSettingsToDisk(orca)
+  void syncSettingsAtStartup(orca)
     .then(() => pushState(true, true))
     .catch((err) => {
       orca.log(`initial sync failed: ${err instanceof Error ? err.message : String(err)}`)

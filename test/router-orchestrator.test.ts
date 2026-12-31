@@ -23,6 +23,7 @@ import type { TaskRecord } from '../src/core/types.ts'
 import type { AppDriver, AppPollOutput, WebDriver } from '../src/drivers/driver.ts'
 import { GeminiAppDriver } from '../src/drivers/gemini-app-driver.ts'
 import { parseTreeText } from '../src/drivers/orca-computer.ts'
+import './support/on-macos.ts'
 
 function createMockEnv() {
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'gb-orch-'))

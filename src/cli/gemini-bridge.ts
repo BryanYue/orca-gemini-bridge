@@ -4,8 +4,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { captureCallerContext } from '../core/caller.ts'
 import { isPermissionLevel, knownConfig, loadConfig, saveConfig } from '../core/config.ts'
-import { isBridgeLanguage } from '../core/i18n.ts'
+import { isBridgeLanguage, t } from '../core/i18n.ts'
 import { runDoctor } from '../core/doctor.ts'
+import { carrierLines, formatRedacted, redactDoctorReport } from '../core/doctor-redact.ts'
 import { readResultText } from '../core/handoff.ts'
 import {
   isGeminiModelInput,
@@ -15,7 +16,7 @@ import {
   type WorkType,
 } from '../core/model-tier.ts'
 import { BridgeError, BridgeOrchestrator, formatTaskSummary } from '../core/orchestrator.ts'
-import { ensureStateDirs } from '../core/paths.ts'
+import { decideRoute } from '../core/router.ts'
 import {
   bindPollerPidLocked,
   buildSnapshot,
@@ -29,6 +30,7 @@ import {
 import type { PermissionLevel, TargetRequest, TaskMode, TaskRecord } from '../core/types.ts'
 import { GeminiAppDriver } from '../drivers/gemini-app-driver.ts'
 import { GeminiWebDriver } from '../drivers/gemini-web-driver.ts'
+import { runSetupAgent } from './setup-agent.ts'
 
 const THIS_FILE = fileURLToPath(import.meta.url)
 
@@ -46,6 +48,7 @@ export function spawnDetachedPoller(taskId: string, timeoutMin: number): number 
     {
       detached: true,
       stdio: 'ignore',
+      windowsHide: true,
       env: process.env,
     },
   )
@@ -199,8 +202,14 @@ function formatTaskOutput(task: TaskRecord, includeFullResult: boolean): Record<
   return out
 }
 
+/** package.json sits two levels above both src/cli and dist/cli, and ships with every install. */
+function packageVersion(): string {
+  const manifest = readFileSync(new URL('../../package.json', import.meta.url), 'utf8')
+  return (JSON.parse(manifest) as { version: string }).version
+}
+
 function printUsage(): void {
-  const text = `用法: gemini-bridge <命令> [选项]
+  const text = `用法: orca-gemini-bridge <命令> [选项]
 
 命令:
   dispatch        派发新任务（自动路由 Gemini.app / 网页版对话 / 网页版任务）
@@ -231,16 +240,22 @@ function printUsage(): void {
   prune           清理过期历史任务、task-files 与项目 .gemini-bridge 目录
     [--max-age-days <天数, 默认 14>] [--keep <保留条数, 默认 200>] [--dry-run] [--json]
 
-  prepare-slots   初始化 Gemini.app 复用槽位（有任务占用的槽位跳过）
+  prepare-slots   初始化 Gemini.app 复用槽位（有任务占用或等人工释放的槽位跳过）
     --dir <已关联目录> [--count 5] [--json]
 
   slots           查看或释放槽位
     [--release <slot_id>] [--json]
 
-  doctor          运行环境体检 [--json]
+  doctor          运行环境体检（网页版与 Gemini.app 分开判断，任一可用即通过）
+    [--target <web|app>] [--redact（脱敏，可贴进 issue）] [--json]
   config          查看或更新配置
     [--set-language <zh|en>] [--set-permission <level>] [--set-model <auto|fast|thinking|pro>] [--set-effort <low|medium|high|xhigh>]
     [--set-model-keywords <fast=...,pro=...>] [--set-app-slots <1-10>] [--set-web-slots <1-10>] [--set-approval-timeout <0-240>] [--json]
+
+  setup-agent     把 MCP 和 Skill 接入 Claude Code、Codex、Antigravity（改动前备份，出错全部恢复；cursor 只打印片段）
+    --agent <claude|codex|antigravity|all|cursor> [--dry-run] [--uninstall] [--json]
+
+  --version, -v   输出版本号
 `
   process.stdout.write(text)
 }
@@ -248,8 +263,16 @@ function printUsage(): void {
 export async function runCli(argv: string[] = process.argv.slice(2)): Promise<number> {
   const [cmd = 'help', ...rest] = argv
   const asJson = rest.includes('--json')
-  ensureStateDirs()
 
+  // Ahead of everything else: asking for the version must not create state or read config.
+  if (cmd === '--version' || cmd === '-v') {
+    process.stdout.write(`${packageVersion()}\n`)
+    return 0
+  }
+  // Needs no state either, and its --dry-run promises to write nothing.
+  if (cmd === 'setup-agent') return runSetupAgent(rest)
+
+  // No state directory is made here: whatever writes state creates it itself.
   if (cmd === 'help' || cmd === '--help' || cmd === '-h') {
     printUsage()
     return 0
@@ -268,8 +291,22 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
     }
 
     if (cmd === 'doctor') {
-      const report = runDoctor()
-      if (asJson) {
+      const targetRaw = strFlag(flags, 'target')
+      if (targetRaw !== undefined && targetRaw !== 'web' && targetRaw !== 'app') {
+        throw new BridgeError('invalid_params', `非法 target: ${targetRaw}（doctor 可选 web|app）`)
+      }
+      // A mistyped value must not fall through to the full report.
+      if (flags.redact !== undefined && !boolFlag(flags, 'redact')) {
+        throw new BridgeError('invalid_params', '--redact 不接收取值')
+      }
+      const redact = flags.redact !== undefined
+      const report = runDoctor({ target: targetRaw, cache: !redact })
+      const lang = loadConfig().language
+      if (redact) {
+        const redacted = redactDoctorReport(report)
+        if (asJson) printJson(redacted)
+        else process.stdout.write(formatRedacted(redacted, lang))
+      } else if (asJson) {
         printJson(report)
       } else {
         for (const item of report.items) {
@@ -279,6 +316,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
             process.stdout.write(`    ${step}\n`)
           }
         }
+        process.stdout.write(`${carrierLines(report.carriers!, lang).join('\n')}\n`)
       }
       return report.ok ? 0 : 1
     }
@@ -379,7 +417,9 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
           process.stdout.write(
             s.currentTaskId
               ? `- ${s.id}: ${s.status}，正被任务 ${s.currentTaskId} 占用，已跳过\n`
-              : `✓ ${s.id}: ${s.status} (${s.convTitle ?? '-'}) -> ${s.mountDir}\n`,
+              : s.status === 'error'
+                ? `- ${t(loadConfig().language).prepareSkippedHeld(s.id)}\n`
+                : `✓ ${s.id}: ${s.status} (${s.convTitle ?? '-'}) -> ${s.mountDir}\n`,
           )
         }
       }
@@ -417,17 +457,23 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       const timeoutMin = numFlag(flags, 'timeout-min', 45)
       const waitSeconds = numFlag(flags, 'wait-seconds', 120)
       const background = boolFlag(flags, 'background')
+      const workType = (workTypeRaw as WorkType | undefined) ?? null
+      const allowWebFallback = boolFlag(flags, 'allow-web-fallback')
+
+      // Refused here as well as in startTask: capturing the caller below runs `orca agent show`.
+      const route = decideRoute({ target, projectDir: dir, mode, workType, allowWebFallback }, loadConfig())
+      if (!route.ok && route.code === 'app_unsupported') throw new BridgeError(route.code, route.reason)
 
       let task = await orch.startTask({
         briefText,
         projectDir: dir ?? null,
         target,
         mode,
-        workType: (workTypeRaw as WorkType | undefined) ?? null,
+        workType,
         effort,
         permissionCap: (permCapRaw as PermissionLevel | undefined) ?? null,
         model,
-        allowWebFallback: boolFlag(flags, 'allow-web-fallback'),
+        allowWebFallback,
         timeoutMin,
         caller: captureCallerContext(),
       })

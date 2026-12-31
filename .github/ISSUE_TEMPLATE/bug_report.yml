@@ -1,0 +1,44 @@
+name: Bug report / 问题反馈
+description: Something does not work as the README says. / 实际行为和 README 写的不一样。
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. / 这个 issue 是公开的。
+
+        Do not paste / 不要贴：
+        - `orca-gemini-bridge doctor` output without `--redact` (it holds your account alias and folder paths) / 不带 `--redact` 的 `doctor` 输出（里面有账号别名和目录路径）
+        - task text or Gemini answers / 任务书正文或 Gemini 的回答
+        - screenshots that show personal information / 带个人信息的截图
+
+        The CLI ignores a misspelled option, so a typo in `--redact` prints the full report. Before you paste, check that the first line says `(redacted)` or `（已脱敏）`.
+        命令行会忽略拼错的参数，`--redact` 打错就会输出完整报告。贴之前先确认第一行写着 `（已脱敏）` 或 `(redacted)`。
+  - type: input
+    id: version
+    attributes:
+      label: Version / 版本
+      description: 'Output of `orca-gemini-bridge --version` / `orca-gemini-bridge --version` 的输出'
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Redacted doctor report / 脱敏后的自检报告
+      description: 'Output of `orca-gemini-bridge doctor --redact` / `orca-gemini-bridge doctor --redact` 的输出'
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      description: What you ran, what you expected and what happened. Replace private text and paths. / 运行了什么、预期什么、实际怎样。私有内容和路径请替换掉。
+    validations:
+      required: true
+  - type: checkboxes
+    id: check
+    attributes:
+      label: Before you submit / 提交前确认
+      options:
+        - label: The doctor report says it is redacted, and nothing here contains personal information. / 自检报告开头写着已脱敏，内容里没有个人信息。
+          required: true

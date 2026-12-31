@@ -9,6 +9,8 @@ import { readResultText } from '../core/handoff.ts'
 import { isGeminiModelInput, isWorkType, normalizeModel, type WorkType } from '../core/model-tier.ts'
 import { BridgeError, BridgeOrchestrator } from '../core/orchestrator.ts'
 import { ensureStateDirs } from '../core/paths.ts'
+import { decideRoute } from '../core/router.ts'
+import { isFullyQualifiedPath } from '../core/security.ts'
 import {
   bindPollerPidLocked,
   buildSnapshot,
@@ -23,7 +25,7 @@ const THIS_FILE = fileURLToPath(import.meta.url)
 const CLI_ENTRY = path.join(path.dirname(THIS_FILE), `gemini-bridge${path.extname(THIS_FILE)}`)
 
 export const PROTOCOL_VERSION = '2024-11-05'
-export const SERVER_INFO = { name: 'gemini-bridge', version: '0.1.3' }
+export const SERVER_INFO = { name: 'gemini-bridge', version: '0.2.0' }
 export const DEFAULT_WAIT_SECONDS = 45
 export const MAX_WAIT_SECONDS = 160
 
@@ -171,6 +173,7 @@ function defaultSpawnPoller(taskId: string, timeoutMin: number): number | null {
     {
       detached: true,
       stdio: 'ignore',
+      windowsHide: true,
       env: process.env,
     },
   )
@@ -196,7 +199,7 @@ function optionalDir(args: Record<string, unknown>): string | null {
   if (trimmed.startsWith('-')) {
     throw new BridgeError('invalid_params', '非法 dir 参数（禁止以 - 开头）')
   }
-  if (!trimmed.startsWith('/') && !trimmed.startsWith('~/') && trimmed !== '~') {
+  if (!isFullyQualifiedPath(trimmed) && !trimmed.startsWith('~/') && trimmed !== '~') {
     throw new BridgeError('invalid_params', '参数 dir 必须是绝对路径或 ~/ 开头路径')
   }
   return trimmed
@@ -344,6 +347,13 @@ export function createMcpHandler(options: McpHandlerOptions) {
       const timeoutMin = resolveTimeoutMin(args)
       const waitSeconds = resolveWaitSeconds(args)
       const background = Boolean(args.background ?? false)
+
+      // Refused here as well as in startTask: capturing the caller below runs `orca agent show`.
+      const route = decideRoute(
+        { target, projectDir: dir, mode, workType, allowWebFallback },
+        loadConfig(stateDir),
+      )
+      if (!route.ok && route.code === 'app_unsupported') throw new BridgeError(route.code, route.reason)
 
       let started = await orchestrator.startTask({
         briefText,

@@ -30,6 +30,7 @@ const AT_TOP = '1.1894533877453011e-07'
  * - older conversations are added to the sidebar when its end comes into view, which changes where it stands;
  * - a row reads “title”，status while its conversation runs, waits for approval or has unread output;
  * - a new conversation gets its title seconds after the first message was sent;
+ * - a conversation moves to the top of the sidebar when something is sent in it or its card is answered;
  * - a conversation shows all its messages at once, what was sent as headings and replies as texts;
  * - clicking an unread row opens it, but the click itself reports a failure.
  */
@@ -186,12 +187,12 @@ export class FakeGeminiApp implements OrcaComputerRunner {
         if (open.question) add(6, `${where} card-text`, `text ${open.question}`)
         add(6, `${where} card-deny`, 'button 取消', () => {
           this.log.push(`deny:${where}`)
-          open.state = 'idle'
+          this.answer(where, 'idle')
           this.onDeny?.()
         })
         add(6, `${where} card-allow`, 'button 允许', () => {
           this.log.push(`allow:${where}`)
-          open.state = 'running'
+          this.answer(where, 'running')
         })
         add(5, `${where} card-note`, 'text 正在等待输入')
       }
@@ -199,6 +200,18 @@ export class FakeGeminiApp implements OrcaComputerRunner {
     }
     add(1, 'close', 'close button')
     return lines.join('\n')
+  }
+
+  /** What is left of a card once it was answered, by the bridge or by the user. */
+  answer(name: string, state: 'running' | 'idle'): void {
+    const conv = this.conversation(name)
+    conv.state = state
+    this.raise(conv)
+  }
+
+  /** Puts a conversation at the top of the sidebar, as activity in it does. */
+  raise(conv: FakeConversation): void {
+    this.conversations = [conv, ...this.conversations.filter((c) => c !== conv)]
   }
 
   private show(conv: FakeConversation | null): void {
@@ -224,7 +237,7 @@ export class FakeGeminiApp implements OrcaComputerRunner {
     conv.sent.push(this.draft)
     conv.state = 'running'
     this.log.push(`send:${conv.name}`)
-    this.conversations = [conv, ...this.conversations.filter((c) => c !== conv)]
+    this.raise(conv)
     this.draft = ''
     this.open = conv
   }
@@ -264,7 +277,8 @@ export class FakeGeminiApp implements OrcaComputerRunner {
       this.log.push(`scroll:to ${value}`)
       this.topRow = Math.min(1, Math.max(0, Number(value))) * this.lastTopRow
       this.atTop = AT_TOP
-      if (this.topRow === this.lastTopRow) this.loadedRows *= 2
+      // Ten steps of 0.1 end a hair before 1, which shows the last row all the same.
+      if (this.lastTopRow - this.topRow < 0.01) this.loadedRows *= 2
       // Orca compares what it wrote with what it reads back, and the top does not read as 0.
       return Number(value) === 0 ? { ok: false, error: 'set-value did not take effect' } : { ok: true }
     }

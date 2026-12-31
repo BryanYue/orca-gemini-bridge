@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -176,7 +176,7 @@ test('cli status --all --json flushes large stdout (>80 KiB) without pipe trunca
   })
 })
 
-test('defaults defaultPermission to ask and marks manifest as unofficial v0.1.3', () => {
+test('defaults defaultPermission to ask and marks manifest as unofficial v0.2.0', () => {
   assert.equal(DEFAULT_CONFIG.defaultPermission, 'ask')
   withTempDir((tmp) => {
     assert.equal(loadConfig(tmp).defaultPermission, 'ask')
@@ -188,7 +188,7 @@ test('defaults defaultPermission to ask and marks manifest as unofficial v0.1.3'
     description: string
     contributes: { settings: Array<{ key: string; default: unknown }> }
   }
-  assert.equal(manifest.version, '0.1.3')
+  assert.equal(manifest.version, '0.2.0')
   assert.match(manifest.name, /unofficial/i)
   assert.match(manifest.description, /非官方|unofficial/i)
   const permSetting = manifest.contributes.settings.find((s) => s.key === 'defaultPermission')
@@ -200,8 +200,8 @@ test('doctor and setup-hosts ignore Orca internal claude-profiles and codex-acco
     const standaloneClaude = path.join(tmp, '.claude.json')
     const standaloneCodex = path.join(tmp, '.codex', 'config.toml')
     mkdirSync(path.dirname(standaloneCodex), { recursive: true })
-    writeFileSync(standaloneClaude, '{}', 'utf8')
-    writeFileSync(standaloneCodex, 'model = "o3"\n', 'utf8')
+    writeFileSync(standaloneClaude, '{}', { mode: 0o600 })
+    writeFileSync(standaloneCodex, 'model = "o3"\n', { mode: 0o640 })
 
     const orcaRoots = [
       path.join(tmp, 'Library', 'Application Support', 'orca'),
@@ -229,6 +229,9 @@ test('doctor and setup-hosts ignore Orca internal claude-profiles and codex-acco
         HOME: tmp,
         XDG_CONFIG_HOME: path.join(tmp, '.config'),
         APPDATA: path.join(tmp, 'AppData', 'Roaming'),
+        // What an Orca terminal sets: its own profiles, not the standalone tools.
+        CLAUDE_CONFIG_DIR: path.dirname(sentinels[0].file),
+        CODEX_HOME: path.dirname(sentinels[1].file),
       },
       encoding: 'utf8',
       timeout: 15000,
@@ -243,7 +246,7 @@ test('doctor and setup-hosts ignore Orca internal claude-profiles and codex-acco
 
     for (const { file, content } of sentinels) {
       assert.equal(readFileSync(file, 'utf8'), content)
-      assert.equal(existsSync(`${file}.bak`), false)
+      assert.deepEqual(readdirSync(path.dirname(file)), [path.basename(file)])
     }
 
     const check = checkHostProfilesSync(tmp)
@@ -252,7 +255,7 @@ test('doctor and setup-hosts ignore Orca internal claude-profiles and codex-acco
 
     if (process.platform !== 'win32') {
       assert.equal(statSync(standaloneClaude).mode & 0o777, 0o600)
-      assert.equal(statSync(standaloneCodex).mode & 0o777, 0o600)
+      assert.equal(statSync(standaloneCodex).mode & 0o777, 0o640)
     }
   })
 })
@@ -270,7 +273,7 @@ test('manifest schema, capabilities, language default, MCP metadata, symlink gua
   )
   assert.equal(manifest.capabilities.some((c) => c.kind === 'storage:own'), false)
   assert.equal(manifest.contributes.settings.find((s) => s.key === 'language')?.default, 'zh')
-  assert.equal(SERVER_INFO.version, '0.1.3')
+  assert.equal(SERVER_INFO.version, '0.2.0')
   assert.equal(DEFAULT_WAIT_SECONDS, 45)
 
   withTempDir((tmp) => {

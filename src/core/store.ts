@@ -11,12 +11,14 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 import { atomicWriteJson, loadConfig } from './config.ts'
+import { checkResultDone } from './handoff.ts'
 import { isPidAlive, withLock } from './lock.ts'
 import {
   ensureStateDirs,
   getDoctorCachePath,
   getEventsPath,
   getSlotsPath,
+  getStateDir,
   getTaskFilesRoot,
   getTaskPath,
   getTasksDir,
@@ -28,6 +30,7 @@ import type {
   BridgeSnapshot,
   DoctorReport,
   SlotRecord,
+  TargetKind,
   TaskRecord,
 } from './types.ts'
 
@@ -208,9 +211,9 @@ function computeMergedSlots(config: BridgeConfig, existing: SlotRecord[], now = 
     }
   }
 
-  // Keep any currently busy extra slots so reducing maxAppSlots never orphans an active task.
+  // Keep extra slots that a task uses, or may still use: lowering maxAppSlots for a while must not free them.
   for (const leftover of byId.values()) {
-    if (leftover.status === 'busy' || leftover.status === 'needs_approval') {
+    if (leftover.status === 'busy' || leftover.status === 'needs_approval' || leftover.status === 'error') {
       next.push(leftover)
     }
   }
@@ -241,6 +244,44 @@ export async function ensureSlotsLocked(config: BridgeConfig, stateDir?: string)
   })
 }
 
+export function isPinnedAppSlotTitle(title: string | null): boolean {
+  return Boolean(title && /^Bridge Slot \d+$/.test(title.trim()))
+}
+
+export const STOP_UNCONFIRMED: Record<TargetKind, string> = {
+  app: '未能确认停止 Gemini.app 任务，请检查对话后手动释放槽位',
+  web: '未能确认停止 Gemini 网页版任务，请检查浏览器后手动释放槽位',
+}
+
+/**
+ * Takes the task off its slot, which is free again unless `heldFor` says why it has to wait for the user. Only a
+ * "Bridge Slot N" stays bound when free: in any other the next task opens a conversation of its own.
+ */
+export function endLease(slot: SlotRecord, now: number, heldFor: string | null = null): void {
+  slot.status = heldFor ? 'error' : 'idle'
+  slot.lastError = heldFor
+  slot.currentTaskId = null
+  slot.leasePid = null
+  slot.leaseStartedAt = null
+  if (!heldFor && slot.target === 'app' && !isPinnedAppSlotTitle(slot.convTitle)) {
+    slot.convTitle = null
+    slot.convId = null
+    slot.mountDir = null
+  }
+  slot.updatedAt = now
+}
+
+/**
+ * Ends the lease of a task nobody follows any more. Unless it had finished, Gemini may still be at work on it. That
+ * is no harm to a task with a conversation of its own, but the next one in a "Bridge Slot N" is sent into the same
+ * conversation, and the next one in a Web slot loads its page in place of the one still replying.
+ */
+function endLostLease(slot: SlotRecord, task: TaskRecord | null, now: number): void {
+  const finished = task?.status === 'done' || (task?.target === 'app' && checkResultDone(task.resultPath).done)
+  const inTheWay = slot.target === 'web' || isPinnedAppSlotTitle(slot.convTitle)
+  endLease(slot, now, inTheWay && !finished ? STOP_UNCONFIRMED[slot.target] : null)
+}
+
 export function hasDeadLeases(stateDir?: string): boolean {
   const slots = loadSlots(stateDir)
   for (const slot of slots) {
@@ -266,49 +307,20 @@ export function reapDeadLeases(stateDir?: string): { slotsChanged: boolean; task
   for (const slot of slots) {
     if (slot.status !== 'busy' && slot.status !== 'needs_approval') continue
     if (slot.leasePid && isPidAlive(slot.leasePid)) continue
-    if (!slot.currentTaskId) {
-      slot.status = 'idle'
-      slot.leasePid = null
-      slot.leaseStartedAt = null
-      slot.updatedAt = now
-      slotsChanged = true
-      continue
-    }
-    const task = loadTask(slot.currentTaskId, stateDir)
-    if (!task) {
-      slot.status = 'idle'
-      slot.currentTaskId = null
-      slot.leasePid = null
-      slot.leaseStartedAt = null
-      slot.updatedAt = now
-      slotsChanged = true
-      continue
-    }
-    const taskTerminal =
-      task.status === 'done' || task.status === 'failed' || task.status === 'cancelled'
-    const workerDead = task.workerPid ? !isPidAlive(task.workerPid) : !slot.leasePid
-    if (taskTerminal) {
-      slot.status = 'idle'
-      slot.currentTaskId = null
-      slot.leasePid = null
-      slot.leaseStartedAt = null
-      slot.updatedAt = now
-      slotsChanged = true
-    } else if (workerDead) {
+    const task = slot.currentTaskId ? loadTask(slot.currentTaskId, stateDir) : null
+    const active = task !== null && isActiveStatus(task.status)
+    if (active && (task.workerPid ? isPidAlive(task.workerPid) : slot.leasePid)) continue
+
+    endLostLease(slot, task, now)
+    slotsChanged = true
+    if (active) {
       task.status = 'failed'
       task.reason = 'worker_exited'
       task.error = '后台轮询进程已意外退出，请检查任务目录 result.md 后决定是否追问或重试'
       task.finishedAt = now
       saveTask(task, stateDir)
       tasksChanged += 1
-
-      slot.status = 'idle'
-      slot.currentTaskId = null
-      slot.leasePid = null
-      slot.leaseStartedAt = null
-      slot.lastError = task.error
-      slot.updatedAt = now
-      slotsChanged = true
+      slot.lastError ??= task.error
     }
   }
 
@@ -349,20 +361,14 @@ export async function bindPollerPidLocked(
         task.reason = 'poller_spawn_failed'
         task.error = '无法启动后台轮询进程，已自动释放槽位'
         task.finishedAt = now
-        saveTask(task, stateDir)
-
-        if (slotId) {
-          const slot = slots.find((s) => s.id === slotId && s.currentTaskId === taskId)
-          if (slot) {
-            slot.status = 'idle'
-            slot.currentTaskId = null
-            slot.leasePid = null
-            slot.leaseStartedAt = null
-            slot.lastError = task.error
-            slot.updatedAt = now
-            saveSlots(slots, stateDir)
-          }
+        const slot = slots.find((s) => s.id === slotId && s.currentTaskId === taskId)
+        if (slot) {
+          endLostLease(slot, task, now)
+          if (slot.lastError) task.error = `无法启动后台轮询进程。${slot.lastError}`
+          slot.lastError ??= task.error
         }
+        saveTask(task, stateDir)
+        if (slot) saveSlots(slots, stateDir)
         return { ok: false, task }
       }
 
@@ -403,7 +409,8 @@ export function appendEvent(event: BridgeEvent, stateDir?: string): void {
 }
 
 export function pruneHistory(options: PruneOptions = {}): PruneResult {
-  const root = ensureStateDirs(options.stateDir)
+  // A preview only reads, so it must not create the state directory.
+  const root = options.dryRun ? getStateDir(options.stateDir) : ensureStateDirs(options.stateDir)
   const maxAgeDays = options.maxAgeDays ?? DEFAULT_PRUNE_MAX_AGE_DAYS
   const maxTerminalTasks = options.maxTerminalTasks ?? DEFAULT_PRUNE_MAX_TERMINAL
   const now = options.now ?? Date.now()
@@ -557,6 +564,8 @@ export function pruneHistory(options: PruneOptions = {}): PruneResult {
 }
 
 export async function pruneHistoryLocked(options: PruneOptions = {}): Promise<PruneResult> {
+  // Taking the lock would create the state directory, and a preview has nothing to protect.
+  if (options.dryRun) return pruneHistory(options)
   return withLock('slots', () => pruneHistory(options), {
     stateDir: options.stateDir,
     label: 'prune-history',

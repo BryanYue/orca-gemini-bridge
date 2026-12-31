@@ -2,11 +2,20 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { type CommandInfo, INSTALL_COMMAND, inspectCommands, PLUGIN_MCP_COMMAND } from './command-check.ts'
 import { loadConfig } from './config.ts'
-import type { BridgeLanguage } from './i18n.ts'
+import { type BridgeLanguage, t } from './i18n.ts'
 import { findBinaryInPath, resolveOrcaBin } from './paths.ts'
 import { loadSlots, saveDoctorCache } from './store.ts'
-import type { BridgeConfig, DoctorCheckItem, DoctorReport } from './types.ts'
+import type {
+  BridgeConfig,
+  CarrierReasonCode,
+  DoctorCarrier,
+  DoctorCheckItem,
+  DoctorReport,
+  SlotRecord,
+  TargetKind,
+} from './types.ts'
 
 const GEMINI_APP_PATH = '/Applications/Gemini.app'
 const GEMINI_PLIST_REL = 'Library/Preferences/com.google.GeminiMacOS.plist'
@@ -309,57 +318,175 @@ export function checkHostProfilesSync(home = os.homedir(), lang: BridgeLanguage 
     detail: isEn ? `Unsynced configs found: ${detail}` : `存在未同步配置：${detail}`,
     steps: [
       isEn
-        ? 'For standalone CLIs outside Orca, run: node scripts/setup-hosts.mjs --agent all'
-        : '若需在 Orca 外部的独立 CLI 中使用，运行 node scripts/setup-hosts.mjs --agent all 同步本地配置（Orca 内由插件 manifest 自动注册 MCP）',
+        ? 'For standalone CLIs outside Orca, run: orca-gemini-bridge setup-agent --agent all'
+        : '若需在 Orca 外部的独立 CLI 中使用，运行 orca-gemini-bridge setup-agent --agent all 同步本地配置（Orca 内由插件 manifest 自动注册 MCP）',
     ],
   }
 }
 
-export function runDoctor(options?: { stateDir?: string; config?: BridgeConfig }): DoctorReport {
+function carrierReason(code: CarrierReasonCode, isEn: boolean): string {
+  const texts: Record<CarrierReasonCode, [string, string]> = {
+    linux_unsupported: [
+      'Linux 暂不支持（ego-browser 没有官方 Linux 版本）',
+      'Linux is not supported for now (ego-browser has no official Linux build)',
+    ],
+    web_disabled: ['已在设置中关闭网页版载体', 'The Web carrier is disabled in settings'],
+    no_ego_browser: [t('zh').egoBrowserNotFound, t('en').egoBrowserNotFound],
+    not_macos: ['Gemini.app 只支持 macOS', 'Gemini.app runs on macOS only'],
+    not_installed: ['未安装 Gemini.app', 'Gemini.app is not installed'],
+    orca_computer_unavailable: ['orca computer 不可用', 'orca computer is unavailable'],
+    no_connected_folder: ['Gemini.app 尚未关联任何文件夹', 'No folder is connected in Gemini.app'],
+    all_slots_error: [
+      '全部槽位处于 error 状态，用 orca-gemini-bridge slots --release <槽位> 释放',
+      'Every slot is in error; free one with orca-gemini-bridge slots --release <slot>',
+    ],
+  }
+  return texts[code][isEn ? 1 : 0]
+}
+
+/** A slot nobody has used yet counts as ready; one in error does not. Both carriers count alike. */
+function judgeCarrier(
+  target: TargetKind,
+  blocker: CarrierReasonCode | null,
+  maxSlots: number,
+  slots: readonly SlotRecord[],
+  note: string | null,
+  isEn: boolean,
+): DoctorCarrier {
+  const inError = slots.filter((s) => s.target === target && s.status === 'error' && s.index <= maxSlots).length
+  const reasonCode = blocker ?? (inError >= maxSlots ? 'all_slots_error' : null)
+  const usable = reasonCode === null
+  return {
+    usable,
+    readySlots: usable ? maxSlots - inError : 0,
+    maxSlots,
+    reasonCode,
+    reason: reasonCode ? carrierReason(reasonCode, isEn) : null,
+    note: usable ? note : null,
+  }
+}
+
+function checkCommands(commands: CommandInfo[], isEn: boolean): DoctorCheckItem {
+  const steps: string[] = []
+  const startsIt = isEn
+    ? `The Orca plugin starts its MCP server as ${PLUGIN_MCP_COMMAND}.`
+    : `Orca 插件用 ${PLUGIN_MCP_COMMAND} 这个名字启动 MCP。`
+  for (const command of commands) {
+    const { name, state, packageName, version } = command
+    const plugin = name !== PLUGIN_MCP_COMMAND ? '' : isEn ? ` ${startsIt}` : startsIt
+    if (state === 'foreign') {
+      steps.push(
+        isEn
+          ? `${name} runs another npm package, ${packageName} (${command.path}).${plugin} If you do not need that package, npm uninstall -g ${packageName}; otherwise put this project's directory ahead of it on PATH.`
+          : `${name} 指向别的 npm 包 ${packageName}（${command.path}）。${plugin}不需要那个包就执行 npm uninstall -g ${packageName}，否则把本项目的目录排到 PATH 前面。`,
+      )
+    } else if (state === 'unknown') {
+      steps.push(
+        isEn
+          ? `${name} runs a file no package claims (${command.path}).${plugin} Check it, then remove or rename it.`
+          : `${name} 指向无法确认归属的文件（${command.path}）。${plugin}确认后删除或改名。`,
+      )
+    } else if (state === 'other_copy') {
+      steps.push(
+        isEn
+          ? `${name} runs another copy of orca-gemini-bridge, version ${version ?? 'unknown'} (${command.path}).${plugin} Run node scripts/install.mjs in the copy you want, or delete the older link ahead on PATH.`
+          : `${name} 指向另一份 orca-gemini-bridge，版本 ${version ?? '未知'}（${command.path}）。${plugin}在要使用的那份目录里执行 node scripts/install.mjs，或删掉 PATH 中靠前的旧链接。`,
+      )
+    } else if (state === 'missing' && name === PLUGIN_MCP_COMMAND) {
+      steps.push(
+        isEn
+          ? `${name} is not on PATH. Install it: ${INSTALL_COMMAND}`
+          : `PATH 中没有 ${name}，请安装：${INSTALL_COMMAND}`,
+      )
+    }
+    for (const link of command.brokenLinks) {
+      steps.push(
+        isEn
+          ? `Delete the old link that points to a missing file: ${link}`
+          : `删除指向不存在文件的旧链接：${link}`,
+      )
+    }
+  }
+  return {
+    id: 'commands',
+    label: isEn ? 'Command Resolution (PATH)' : '命令指向（PATH）',
+    status: steps.length > 0 ? 'warn' : 'ok',
+    detail: commands
+      .map((command) => {
+        if (!command.path) return `${command.name}: ${isEn ? 'not on PATH' : '不在 PATH 中'}`
+        const owner = command.packageName ? ` (${command.packageName} ${command.version ?? '?'})` : ''
+        return `${command.name} → ${command.target}${owner}`
+      })
+      .join(isEn ? '; ' : '；'),
+    steps,
+  }
+}
+
+type DoctorOptions = {
+  stateDir?: string
+  config?: BridgeConfig
+  /** Check one carrier only; the result covers that side and is not cached. */
+  target?: TargetKind
+  /** False leaves doctor.json and the state directory untouched. */
+  cache?: boolean
+}
+
+/** A one-sided check leaves out the fields of the side it never looked at. */
+export type ScopedDoctorReport = Partial<DoctorReport> & Pick<DoctorReport, 'checkedAt' | 'ok' | 'items' | 'carriers'>
+
+export function runDoctor(options?: DoctorOptions & { target?: undefined }): DoctorReport
+export function runDoctor(options: DoctorOptions): ScopedDoctorReport
+export function runDoctor(options?: DoctorOptions): ScopedDoctorReport {
   const config = options?.config ?? loadConfig(options?.stateDir)
   const lang: BridgeLanguage = config.language ?? 'zh'
   const isEn = lang === 'en'
   const items: DoctorCheckItem[] = []
   const isMac = process.platform === 'darwin'
+  const isLinux = process.platform !== 'darwin' && process.platform !== 'win32'
+  const target = options?.target
+  const checkApp = target !== 'web'
+  const checkWeb = target !== 'app'
 
-  const mcpBinaryPath = findBinaryInPath('gemini-bridge-mcp', [
-    path.join(os.homedir(), '.local', 'bin', 'gemini-bridge-mcp'),
-  ])
+  const commands = inspectCommands()
+  const pluginCommand = commands.find((command) => command.name === PLUGIN_MCP_COMMAND)!
   items.push({
     id: 'mcp_binary',
-    label: isEn ? 'gemini-bridge-mcp Binary' : 'gemini-bridge-mcp 可执行入口',
-    status: mcpBinaryPath ? 'ok' : 'fail',
-    detail: mcpBinaryPath
+    label: isEn ? `${PLUGIN_MCP_COMMAND} Binary` : `${PLUGIN_MCP_COMMAND} 可执行入口`,
+    // Somebody else's program under this name is not our entry point; `commands` says what to do.
+    // The panel shows its copy button on 'fail', which means missing and nothing else.
+    status: !pluginCommand.path ? 'fail' : ['foreign', 'unknown'].includes(pluginCommand.state) ? 'warn' : 'ok',
+    detail: pluginCommand.path
       ? isEn
-        ? `Found ${mcpBinaryPath}`
-        : `已检测到 ${mcpBinaryPath}`
+        ? `Found ${pluginCommand.path}`
+        : `已检测到 ${pluginCommand.path}`
       : isEn
-        ? 'gemini-bridge-mcp not found in PATH or ~/.local/bin'
-        : '未在 PATH 或 ~/.local/bin 中找到 gemini-bridge-mcp',
-    steps: mcpBinaryPath
+        ? `The Orca plugin starts its own MCP server with ${PLUGIN_MCP_COMMAND}, which is not on PATH. Without it, Orca sessions you have not set up separately cannot use the Gemini tools.`
+        : `Orca 插件要用 ${PLUGIN_MCP_COMMAND} 启动自己的 MCP，但 PATH 中没有这个命令。缺了它，没有单独配置过的 Orca 会话用不了 Gemini 工具。`,
+    steps: pluginCommand.path
       ? []
       : [
+          isEn ? `Install it: ${INSTALL_COMMAND}` : `安装：${INSTALL_COMMAND}`,
           isEn
-            ? '1. Run in the plugin repo: npm install && npm run build && node scripts/install.mjs'
-            : '1. 在插件目录执行：npm install && npm run build && node scripts/install.mjs',
-          isEn
-            ? '2. Ensure ~/.local/bin is in your PATH'
-            : '2. 确认 ~/.local/bin 已加入 PATH',
+            ? 'Claude Code, Codex and Antigravity are not affected if you already set them up with setup-agent.'
+            : '已经用 setup-agent 单独配置过的 Claude Code、Codex、Antigravity 不受影响。',
         ],
   })
 
-  const geminiInstalled = isMac ? existsSync(GEMINI_APP_PATH) : false
+  items.push(checkCommands(commands, isEn))
+
+  const geminiInstalled = checkApp && isMac ? existsSync(GEMINI_APP_PATH) : false
   const geminiVersion = geminiInstalled ? getGeminiVersion() : null
   const geminiRunning = geminiInstalled ? isGeminiRunning() : false
 
-  items.push({
+  const appItems: DoctorCheckItem[] = []
+  appItems.push({
     id: 'gemini_app',
     label: isEn ? 'Gemini.app Client' : 'Gemini.app 客户端',
     status: !isMac ? 'warn' : geminiInstalled ? 'ok' : 'fail',
     detail: !isMac
       ? isEn
-        ? `Platform ${process.platform}: Desktop App mode requires macOS 15+; Web mode works cross-platform`
-        : `当前系统为 ${process.platform}：桌面 App 模式仅支持 macOS 15+，网页版载体可跨平台使用`
+        ? `Platform ${process.platform}: Desktop App mode requires macOS 15+`
+        : `当前系统为 ${process.platform}：桌面 App 模式仅支持 macOS 15+`
       : geminiInstalled
         ? isEn
           ? `Installed v${geminiVersion ?? 'unknown'} (${geminiRunning ? 'running' : 'not running; will launch in background on dispatch'})`
@@ -368,13 +495,19 @@ export function runDoctor(options?: { stateDir?: string; config?: BridgeConfig }
           ? '/Applications/Gemini.app not found'
           : '未找到 /Applications/Gemini.app',
     steps: !isMac
-      ? [isEn ? 'Use target="web" / mode="web_task" on non-macOS platforms.' : '在非 macOS 平台上请使用 target="web" / mode="web_task" 模式。']
+      ? isLinux
+        ? []
+        : [
+            isEn
+              ? 'On Windows use target="web" / mode="web_task" (experimental, unverified).'
+              : '在 Windows 上请使用 target="web" / mode="web_task" 模式（实验性、未验证）。',
+          ]
       : geminiInstalled
         ? []
         : [isEn ? 'Install and sign in to the official macOS Gemini.app (Apple Silicon, macOS 15+).' : '请先安装并登录官方 macOS Gemini.app（Apple Silicon，macOS 15+）。'],
   })
 
-  const folderInfo = isMac
+  const folderInfo = checkApp && isMac
     ? readGeminiConnectedFoldersInfo()
     : { activeUserAlias: null, bookmarkKeyCount: 0, bookmarkEntryCount: 0, connectedFolders: [] }
   const folderListText =
@@ -383,7 +516,7 @@ export function runDoctor(options?: { stateDir?: string; config?: BridgeConfig }
       : isEn
         ? `${folderInfo.bookmarkEntryCount} folder(s)`
         : `${folderInfo.bookmarkEntryCount} 个目录`
-  items.push({
+  appItems.push({
     id: 'connected_folders',
     label: isEn ? 'Gemini Connected Folders' : 'Gemini 关联文件夹',
     status: !isMac ? 'ok' : folderInfo.bookmarkEntryCount > 0 ? 'ok' : 'warn',
@@ -412,7 +545,7 @@ export function runDoctor(options?: { stateDir?: string; config?: BridgeConfig }
             ],
   })
 
-  const oc = isMac
+  const oc = checkApp && isMac
     ? checkOrcaComputer(lang)
     : {
         available: false,
@@ -421,7 +554,7 @@ export function runDoctor(options?: { stateDir?: string; config?: BridgeConfig }
           ? 'Skipped orca computer check on non-macOS'
           : '非 macOS 环境跳过 orca computer 检查',
       }
-  items.push({
+  appItems.push({
     id: 'orca_computer',
     label: isEn ? 'orca computer Driver' : 'orca computer 后台驱动',
     status: !isMac ? 'warn' : oc.available ? (oc.background ? 'ok' : 'warn') : 'fail',
@@ -440,72 +573,116 @@ export function runDoctor(options?: { stateDir?: string; config?: BridgeConfig }
             ],
   })
 
-  const egoBrowserPath = findEgoBrowser()
-  items.push({
-    id: 'ego_browser',
-    label: isEn ? 'ego-browser Web Carrier' : 'ego-browser 网页载体',
-    status: !config.webEnabled ? 'ok' : egoBrowserPath ? 'ok' : 'warn',
-    detail: !config.webEnabled
-      ? isEn
-        ? 'Web carrier is disabled in settings'
-        : '已在设置中关闭网页版载体'
-      : egoBrowserPath
-        ? isEn
-          ? `Detected ${egoBrowserPath}`
-          : `已检测到 ${egoBrowserPath}`
-        : isEn
-          ? 'ego-browser CLI not found'
-          : '未检测到 ego-browser CLI',
-    steps:
-      !config.webEnabled || egoBrowserPath
-        ? []
-        : [
-            isEn
-              ? 'Install and launch ego lite browser, then sign in to https://gemini.google.com/app.'
-              : '安装并启动 ego lite 浏览器后，登录 https://gemini.google.com/app。',
-          ],
-  })
+  if (checkApp) items.push(...appItems)
+
+  const egoBrowserPath = checkWeb ? findEgoBrowser() : null
+  const loginNote = isEn
+    ? 'Cannot check whether ego-browser is signed in to Gemini'
+    : '无法检查是否已在 ego-browser 中登录 Gemini'
+  if (checkWeb) {
+    items.push({
+      id: 'ego_browser',
+      label: isEn ? 'ego-browser Web Carrier' : 'ego-browser 网页载体',
+      status: !config.webEnabled ? 'ok' : egoBrowserPath && !isLinux ? 'ok' : 'warn',
+      detail: isLinux
+        ? carrierReason('linux_unsupported', isEn)
+        : !config.webEnabled
+          ? isEn
+            ? 'Web carrier is disabled in settings'
+            : '已在设置中关闭网页版载体'
+          : egoBrowserPath
+            ? isEn
+              ? `Detected ${egoBrowserPath}. ${loginNote}`
+              : `已检测到 ${egoBrowserPath}。${loginNote}`
+            : isEn
+              ? 'ego-browser CLI not found'
+              : '未检测到 ego-browser CLI',
+      steps: isLinux || !config.webEnabled || egoBrowserPath ? [] : [t(isEn ? 'en' : 'zh').installEgoLite],
+    })
+  }
 
   const slots = loadSlots(options?.stateDir)
-  const appSlots = slots.filter((s) => s.target === 'app' && s.status !== 'error')
-  const readyAppSlots =
-    geminiInstalled && folderInfo.bookmarkEntryCount > 0
-      ? Math.max(appSlots.length, appSlots.length === 0 ? config.maxAppSlots : 0)
-      : 0
-  const readyWebSlots = config.webEnabled ? Math.max(slots.filter((s) => s.target === 'web').length, config.maxWebSlots) : 0
+  const app = checkApp
+    ? judgeCarrier(
+        'app',
+        !isMac
+          ? 'not_macos'
+          : !geminiInstalled
+            ? 'not_installed'
+            : !oc.available
+              ? 'orca_computer_unavailable'
+              : folderInfo.bookmarkEntryCount === 0
+                ? 'no_connected_folder'
+                : null,
+        config.maxAppSlots,
+        slots,
+        null,
+        isEn,
+      )
+    : null
+  const web = checkWeb
+    ? judgeCarrier(
+        'web',
+        isLinux ? 'linux_unsupported' : !config.webEnabled ? 'web_disabled' : !egoBrowserPath ? 'no_ego_browser' : null,
+        config.maxWebSlots,
+        slots,
+        process.platform === 'win32'
+          ? `${loginNote}${isEn ? '. Windows is experimental and unverified' : '；Windows 为实验性、未验证'}`
+          : loginNote,
+        isEn,
+      )
+    : null
+  const ok = Boolean(app?.usable || web?.usable)
+
+  const counts = [
+    app ? `${isEn ? 'App ready' : 'App 已就绪'} ${app.readySlots}/${app.maxSlots}` : null,
+    web ? `${isEn ? 'Web' : '网页版'} ${web.readySlots}/${web.maxSlots}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  const totalCap = config.maxAppSlots + config.maxWebSlots
+  const slotSteps: string[] = []
+  if (geminiInstalled && folderInfo.bookmarkEntryCount === 0) {
+    slotSteps.push(
+      isEn
+        ? 'Add your project directory under Gemini.app Settings → Tasks → Connected Folders to enable App slots.'
+        : '在 Gemini.app 设置「任务 → 关联的文件夹」中添加项目目录后，App 槽位即可直接派发。',
+    )
+  }
+  if (app?.reasonCode === 'all_slots_error' || web?.reasonCode === 'all_slots_error') {
+    slotSteps.push(carrierReason('all_slots_error', isEn))
+  }
   items.push({
     id: 'slots',
     label: isEn ? 'Concurrency Slots (App + Web)' : '并发槽位（App + 网页）',
-    status: readyAppSlots > 0 || readyWebSlots > 0 ? 'ok' : 'warn',
-    detail: isEn
-      ? `App ready ${readyAppSlots}/${config.maxAppSlots} · Web ${readyWebSlots}/${config.maxWebSlots} (total cap ${config.maxAppSlots + config.maxWebSlots})`
-      : `App 已就绪 ${readyAppSlots}/${config.maxAppSlots} · 网页版 ${readyWebSlots}/${config.maxWebSlots}（合计上限 ${config.maxAppSlots + config.maxWebSlots}）`,
-    steps:
-      geminiInstalled && folderInfo.bookmarkEntryCount > 0
-        ? []
-        : [
-            isEn
-              ? 'Add your project directory under Gemini.app Settings → Tasks → Connected Folders to enable App slots.'
-              : '在 Gemini.app 设置「任务 → 关联的文件夹」中添加项目目录后，App 槽位即可直接派发。',
-          ],
+    status: ok ? 'ok' : 'warn',
+    detail: target ? counts : isEn ? `${counts} (total cap ${totalCap})` : `${counts}（合计上限 ${totalCap}）`,
+    steps: slotSteps,
   })
 
   items.push(checkHostProfilesSync(os.homedir(), lang))
 
-  const report: DoctorReport = {
+  const report: ScopedDoctorReport = {
     checkedAt: Date.now(),
-    ok: items.every((item) => item.status !== 'fail'),
+    ok,
     items,
-    connectedFolders: folderInfo.connectedFolders,
-    activeUserAlias: folderInfo.activeUserAlias,
-    geminiInstalled,
-    geminiRunning,
-    geminiVersion,
-    orcaComputerAvailable: oc.available,
-    orcaComputerBackground: oc.background,
-    egoBrowserPath,
+    carriers: { web, app },
+    commands,
+    ...(target ? { target } : {}),
+    ...(checkApp
+      ? {
+          connectedFolders: folderInfo.connectedFolders,
+          activeUserAlias: folderInfo.activeUserAlias,
+          geminiInstalled,
+          geminiRunning,
+          geminiVersion,
+          orcaComputerAvailable: oc.available,
+          orcaComputerBackground: oc.background,
+        }
+      : {}),
+    ...(checkWeb ? { egoBrowserPath } : {}),
   }
 
-  saveDoctorCache(report, options?.stateDir)
+  if (!target && options?.cache !== false) saveDoctorCache(report as DoctorReport, options?.stateDir)
   return report
 }

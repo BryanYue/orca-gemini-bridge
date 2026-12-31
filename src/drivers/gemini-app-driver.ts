@@ -3,8 +3,8 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { loadConfig } from '../core/config.ts'
 import { withLock } from '../core/lock.ts'
-import { evaluateConfirmationPolicy, isPinnedAppSlotTitle } from '../core/orchestrator.ts'
-import { loadTasks } from '../core/store.ts'
+import { evaluateConfirmationPolicy } from '../core/orchestrator.ts'
+import { isPinnedAppSlotTitle, loadTasks } from '../core/store.ts'
 import type { PermissionLevel, SlotRecord } from '../core/types.ts'
 import type {
   AppDispatchInput,
@@ -172,6 +172,12 @@ function findSidebarPosition(nodes: AxNode[]): AxNode | null {
   return (bar && nodes.find((n) => n.role === 'value indicator' && n.parentIndex === bar.index)) ?? null
 }
 
+/** The top often reads as something like 1.19e-07. */
+function isSidebarAtTop(nodes: AxNode[]): boolean {
+  const position = findSidebarPosition(nodes)
+  return !position || Number(position.label) < 0.001
+}
+
 /** The buttons in the sidebar, top to bottom. Without a sidebar in the tree, all there are. */
 function listSidebarButtons(nodes: AxNode[]): AxNode[] {
   const start = nodes.findIndex((n) => (n.role === '列表' || n.role === 'list') && /边栏|sidebar/i.test(n.label))
@@ -180,12 +186,16 @@ function listSidebarButtons(nodes: AxNode[]): AxNode[] {
   return (end === -1 ? rest : rest.slice(0, end)).filter((n) => n.role === 'button')
 }
 
+function readTitles(rows: AxNode[]): string[] {
+  return rows.map((n) => normalizeSidebarTitle(n.label))
+}
+
 /**
  * How many rows at the end of one view of the sidebar can be the first ones of the next, fewest first. Repeated
  * titles allow for several answers.
  */
 function countSharedRows(before: AxNode[], after: AxNode[]): number[] {
-  const [upper, lower] = [before, after].map((rows) => rows.map((n) => normalizeSidebarTitle(n.label)))
+  const [upper, lower] = [before, after].map(readTitles)
   return lower
     .map((_, i) => i + 1)
     .filter((shared) => shared <= upper.length && upper.slice(-shared).every((title, i) => title === lower[i]))
@@ -523,6 +533,21 @@ interface WindowRead {
   error?: string
 }
 
+/** A way down the sidebar: where it is, 0 to 1, by how much it goes on, and how many moves it may still take. */
+interface SidebarWalk {
+  at: number
+  step: number
+  movesLeft: number
+  /**
+   * Two views follow on each other if they have two rows in common. With many repeated titles that can be chance, so
+   * a walk that has to be certain asks for half a view.
+   */
+  certain: boolean
+}
+
+const slotConversationMissing = (title: string): string =>
+  `在 Gemini.app 侧边栏未找到槽位对话「${title}」，请先运行 prepare-slots 或手动重建槽位`
+
 interface ShownConversation extends WindowRead {
   /** Conversations that may be the task's were looked at and none is. */
   onlyOthers?: boolean
@@ -537,10 +562,13 @@ export class GeminiAppDriver implements AppDriver {
   private readonly useFileLock: boolean
   private localQueue: Promise<unknown> = Promise.resolve()
   /**
-   * What the last look at the waiting conversations showed, by task: that its own is among them, or that none is.
-   * Only holds while the same rows wait. Kept in memory, because the process that polls a task lives as long as it.
+   * What the last look at the waiting conversations showed, by task: what its own asks for, or null if none of them is
+   * its own. Only holds while the same rows wait. Kept in memory, because the process that polls a task lives as long
+   * as it.
    */
-  private readonly lastLook = new Map<string, { waiting: string; result: AppPollOutput }>()
+  private readonly lastLook = new Map<string, { waiting: string; result: AppPollOutput | null }>()
+  /** Where the task's own row was among the others at the last poll, by task. Null once it was lost. */
+  private readonly lastRow = new Map<string, { titles: string[]; place: number } | null>()
 
   constructor(options?: {
     computer?: OrcaComputerRunner
@@ -593,29 +621,139 @@ export class GeminiAppDriver implements AppDriver {
     let snap: WindowRead = { ok: true, nodes }
     for (let attempt = 0; attempt < 3; attempt++) {
       const position = findSidebarPosition(snap.nodes)
-      // The top often reads as something like 1.19e-07.
-      if (!position || Number(position.label) < 0.001) break
+      if (!position || isSidebarAtTop(snap.nodes)) break
       snap = await this.moveSidebar(position, 0)
     }
     return snap
   }
 
+  /** Opens the sidebar if it is closed, and goes to its top. */
+  private async startOfSidebar(nodes: AxNode[]): Promise<WindowRead> {
+    let snap: WindowRead = { ok: true, nodes }
+    const toggle = findSidebarScrollArea(nodes) ? null : findSidebarToggleButton(nodes)
+    if (toggle) {
+      await this.computer.click(APP_NAME, toggle.index)
+      await this.sleep(400)
+      snap = await this.ensureSnapshot()
+      if (!snap.ok) return snap
+    }
+    return this.moveSidebarToTop(snap.nodes)
+  }
+
+  /**
+   * Goes on by nearly a view. How far that is depends on the number of conversations, so it is measured. `shared` is
+   * what countSharedRows() says of the two views, or null if there is no way on.
+   */
+  private async moveSidebarDown(
+    nodes: AxNode[],
+    walk: SidebarWalk,
+  ): Promise<{ snap: WindowRead; shared: number[] | null }> {
+    const seen = listSidebarButtons(nodes)
+    const common = walk.certain ? Math.ceil(seen.length / 2) : 2
+    let snap: WindowRead = { ok: true, nodes }
+    while (walk.at < 0.999 && walk.movesLeft > 0) {
+      const position = findSidebarPosition(snap.nodes)
+      if (!position) break
+      walk.movesLeft -= 1
+      snap = await this.moveSidebar(position, Math.min(1, walk.at + walk.step))
+      if (!snap.ok) break
+      const shared = countSharedRows(seen, listSidebarButtons(snap.nodes))
+      // With fewer rows in common, some in between may have been passed over.
+      if (shared.some((count) => count >= common)) {
+        // Read, not computed: Gemini adds older conversations when the end comes into view.
+        walk.at = Number(findSidebarPosition(snap.nodes)?.label ?? 1)
+        if (shared.length === 1) walk.step *= (seen.length - common - 1) / Math.max(1, seen.length - shared[0])
+        return { snap, shared }
+      }
+      walk.step /= 2
+    }
+    return { snap, shared: null }
+  }
+
+  /**
+   * Looks through the whole sidebar for a "Bridge Slot N", opening nothing, and leaves it at its top. Until a task has
+   * sent its first message there, only the title tells that conversation from others, so `ok` means that no second one
+   * has it. `at` is where the sidebar has to be to show its row, or null if there is none.
+   */
+  private async findSlotRow(title: string): Promise<WindowRead & { at: number | null }> {
+    let snap = await this.ensureSnapshot()
+    if (snap.ok) snap = await this.startOfSidebar(snap.nodes)
+    // Up to some 900 conversations, for which it takes about a minute. The first step is short: if it went too far,
+    // only the titles could tell, and they may all be the same.
+    const walk: SidebarWalk = { at: 0, step: 0.02, movesLeft: 100, certain: true }
+    // Have Gemini add all older conversations first: each time it does, every position means another place.
+    for (let end = findSidebarPosition(snap.nodes); end && Number(end.label) < 0.999 && walk.movesLeft > 0; ) {
+      walk.movesLeft -= 1
+      snap = await this.moveSidebar(end, 1)
+      end = findSidebarPosition(snap.nodes)
+    }
+    snap = snap.ok ? await this.moveSidebarToTop(snap.nodes) : snap
+
+    const wanted = normalizeSidebarTitle(title)
+    let at: number | null = null
+    let count = 0
+    let firstNew = 0
+    while (snap.ok) {
+      const rows = readTitles(listSidebarButtons(snap.nodes)).slice(firstNew)
+      if (at === null && rows.includes(wanted)) at = walk.at
+      count += rows.filter((row) => row === wanted).length
+      const next = await this.moveSidebarDown(snap.nodes, walk)
+      snap = next.snap
+      if (!next.shared) break
+      // The answer with most rows in common, so that a row in both views is counted once. Two rows never pass for one:
+      // they would have to be further apart than the rows in common are many, and both together exceed a view.
+      firstNew = next.shared[next.shared.length - 1]
+    }
+    const complete = findSidebarScrollArea(snap.nodes) && (walk.at >= 0.999 || !findSidebarPosition(snap.nodes))
+    snap = snap.ok ? await this.moveSidebarToTop(snap.nodes) : snap
+    if (!snap.ok) return { ...snap, at }
+
+    let error: string | undefined
+    if (count > 1) {
+      error = `侧边栏有 ${count} 条名为「${title}」的对话，无法确定用哪一条；请在 Gemini.app 里只留一条叫这个名字，再重新派发`
+    } else if (!complete) {
+      error = `没能看完整个侧边栏，无法确认名为「${title}」的对话只有一条，没有操作任何对话`
+    }
+    return { ok: !error, nodes: snap.nodes, at, error }
+  }
+
+  /** Shows the conversation of a "Bridge Slot N" for the first message of a task. */
+  private async showSlotConversation(title: string): Promise<WindowRead> {
+    const found = await this.findSlotRow(title)
+    if (!found.ok) return found
+    if (found.at === null) return { ok: false, nodes: found.nodes, error: slotConversationMissing(title) }
+
+    let snap: WindowRead = found
+    const position = findSidebarPosition(snap.nodes)
+    if (position && found.at > 0) snap = await this.moveSidebar(position, found.at)
+    const row = findSidebarConversationButton(snap.nodes, title)
+    // The result is not used: clicking a row marked 准备就绪 reports a failure although it opens.
+    if (row && !row.selected) await this.computer.click(APP_NAME, row.index)
+    for (let wait = 0; wait < 5 && snap.ok && !isSlotConversationSelected(snap.nodes, title); wait++) {
+      await this.sleep(400)
+      snap = await this.ensureSnapshot()
+    }
+    if (!snap.ok) return snap
+    const shown = isSlotConversationSelected(snap.nodes, title)
+    snap = await this.moveSidebarToTop(snap.nodes)
+    return snap.ok && !shown ? { ok: false, nodes: snap.nodes, error: `未能确认切换到槽位对话「${title}」` } : snap
+  }
+
   /**
    * Shows the conversation of `taskId`; `ok` means it is on screen. The title only picks the sidebar rows worth
-   * opening, the task folder named in the conversation decides. `taskId` is null for the first message into a
-   * "Bridge Slot N" conversation: that one has nothing but its title, which then has to be unique. With a `mark` the
-   * rows at the top that have it are tried: of those with the title, or of all when no row is known to be the task's.
+   * opening, the task folder named in the conversation decides. With a `mark` the rows at the top that have it are
+   * tried: of those with the title, or of all when no row is known to be the task's.
    */
   private async showConversation(
     title: string | null,
-    taskId: string | null,
+    taskId: string,
     mark: RegExp | null = null,
   ): Promise<ShownConversation> {
     const found = await this.searchConversation(title, taskId, mark)
     // `ask` reads pending approvals off the sidebar without scrolling it, and the latest tasks are at its top.
     const snap = await this.moveSidebarToTop(found.nodes)
     if (!snap.ok) return snap
-    if (found.ok && taskId && !isTaskConversationOpen(snap.nodes, taskId)) {
+    if (found.ok && !isTaskConversationOpen(snap.nodes, taskId)) {
       return { ok: false, nodes: snap.nodes, error: `当前窗口不是任务 ${taskId} 的对话` }
     }
     return { ...found, nodes: snap.nodes }
@@ -623,50 +761,23 @@ export class GeminiAppDriver implements AppDriver {
 
   private async searchConversation(
     title: string | null,
-    taskId: string | null,
+    taskId: string,
     mark: RegExp | null,
   ): Promise<ShownConversation> {
-    const isShown = (nodes: AxNode[]): boolean =>
-      taskId ? isTaskConversationOpen(nodes, taskId) : isSlotConversationSelected(nodes, title)
-    const findCandidates = (nodes: AxNode[]): AxNode[] => {
-      if (!taskId) return findSidebarConversationButtons(nodes, title ?? '')
-      return mark ? findMarkedRows(nodes, title, taskId, mark) : findTaskRows(nodes, title, taskId)
-    }
-
     let snap = await this.ensureSnapshot()
-    if (!snap.ok || isShown(snap.nodes)) return snap
+    if (!snap.ok || isTaskConversationOpen(snap.nodes, taskId)) return snap
 
-    // Make sure sidebar is open if we can't see the list
-    if (!findSidebarScrollArea(snap.nodes)) {
-      const toggle = findSidebarToggleButton(snap.nodes)
-      if (toggle) {
-        await this.computer.click(APP_NAME, toggle.index)
-        await this.sleep(400)
-        snap = await this.ensureSnapshot()
-        if (!snap.ok) return snap
-      }
-    }
-
-    snap = await this.moveSidebarToTop(snap.nodes)
+    snap = await this.startOfSidebar(snap.nodes)
     if (!snap.ok) return snap
 
     // Rows are told apart by their place: scrolling hands the number of one to another.
+    const walk: SidebarWalk = { at: 0, step: 0.1, movesLeft: 20, certain: false }
     let onlyOthers = false
     let undecided = false
     let firstNew = 0
-    let at = 0
-    let step = 0.1
-    let moves = 0
     while (true) {
       for (let place = firstNew; place < listSidebarButtons(snap.nodes).length; place++) {
-        const rows = findCandidates(snap.nodes)
-        if (!taskId && rows.length > 1) {
-          return {
-            ok: false,
-            nodes: snap.nodes,
-            error: `侧边栏有 ${rows.length} 条名为「${title}」的对话，无法确定用哪一条；请在 Gemini.app 里只留一条叫这个名字，再重新派发`,
-          }
-        }
+        const rows = mark ? findMarkedRows(snap.nodes, title, taskId, mark) : findTaskRows(snap.nodes, title, taskId)
         const row = listSidebarButtons(snap.nodes)[place]
         if (!rows.includes(row)) continue
         onlyOthers = true
@@ -680,55 +791,36 @@ export class GeminiAppDriver implements AppDriver {
         for (let wait = 0; wait < 5 && !loaded; wait++) {
           await this.sleep(400)
           snap = await this.ensureSnapshot()
-          if (!snap.ok || isShown(snap.nodes)) return snap
+          if (!snap.ok || isTaskConversationOpen(snap.nodes, taskId)) return snap
           loaded = Boolean(listSidebarButtons(snap.nodes)[place]?.selected) && hasMessages(snap.nodes)
         }
         if (!loaded) undecided = true
-        if (!taskId) {
-          return { ok: false, nodes: snap.nodes, error: `未能确认切换到槽位对话「${title}」` }
-        }
       }
       // Marks are only read at the top, where the latest conversations are.
       if (!title || mark) break
 
-      // Go on by nearly a view. How far that is depends on the number of conversations, so it is measured.
-      const seen = listSidebarButtons(snap.nodes)
-      let connected = false
-      while (!connected && at < 0.999 && moves < 20) {
-        const position = findSidebarPosition(snap.nodes)
-        if (!position) break
-        moves += 1
-        snap = await this.moveSidebar(position, Math.min(1, at + step))
-        if (!snap.ok) return snap
-        const shared = countSharedRows(seen, listSidebarButtons(snap.nodes))
-        // Without two rows in common, some in between may have been passed over.
-        connected = shared.some((count) => count >= 2)
-        if (connected) {
-          // Read, not computed: Gemini adds older conversations when the end comes into view.
-          at = Number(findSidebarPosition(snap.nodes)?.label ?? 1)
-          firstNew = shared[0]
-          if (shared.length === 1) step *= (seen.length - 3) / Math.max(1, seen.length - firstNew)
-        } else {
-          step /= 2
-        }
-      }
-      if (!connected) break
+      const next = await this.moveSidebarDown(snap.nodes, walk)
+      snap = next.snap
+      if (!snap.ok) return snap
+      if (!next.shared) break
+      firstNew = next.shared[0]
     }
 
     let error = `任务 ${taskId} 还没有记下对话标题，在侧边栏顶部也没有找到，没有操作任何对话`
     if (title) {
       error = onlyOthers
         ? `名为「${title}」的对话里没有找到任务 ${taskId}，没有操作任何对话`
-        : `在 Gemini.app 侧边栏未找到槽位对话「${title}」，请先运行 prepare-slots 或手动重建槽位`
+        : slotConversationMissing(title)
     }
     return { ok: false, nodes: snap.nodes, onlyOthers, undecided, error }
   }
 
   async dispatch(input: AppDispatchInput): Promise<AppDispatchOutput> {
     return this.runExclusive(async () => {
-      let snap = input.slot.convTitle || input.isFollowup
-        ? await this.showConversation(input.slot.convTitle, input.isFollowup ? input.taskId : null)
-        : await this.ensureSnapshot()
+      const { convTitle: title } = input.slot
+      let snap: WindowRead
+      if (input.isFollowup) snap = await this.showConversation(title, input.taskId)
+      else snap = title ? await this.showSlotConversation(title) : await this.ensureSnapshot()
       if (!snap.ok) {
         return { ok: false, error: snap.error }
       }
@@ -838,10 +930,47 @@ export class GeminiAppDriver implements AppDriver {
     })
   }
 
+  /**
+   * Whether the task's own row is in view for certain, so that the marks in view speak for it as well. Its title does
+   * not tell: another conversation in view may have the same, while the task's has gone out of view. But rows are
+   * sorted by activity and go at the end, so the task's is still there if the last row known from the poll before was
+   * below it. Once lost, only the conversation itself can tell again.
+   */
+  private isRowInView(nodes: AxNode[], taskId: string): boolean {
+    if (findTaskRows(nodes, null, taskId).length > 0) return true
+    const before = this.lastRow.get(taskId)
+    if (!before || !isSidebarAtTop(nodes)) return false
+    const titles = readTitles(listSidebarButtons(nodes))
+    const own = before.titles[before.place]
+    const last = titles.filter((title) => before.titles.includes(title)).at(-1)
+    const inView =
+      (titles.includes(own) || own.includes(UNNAMED_TASK_ROW)) &&
+      last !== undefined &&
+      before.titles.indexOf(last) > before.place
+    if (!inView) this.lastRow.set(taskId, null)
+    return inView
+  }
+
+  private noteRow(nodes: AxNode[], taskId: string, row: AxNode | undefined): void {
+    const rows = listSidebarButtons(nodes)
+    if (row) this.lastRow.set(taskId, { titles: readTitles(rows), place: rows.indexOf(row) })
+  }
+
+  /** While the same rows wait, the task's comes at the same rank among those with its title, wherever it has moved. */
+  private followRow(nodes: AxNode[], taskId: string): void {
+    const before = this.lastRow.get(taskId)
+    if (!before || !this.isRowInView(nodes, taskId)) return
+    const title = before.titles[before.place]
+    const rank = before.titles.slice(0, before.place).filter((t) => t === title).length
+    const same = listSidebarButtons(nodes).filter((n) => normalizeSidebarTitle(n.label) === title)
+    this.noteRow(nodes, taskId, same[rank])
+  }
+
   async poll(
     slot: SlotRecord,
     permission: PermissionLevel,
     projectDir?: string | null,
+    lookInside = false,
   ): Promise<AppPollOutput> {
     return this.runExclusive(async () => {
       const lang = loadConfig(this.stateDir).language
@@ -895,20 +1024,32 @@ export class GeminiAppDriver implements AppDriver {
         const waiting = describeWaiting(nodes, byTitle, taskId)
         return waiting && `${permission} ${waiting}`
       }
+      // The task's row does not wait, if it is there. Otherwise nothing is known, and what was reported stays.
+      const unmarked = (snap: WindowRead) => (this.isRowInView(snap.nodes, taskId) ? notWaiting : lost(snap.error))
 
       let snap: ShownConversation = await this.ensureSnapshot()
       if (!snap.ok) return lost(snap.error)
 
+      if (lookInside && !isTaskConversationOpen(snap.nodes, taskId)) {
+        snap = await this.showConversation(title, taskId, title ? null : BUSY_MARK)
+        if (!snap.ok) return lost(snap.error)
+      }
+
       if (!isTaskConversationOpen(snap.nodes, taskId)) {
         const rows = findTaskRows(snap.nodes, title, taskId)
         const last = this.lastLook.get(taskId)
-        const known = (waiting: string) => (waiting && last?.waiting === waiting ? last.result : null)
         let waiting = readWaiting(snap.nodes)
-        if (known(waiting)?.needsApproval) return known(waiting)!
+        if (waiting && last?.waiting === waiting && last.result) {
+          this.followRow(snap.nodes, taskId)
+          return last.result
+        }
 
         // Under `ask` nothing is pressed, so the window stays where it is as long as the sidebar has the answer.
         if (permission === 'ask' && rows.length === 1 && !rows[0].selected) {
-          if (!waiting) return notWaiting
+          // Before anything is known of it, the only row with the title is taken for the task's.
+          const isNew = !this.lastRow.has(taskId) && slot.status !== 'needs_approval'
+          if (isNew || this.isRowInView(snap.nodes, taskId)) this.noteRow(snap.nodes, taskId, rows[0])
+          if (!waiting) return unmarked(snap)
           // Only the row was read here, so the text must not claim more once the title is known to repeat.
           const rowTitle = title ?? normalizeSidebarTitle(rows[0].label)
           const repeated =
@@ -940,30 +1081,27 @@ export class GeminiAppDriver implements AppDriver {
         }
         // The title is unknown, not in the sidebar or not the only one: open what waits, and that once.
         if (!byTitle || !snap.ok) {
-          // A title that is not in view may have been pushed down, still waiting. Then nothing is known.
-          const inView = rows.length > 0 || (!title && findSidebarScrollArea(snap.nodes) !== null)
-          const none = inView ? notWaiting : lost(snap.error)
-          if (!waiting) return none
-          if (known(waiting)) return known(waiting)!
+          if (!waiting) return unmarked(snap)
+          if (last?.waiting === waiting) return last.result ?? unmarked(snap)
           snap = await this.showConversation(title, taskId, WAITING_MARK)
           if (!snap.ok) {
             // Not a result unless every one of them was seen and the same ones still wait.
             if (!snap.onlyOthers || snap.undecided || readWaiting(snap.nodes) !== waiting) return lost(snap.error)
-            this.lastLook.set(taskId, { waiting, result: none })
-            return none
+            this.lastLook.set(taskId, { waiting, result: null })
+            return unmarked(snap)
           }
         }
       }
 
       const validTitle = readTaskTitle(snap.nodes, taskId)
+      const row = listSidebarButtons(snap.nodes).find((n) => n.selected)
+      const marked = Boolean(row && WAITING_MARK.test(row.label))
+      this.noteRow(snap.nodes, taskId, row)
       this.lastLook.delete(taskId)
-      const remember = (result: AppPollOutput): AppPollOutput => {
+      const remember = (result: AppPollOutput | null): void => {
         // Card and mark do not change in the same instant. Only what both say is kept.
-        const row = listSidebarButtons(snap.nodes).find((n) => n.selected)
-        if (row && WAITING_MARK.test(row.label) === result.needsApproval) {
-          this.lastLook.set(taskId, { waiting: readWaiting(snap.nodes, validTitle ?? title), result })
-        }
-        return result
+        if (!row || marked !== Boolean(result)) return
+        this.lastLook.set(taskId, { waiting: readWaiting(snap.nodes, validTitle ?? title), result })
       }
 
       const confirmation = findDetectedConfirmation(snap.nodes)
@@ -992,24 +1130,27 @@ export class GeminiAppDriver implements AppDriver {
             }
           }
         }
-        return remember({
+        const result: AppPollOutput = {
           reachable: true,
           busy: true,
           needsApproval: true,
           convTitle: validTitle,
           approvalPrompt: confirmation.title,
           approvalReason: decision.reason,
-        })
+        }
+        remember(result)
+        return result
       }
 
+      remember(null)
       const stopBtn = findStopButton(snap.nodes)
-      return remember({
-        reachable: true,
+      return {
+        reachable: !marked,
         busy: Boolean(stopBtn),
         needsApproval: false,
         convTitle: validTitle,
         error: null,
-      })
+      }
     })
   }
 
@@ -1065,12 +1206,10 @@ export class GeminiAppDriver implements AppDriver {
 
   async prepareSlot(slotIndex: number, mountDir: string): Promise<AppPrepareSlotOutput> {
     return this.runExclusive(async () => {
-      const snap = await this.ensureSnapshot()
-      if (!snap.ok) return { ok: false, error: snap.error }
-
       const desiredTitle = `Bridge Slot ${slotIndex}`
-      const existing = findSidebarConversationButton(snap.nodes, desiredTitle)
-      if (existing) {
+      const snap = await this.findSlotRow(desiredTitle)
+      if (!snap.ok) return { ok: false, error: snap.error }
+      if (snap.at !== null) {
         return { ok: true, convTitle: desiredTitle }
       }
 
