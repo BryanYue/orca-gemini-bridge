@@ -6,8 +6,11 @@ import { test } from 'node:test'
 import { runCli } from '../src/cli/gemini-bridge.ts'
 import { createMcpHandler } from '../src/cli/mcp-server.ts'
 import { BridgeOrchestrator } from '../src/core/orchestrator.ts'
-import { loadSlots } from '../src/core/store.ts'
+import { saveConfig } from '../src/core/config.ts'
+import { loadSlots, loadTasks } from '../src/core/store.ts'
 import type { AppDriver, WebDriver } from '../src/drivers/driver.ts'
+import { GeminiAppDriver } from '../src/drivers/gemini-app-driver.ts'
+import { GeminiWebDriver } from '../src/drivers/gemini-web-driver.ts'
 
 test('MCP server supports initialize, tools/list, validation, and non-blocking status while dispatch waits', async () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'gb-mcp-'))
@@ -156,5 +159,222 @@ test('MCP server supports initialize, tools/list, validation, and non-blocking s
     }
   } finally {
     rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+function createRoutingHarness(config: Parameters<typeof saveConfig>[0] = {}) {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'gb-mcp-route-'))
+  const stateDir = path.join(tmp, 'state')
+  const projDir = path.join(tmp, 'proj')
+  mkdirSync(stateDir, { recursive: true })
+  mkdirSync(projDir, { recursive: true })
+  saveConfig(config, stateDir)
+
+  const calls: string[] = []
+  const appDriver: AppDriver = {
+    async dispatch() {
+      calls.push('app.dispatch')
+      return { ok: true, convTitle: 'Bridge Slot 1' }
+    },
+    async poll() {
+      calls.push('app.poll')
+      return { reachable: true, busy: true, needsApproval: false }
+    },
+    async stopTask() {
+      calls.push('app.stopTask')
+      return true
+    },
+    async focusWindow() {
+      calls.push('app.focusWindow')
+      return { ok: true }
+    },
+  }
+  const webDriver: WebDriver = {
+    async dispatch() {
+      calls.push('web.dispatch')
+      return { ok: true, done: true, responseText: 'ok' }
+    },
+    async poll() {
+      calls.push('web.poll')
+      return { reachable: true, busy: false, done: true, responseText: 'ok' }
+    },
+    async stopTask() {
+      calls.push('web.stopTask')
+      return true
+    },
+  }
+
+  // Fake clock: a full slot reports `busy` without a real one-second wait.
+  let fakeNow = 1_000_000
+  const orchestrator = new BridgeOrchestrator({
+    stateDir,
+    appDriver,
+    webDriver,
+    now: () => fakeNow,
+    sleep: async (ms) => {
+      fakeNow += ms
+    },
+  })
+  const handle = createMcpHandler({
+    orchestrator,
+    stateDir,
+    spawnPoller: () => {
+      calls.push('spawnPoller')
+      return process.pid
+    },
+  })
+
+  return {
+    projDir,
+    stateDir,
+    dispatch: (args: Record<string, unknown>) =>
+      handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'dispatch', arguments: { brief: '# 路由校验', background: true, ...args } },
+      }),
+    sideEffects: () => ({
+      tasks: loadTasks(stateDir).length,
+      heldSlots: loadSlots(stateDir).filter((s) => s.currentTaskId).length,
+      calls: [...calls],
+    }),
+    cleanup: () => rmSync(tmp, { recursive: true, force: true }),
+  }
+}
+
+type DispatchResponse = Awaited<ReturnType<ReturnType<typeof createRoutingHarness>['dispatch']>>
+
+function outcomeOf(resp: DispatchResponse): string {
+  if (resp?.error) return `rpc ${resp.error.code}`
+  const text = (resp?.result as { content: { text: string }[] }).content[0].text
+  const failure = /^执行失败 \[(\w+)\]/.exec(text)
+  if (failure) return failure[1]
+  const p = JSON.parse(text) as { target: string; mode: string; status: string; overflowed_from_app: boolean }
+  return `${p.target}/${p.mode}/${p.status}${p.overflowed_from_app ? ' overflowed' : ''}`
+}
+
+const NO_SIDE_EFFECTS = { tasks: 0, heldSlots: 0, calls: [] }
+
+test('MCP dispatch rejects a non-boolean allow_web_fallback before touching any state', async () => {
+  const observed: unknown[] = []
+  const expected: unknown[] = []
+  for (const value of ['false', 'true', 0, 1, '', {}]) {
+    const h = createRoutingHarness()
+    try {
+      const resp = await h.dispatch({ dir: h.projDir, allow_web_fallback: value })
+      observed.push({
+        value,
+        outcome: outcomeOf(resp),
+        namesParam: /allow_web_fallback/.test(resp?.error?.message ?? ''),
+        ...h.sideEffects(),
+      })
+      expected.push({ value, outcome: 'rpc -32602', namesParam: true, ...NO_SIDE_EFFECTS })
+    } finally {
+      h.cleanup()
+    }
+  }
+  assert.deepEqual(observed, expected)
+})
+
+test('MCP dispatch honours boolean, null and omitted allow_web_fallback when App slots are full', async () => {
+  const cases: [label: string, extra: Record<string, unknown>, expected: string][] = [
+    ['true', { allow_web_fallback: true }, 'web/readonly_text/done overflowed'],
+    ['false', { allow_web_fallback: false }, 'busy'],
+    ['null', { allow_web_fallback: null }, 'busy'],
+    ['omitted', {}, 'busy'],
+    ['true with explicit target=app', { allow_web_fallback: true, target: 'app' }, 'busy'],
+  ]
+  const observed: [string, string][] = []
+  for (const [label, extra] of cases) {
+    const h = createRoutingHarness({ maxAppSlots: 1, queueTimeoutSec: 1 })
+    try {
+      assert.equal(outcomeOf(await h.dispatch({ dir: h.projDir })), 'app/workspace/running')
+      observed.push([label, outcomeOf(await h.dispatch({ dir: h.projDir, ...extra }))])
+    } finally {
+      h.cleanup()
+    }
+  }
+  assert.deepEqual(observed, cases.map(([label, , expected]) => [label, expected]))
+})
+
+test('MCP dispatch returns invalid_params for target=app with mode=web_task or readonly_text', async () => {
+  const observed: unknown[] = []
+  const expected: unknown[] = []
+  for (const mode of ['web_task', 'readonly_text']) {
+    for (const withDir of [true, false]) {
+      for (const webEnabled of [true, false]) {
+        const h = createRoutingHarness({ webEnabled })
+        try {
+          const resp = await h.dispatch({ target: 'app', mode, ...(withDir ? { dir: h.projDir } : {}) })
+          const message = resp?.error?.message ?? ''
+          const label = { mode, withDir, webEnabled }
+          observed.push({
+            ...label,
+            outcome: outcomeOf(resp),
+            namesBothParams: message.includes('target=app') && message.includes(`mode=${mode}`),
+            ...h.sideEffects(),
+          })
+          expected.push({ ...label, outcome: 'rpc -32602', namesBothParams: true, ...NO_SIDE_EFFECTS })
+        } finally {
+          h.cleanup()
+        }
+      }
+    }
+  }
+  assert.deepEqual(observed, expected)
+})
+
+test('MCP dispatch still reports missing_dir for target=app without dir', async () => {
+  for (const extra of [{}, { mode: 'workspace' }]) {
+    const h = createRoutingHarness()
+    try {
+      assert.equal(outcomeOf(await h.dispatch({ target: 'app', ...extra })), 'missing_dir')
+      assert.deepEqual(h.sideEffects(), NO_SIDE_EFFECTS)
+    } finally {
+      h.cleanup()
+    }
+  }
+})
+
+test('CLI dispatch returns invalid_params for conflicting target and mode', async (t) => {
+  // runCli builds real drivers, so stub them: a regression must never reach Gemini.
+  // dispatch fails on purpose so that no detached _poll process is ever spawned.
+  const calls: string[] = []
+  const stub = (name: string) => async () => {
+    calls.push(name)
+    return { ok: false, error: 'stubbed driver' }
+  }
+  for (const method of ['dispatch', 'poll', 'stopTask'] as const) {
+    t.mock.method(GeminiAppDriver.prototype, method, stub(`app.${method}`))
+    t.mock.method(GeminiWebDriver.prototype, method, stub(`web.${method}`))
+  }
+
+  const h = createRoutingHarness()
+  const prevStateEnv = process.env.GEMINI_BRIDGE_STATE_DIR
+  process.env.GEMINI_BRIDGE_STATE_DIR = h.stateDir
+  let stderr = ''
+  t.mock.method(process.stderr, 'write', (chunk: string | Uint8Array) => {
+    stderr += String(chunk)
+    return true
+  })
+  try {
+    const observed: [string, number, boolean][] = []
+    for (const mode of ['web_task', 'readonly_text']) {
+      stderr = ''
+      const code = await runCli([
+        'dispatch', '--brief-text', 'x', '--dir', h.projDir, '--target', 'app', '--mode', mode,
+      ])
+      observed.push([mode, code, stderr.includes('[invalid_params]') && stderr.includes(`mode=${mode}`)])
+    }
+    assert.deepEqual(observed, [
+      ['web_task', 2, true],
+      ['readonly_text', 2, true],
+    ])
+    assert.deepEqual({ ...h.sideEffects(), calls }, NO_SIDE_EFFECTS)
+  } finally {
+    if (prevStateEnv === undefined) delete process.env.GEMINI_BRIDGE_STATE_DIR
+    else process.env.GEMINI_BRIDGE_STATE_DIR = prevStateEnv
+    h.cleanup()
   }
 })

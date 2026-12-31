@@ -338,15 +338,47 @@ test('cancel stops task and releases slot', async () => {
   }
 })
 
-test('explicit allowWebFallback=false blocks overflow even for readonly_text app route', () => {
+test('explicit allowWebFallback=false blocks overflow for an auto-routed app task', () => {
   const cfg = { webEnabled: true, webAllowOverflow: true }
-  const route = decideRoute(
-    { target: 'app', projectDir: '/tmp/p', mode: 'readonly_text', allowWebFallback: false },
-    cfg,
-  )
-  assert.ok(route.ok)
+  const route = decideRoute({ projectDir: '/tmp/p', allowWebFallback: false }, cfg)
+  assert.ok(route.ok && route.target === 'app')
   assert.equal(route.allowWebFallback, false)
   assert.equal(canOverflowToWeb(route, cfg), false)
+})
+
+test('decideRoute rejects target=app with an explicit web_task or readonly_text mode', () => {
+  for (const mode of ['web_task', 'readonly_text'] as const) {
+    for (const projectDir of ['/tmp/p', '', null, undefined]) {
+      for (const webEnabled of [true, false]) {
+        for (const language of ['zh', 'en'] as const) {
+          const route = decideRoute(
+            { target: 'app', mode, projectDir, allowWebFallback: true },
+            { webEnabled, webAllowOverflow: true, language },
+          )
+          assert.ok(!route.ok)
+          assert.equal(route.code, 'invalid_params')
+          assert.match(route.reason, /target=app/)
+          assert.match(route.reason, new RegExp(`mode=${mode}`))
+          assert.match(route.reason, /target=web/)
+          assert.equal(/\p{Script=Han}/u.test(route.reason), language === 'zh')
+        }
+      }
+    }
+  }
+})
+
+test('decideRoute keeps missing_dir for target=app without dir and never overflows it to web', () => {
+  const cfg = { webEnabled: true, webAllowOverflow: true }
+  for (const mode of [undefined, 'workspace'] as const) {
+    const noDir = decideRoute({ target: 'app', mode }, cfg)
+    assert.ok(!noDir.ok)
+    assert.equal(noDir.code, 'missing_dir')
+
+    const route = decideRoute({ target: 'app', mode, projectDir: '/tmp/p', allowWebFallback: true }, cfg)
+    assert.ok(route.ok && route.target === 'app' && route.mode === 'workspace')
+    assert.equal(route.allowWebFallback, false)
+    assert.equal(canOverflowToWeb(route, cfg), false)
+  }
 })
 
 test('followup preserves round-1 permission_cap, updates tier on workType change, keeps app slot bound, and blocks concurrent followups', async () => {

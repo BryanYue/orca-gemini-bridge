@@ -46,7 +46,7 @@ export const MCP_TOOLS = [
         mode: {
           type: 'string',
           enum: ['workspace', 'readonly_text', 'web_task'],
-          description: '可选：workspace（读写目录）、readonly_text（网页纯文本对话）或 web_task（网页版云端「任务」模式；网页版未传 mode 且 work_type 为 code/review 时默认自动选 web_task）',
+          description: '可选：workspace（读写目录）、readonly_text（网页纯文本对话）或 web_task（网页版云端「任务」模式；网页版未传 mode 且 work_type 为 code/review 时默认自动选 web_task）。target="app" 只接受 workspace 或不传 mode，传另外两种返回 invalid_params',
         },
         work_type: {
           type: 'string',
@@ -70,7 +70,7 @@ export const MCP_TOOLS = [
         },
         allow_web_fallback: {
           type: 'boolean',
-          description: 'App 槽位满载且任务允许纯文本时是否溢出到网页版',
+          description: '自动路由（target=auto）到 App 的目录任务遇槽位满载时是否溢出到网页版（网页版不接触本地文件）；target="app" 不溢出。只接受布尔值',
           default: false,
         },
         timeout_min: { type: 'number', description: '后台总超时（分钟），默认 45（等待审批不计入）', default: 45 },
@@ -258,6 +258,13 @@ function optionalPermissionCap(args: Record<string, unknown>): PermissionLevel |
   throw new BridgeError('invalid_params', '参数 permission_cap 必须是 ask | safe_auto | full_access')
 }
 
+function optionalAllowWebFallback(args: Record<string, unknown>): boolean {
+  const raw = args.allow_web_fallback
+  if (raw === undefined || raw === null) return false
+  if (typeof raw === 'boolean') return raw
+  throw new BridgeError('invalid_params', '参数 allow_web_fallback 必须是布尔值 true 或 false（不接受字符串或数字）')
+}
+
 function resolveWaitSeconds(args: Record<string, unknown>): number {
   const raw = args.wait_seconds
   if (raw === undefined || raw === null || raw === '') return DEFAULT_WAIT_SECONDS
@@ -333,7 +340,7 @@ export function createMcpHandler(options: McpHandlerOptions) {
       const model = optionalModel(args)
       const effort = optionalEffort(args)
       const permissionCap = optionalPermissionCap(args)
-      const allowWebFallback = Boolean(args.allow_web_fallback ?? false)
+      const allowWebFallback = optionalAllowWebFallback(args)
       const timeoutMin = resolveTimeoutMin(args)
       const waitSeconds = resolveWaitSeconds(args)
       const background = Boolean(args.background ?? false)
