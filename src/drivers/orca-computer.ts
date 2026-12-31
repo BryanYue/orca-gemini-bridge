@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import type { BridgeLanguage } from '../core/i18n.ts'
 import { resolveOrcaBin } from '../core/paths.ts'
+import { reasonText } from '../core/reasons.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -167,7 +169,7 @@ export function parseTreeText(
   return nodes
 }
 
-async function runOrcaComputerJson(args: string[], timeoutMs = 15000): Promise<{
+async function runOrcaComputerJson(args: string[], language: () => BridgeLanguage, timeoutMs = 15000): Promise<{
   ok: boolean
   data?: Record<string, unknown>
   error?: string
@@ -187,7 +189,7 @@ async function runOrcaComputerJson(args: string[], timeoutMs = 15000): Promise<{
       const msg =
         typeof parsed.error === 'string'
           ? parsed.error
-          : parsed.error?.message || parsed.error?.code || 'orca computer 调用失败'
+          : parsed.error?.message || parsed.error?.code || reasonText(language()).orcaComputerFailed
       return { ok: false, error: msg }
     }
     return { ok: true, data: parsed.result ?? {} }
@@ -208,15 +210,25 @@ async function runOrcaComputerJson(args: string[], timeoutMs = 15000): Promise<{
 }
 
 export class OrcaComputerClient implements OrcaComputerRunner {
+  private readonly language: () => BridgeLanguage
+
+  constructor(language: () => BridgeLanguage = () => 'zh') {
+    this.language = language
+  }
+
+  private run(args: string[], timeoutMs?: number): ReturnType<typeof runOrcaComputerJson> {
+    return runOrcaComputerJson(args, this.language, timeoutMs)
+  }
+
   async launchAppBackground(app: string): Promise<{ ok: boolean; delivery?: string; error?: string }> {
-    const res = await runOrcaComputerJson(['launch-app', app])
+    const res = await this.run(['launch-app', app])
     if (!res.ok) return { ok: false, error: res.error }
     const delivery = typeof res.data?.delivery === 'string' ? res.data.delivery : undefined
     return { ok: true, delivery }
   }
 
   async launchAppActivate(app: string): Promise<{ ok: boolean; error?: string }> {
-    const res = await runOrcaComputerJson(['launch-app', app, '--activate'])
+    const res = await this.run(['launch-app', app, '--activate'])
     if (!res.ok) return { ok: false, error: res.error }
     return { ok: true }
   }
@@ -232,7 +244,7 @@ export class OrcaComputerClient implements OrcaComputerRunner {
     if (options?.query) {
       args.push('--query', options.query)
     }
-    const res = await runOrcaComputerJson(args, 20000)
+    const res = await this.run(args, 20000)
     if (!res.ok) return { ok: false, error: res.error }
 
     const snap = (res.data?.snapshot ?? {}) as {
@@ -264,7 +276,7 @@ export class OrcaComputerClient implements OrcaComputerRunner {
   }
 
   async click(app: string, elementIndex: number): Promise<{ ok: boolean; delivery?: string; error?: string }> {
-    const res = await runOrcaComputerJson([
+    const res = await this.run([
       'click',
       '--app',
       app,
@@ -278,7 +290,7 @@ export class OrcaComputerClient implements OrcaComputerRunner {
   }
 
   async setValue(app: string, elementIndex: number, value: string): Promise<{ ok: boolean; error?: string }> {
-    const res = await runOrcaComputerJson([
+    const res = await this.run([
       'set-value',
       '--app',
       app,

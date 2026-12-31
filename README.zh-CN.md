@@ -35,7 +35,8 @@ orca-gemini-bridge doctor
 - 一定先全局安装。`setup-agent` 不能通过 `npx` 运行，因为 npx 的临时目录随时可能被清掉。
 - `all` 会跳过还没有配置文件的工具。想为它新建配置，就点名指定，例如 `--agent codex`。
 - 在 Agent 里开一个新会话，新配置才会生效。
-- 语言设置只影响 `doctor`、`setup-agent` 和路由报错；`--help` 和部分提示始终是中文。
+- 语言设置对命令行、MCP 服务和插件都生效。任务的出错原因按出错当时设置的语言保存，之后切换语言不会跟着变。
+- 切换语言后要在 Agent 里开一个新会话：多数客户端只在连接时读一次 MCP 工具说明。
 
 ## 跑通第一个任务
 
@@ -76,6 +77,11 @@ orca-gemini-bridge status --task-id <task_id> --json
 - `dispatch` 带 `--dir` 又没传 `--mode` 时，走 Gemini.app。加上 `--mode readonly_text` 就改走网页版，网页版只收到任务书，需要的内容要贴进去。
 - App 任务的 `brief.md` 和 `result.md` 放在项目内的 `.gemini-bridge/<task_id>/`。桥接器把这个目录写进 `.git/info/exclude`，不改 `.gitignore`。
 - App 任务结束后，看一下 `git diff`。
+- App 任务结束后，`status`、`wait` 和插件任务卡会说明：任务期间，这个目录所在的 Git 工作区有没有改动（`--json` 和 MCP 返回里是 `workspace_changed`）。桥接器只是事后看一眼，不拦也不撤销任何改动。
+  - 说的是**任务期间**有改动，不是「Gemini 改的」：你自己或别的 Agent 同时在改，也会算进来。想隔开，就给任务单独一个 worktree。
+  - 看不到被 Git 忽略的文件，也不看 `.gemini-bridge/`。比较的是一轮开始和结束两个时刻，中间改了又改回去的可能看不出来。
+  - `null`（界面上不显示任何一句）表示不知道，比如目录不是 Git 仓库、git 失败或超过 10 秒、桥接器没确认 Gemini 已经停下。它不代表没改动。
+  - 取消的任务，要等确认 Gemini 停下后才记下结果，比状态变化晚一点，所以 `wait` 返回时可能还没有，再调一次 `status`。
 
 权限档位决定桥接器替你点哪些 Gemini.app 确认卡：
 
@@ -121,11 +127,11 @@ MCP 服务有四个工具：`dispatch`、`followup`、`status`、`cancel`。`set
 
 它只改自己那一段，并且先检查全部文件再动手：有一个不能安全地改，就一个都不写，打印可手动粘贴的片段。写入出错时全部恢复。第一次改动已有文件前，会在旁边留一份私有备份。`--uninstall` 移除这一段；`~/.agents/skills` 里的共享 Skill 保留。Orca 自己的 profile 不会动。
 
-通过 MCP 调 `dispatch` 和 `followup`，默认等 45 秒，没跑完就返回 `running` 和 `task_id`。需要审批的任务会立即以 `needs_approval` 返回。
+通过 MCP 调 `dispatch` 和 `followup`，默认等 45 秒，没跑完就返回 `running` 和 `task_id`。需要审批的任务会立即以 `needs_approval` 返回。要等结果，调 `status` 时传 `task_id` 和 `wait_seconds`（最多 160），不要反复查询。
 
 ## Orca 插件（可选）
 
-插件在右侧栏提供面板，可以看槽位、进度和结果，还有审批按钮。
+插件在右侧栏提供面板，可以看槽位、进度和结果，还有审批按钮。面板也显示桥接器的资源占用，打开或刷新时采样。
 
 **只装插件不够。** Orca 用 `orca-gemini-bridge-mcp` 启动插件的 MCP 服务，只从 `PATH` 里找，找不到也不会改用旧名，所以还要装上面的 npm 包。缺这个命令时，`doctor` 和面板会给出安装方法，面板上有「复制安装命令」按钮。已经用 `setup-agent` 配过的工具继续用自己的配置，不会出现两份。
 
@@ -133,9 +139,18 @@ MCP 服务有四个工具：`dispatch`、`followup`、`status`、`cancel`。`set
 orca plugin install https://github.com/BryanYue/orca-gemini-bridge
 ```
 
-命令会停在 `approval_required`，列出插件要的权限，并给出带 `--approve` 的重跑命令。插件更新后要重新批准。插件 worker 以 `trusted-worker` 方式运行，拥有你的用户权限；权限清单不是沙箱。
+命令会停在 `approval_required`，列出插件要的权限，并给出带 `--approve` 的重跑命令。更新后的版本如果要得比你批准过的多，要重新批准。插件 worker 以 `trusted-worker` 方式运行，拥有你的用户权限；权限清单不是沙箱。
 
 设置可以用 `orca-gemini-bridge config` 改，也可以在 Orca 设置 → 插件 → Gemini Bridge (Unofficial) 里改，改的是同一份。用命令行改的，设置页要等插件下次启动才显示新值，比如重启 Orca 之后。要在插件启用时改设置页：停用时改的，重新启用后会被现有设置盖掉。
+
+设置页上的说明写得短，其余的在这里：
+
+- **默认权限档位。** 每一档会点哪些确认卡，见[任务会不会改我的文件](#任务会不会改我的文件)。默认是 `ask`；`safe_auto` 和 `full_access` 需要手动开启。`safe_auto` 对读写卡只按工具名判断，对文件夹授权卡只比对目录名。派发时只能降权。
+- **默认模型**（仅网页版）。`fast` 适合日常、提取和单测，`thinking` 适合推理和综合，`pro` 适合深度分析和代码。`helium`、`carbon`、`neon` 是旧别名，仍然接受。`--work-type` 预设见[运行机制](#运行机制)。
+- **模型菜单关键词。** 优先于内置名称匹配，键是 `fast`、`thinking`、`pro`。
+- **槽位。** App 和网页版分开计数，默认合计 10 个。
+- **审批超时。** 等你审批的时间不计入任务超时。
+- **溢出到网页版。** 只对 `--target auto` 生效，`--target app` 不溢出。一边出错时不会自动改走另一边。
 
 Claude Code 和 Codex 装插件就有桥接工具，Antigravity 没有，要单独运行 `orca-gemini-bridge setup-agent --agent antigravity`。
 
@@ -158,8 +173,9 @@ Claude Code 和 Codex 装插件就有桥接工具，Antigravity 没有，要单�
 
 - App 任务有沙箱或只读模式。
 - 取消或超时之后 Gemini 一定停下了。确认不了时，槽位留在 `error`。
-- 报发送失败时 Gemini 一定没收到。见[排查问题](#排查问题)里的 `maybe_sent`。
+- 报发送失败时 Gemini 一定没收到，除非 `retry_safe` 是 `true`。见[排查问题](#排查问题)里的 `maybe_sent`。
 - App 和网页版一边失败时自动改走另一边。
+- 发给 Gemini 的内容全部用你设置的语言。桥接器附加的那几句说明一直是中文。网页版会让 Gemini 用任务书的语言回答；Gemini.app 没有这句要求，在意语言就写进任务书。
 
 ## 常用命令
 
@@ -174,6 +190,9 @@ orca-gemini-bridge dispatch --brief task.md --dir /path/to/repo --target app --j
 # 对已结束的任务追问
 orca-gemini-bridge followup --task-id <task_id> --text "再比较一下边界情况" --json
 
+# 等任务做完，或等到需要你处理
+orca-gemini-bridge wait --task-id <task_id> --json
+
 # 查看和清理
 orca-gemini-bridge status --json
 orca-gemini-bridge status --all --json
@@ -185,18 +204,41 @@ orca-gemini-bridge prune --dry-run --json
 orca-gemini-bridge --version
 ```
 
-`dispatch --background` 只省掉投递之后的等待：命令仍要先等到空槽（默认最长 60 秒），把任务书发出去才返回。`--wait-seconds` 默认 120，最大 160。全部参数见 `orca-gemini-bridge --help`。
+`dispatch --background` 只省掉投递之后的等待：命令仍要先等到空槽（默认最长 60 秒），把任务书发出去才返回。`dispatch` 和 `followup` 的 `--wait-seconds` 默认 120，最大 160。全部参数见 `orca-gemini-bridge --help`。
+
+`wait` 的输出和 `status --task-id` 一样，在任务结束或需要审批时返回。不传 `--wait-seconds` 就一直等；它从不取消任务：到时间或按 Ctrl-C，任务照常继续。它只等开始等的那一轮，中途有追问开了新一轮，会以 1 退出。
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | 完成 |
+| 1 | 失败，或命令本身没做成（找不到任务、已开始新一轮） |
+| 2 | 参数错误 |
+| 3 | 在等你审批 |
+| 4 | 已取消 |
+| 124 | 到了 `--wait-seconds`，任务仍在继续 |
+
+任务失败、在等你审批，或取消后没确认 Gemini 已停下时，输出里会说明下一步怎么做。`--json` 和 MCP 返回的任务这时会多一个 `attention` 字段：
+
+| 字段 | 含义 |
+|---|---|
+| `code` | 出了什么事，例如 `needs_login`、`maybe_sent` |
+| `phase` | `before_send`：Gemini 没收到。`sending`：不确定。`after_send`：Gemini 已收到。 |
+| `retry_safe` | `true` 表示再发一次不会在 Gemini 里多出一条，不代表再发一次就会成功。 |
+| `next_steps` | 下一步怎么做，用你设置的语言写。措辞可能会改，不要用程序解析。 |
+
+`dispatch` 或 `followup` 报错而没有返回任务时，`--json` 里也有这个字段；MCP 的报错文字里会列出下一步。
 
 ## 运行机制
 
 - **模式。** `--mode workspace` 通过 Gemini.app 在目录里干活，`readonly_text` 是网页版普通对话，`web_task` 是网页自带的「任务」模式。
 - **路由。** 不带 `--dir` 走网页版。带 `--dir` 走 Gemini.app，除非 `--mode` 是 `readonly_text` 或 `web_task`；`--target app` 不能和这两个模式同时用。App 和网页版不会互相兜底，只有一个例外：自动路由的 `--dir` 任务在没有可用的 App 槽位时（都在忙，或空闲的绑定了别的目录）可以改走网页版，前提是你传了 `--allow-web-fallback`，且溢出设置开着（默认开）。这时网页版只收到任务书。
-- **追问。** 网页版开新对话，带上任务标题和上一轮结果的前 4000 个字符。Gemini.app 在原对话里继续。
+- **追问。** 网页版开新对话，带上任务标题和最近一次回答的前 4000 个字符；上一轮失败、没有回答时，带的是更早那一次的。Gemini.app 在原对话里继续。
 - **模型设置（仅网页版）。** `--model auto|fast|thinking|pro`、`--effort low|medium|high|xhigh`，或用 `--work-type` 预设：`extract`（fast、medium）、`implement`（fast、high）、`code` 和 `review`（pro、xhigh）。`xhigh` 对应页面上的「高」。Gemini.app 忽略这三个参数。账号的模型菜单用的是别的名字时，用 `orca-gemini-bridge config --set-model-keywords "fast=2.5 Flash,pro=2.5 Pro"` 对应上，引号里换成你菜单上的名字（键是 `fast`、`thinking`、`pro`）。
 - **槽位。** 默认 App 5 个、网页版 5 个，各自可设 1–10。
+- **停止网页任务。** 取消或超时后，桥接器会点「停止」，Gemini 弹框再问一次时替你确认，然后看着它停下，最长约 20 秒。没看到它停下，就让标签页留在那条对话上，方便你手动停，槽位留在 `error`，等你释放。这个标签页在 ego lite 里，所在的 Space 按槽位取名，比如 `gemini-bridge-web-1`；还没写完的对话，在别的标签页里打开是空的。关掉标签页停不下 Gemini。
 - **结果。** 网页版回答边生成边写进 `result.md`，保留表格和代码块。
 - **焦点。** 只有你主动要求时（点插件里的「切去 Gemini 审批」），桥接器才把 Gemini.app 切到前台。
-- **Orca 通知。** 只在任务需要审批时发。
+- **Orca 通知。** 任务需要审批、完成或失败时插件会发通知；你自己取消的不发，插件启动时已经结束的任务也不补发。
 - **清理。** Orca 插件运行时每 6 小时清一次：超过 14 天或超出 200 条的已结束任务，连结果目录一起删。没装插件时手动运行 `orca-gemini-bridge prune`。
 
 ```text
@@ -213,9 +255,9 @@ Claude Code / Codex / Antigravity / 终端
 
 ## 排查问题
 
-- **`needs_login`：** 在 ego lite 里重新登录 <https://gemini.google.com/app>，再试。
-- **`maybe_sent`：** 发送中途断了，或没法确认发没发出去。先到 Gemini 里看那条对话，不要直接重派；看完再释放槽位。
-- **槽位一直是 `error`：** 先检查对话，再运行 `orca-gemini-bridge slots --release <slot_id>`，或在面板里释放。
+- **`needs_login`：** 在 ego lite 里重新登录 <https://gemini.google.com/app>。报错里说了没有发给 Gemini，才直接再发一次；没这么说，就先到 Gemini 里找这条任务，因为消息发出后登录也可能失效。
+- **`maybe_sent`：** 发送中途断了，或没法确认发没发出去。先找到那条对话看一眼，不要直接重派；网页版任务先看桥接器自己的标签页（见上面的「停止网页任务」）。看完再释放槽位。
+- **槽位一直是 `error`：** 先确认对话停了，网页版任务也是看那个标签页，再运行 `orca-gemini-bridge slots --release <slot_id>`，或在面板里释放。
 - **`orca computer` 不可用：** 在「系统设置 → 隐私与安全性 → 辅助功能」里给 Orca 授权。
 - **`npm install` 报 `EEXIST`：** 已经有别的包占了 `gemini-bridge` 或 `gemini-bridge-mcp` 这个命令名。用 `npm ls -g` 找出来，不需要就卸掉。
 - **跑的不是想要的那份：** `orca-gemini-bridge doctor` 会显示 `PATH` 里每个命令名指向哪里。

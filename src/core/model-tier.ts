@@ -17,20 +17,6 @@ export type WorkType = (typeof WORK_TYPES)[number]
 export const WEB_MODES = ['chat', 'task'] as const
 export type WebMode = (typeof WEB_MODES)[number]
 
-export const MODEL_LABELS: Record<GeminiModel, string> = {
-  auto: '自动',
-  fast: 'Fast / Flash（轻量/提取）',
-  thinking: 'Thinking（推理/综合）',
-  pro: 'Pro（深度分析/代码）',
-}
-
-export const THINKING_LABELS: Record<ThinkingLevel, string> = {
-  low: '低',
-  medium: '中',
-  high: '高',
-  xhigh: '极高（网页最高档）',
-}
-
 export const WORK_TYPE_PRESETS: Record<WorkType, { model: GeminiModel; thinkingLevel: ThinkingLevel }> = {
   extract: { model: 'fast', thinkingLevel: 'medium' },
   implement: { model: 'fast', thinkingLevel: 'high' },

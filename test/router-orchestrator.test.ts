@@ -1098,14 +1098,19 @@ test('releaseSlot refuses active tasks, pollOnce applies live permission & promp
 
     // Concurrent cancel while dispatch is in flight must NOT resurrect task to running
     let releaseDispatch!: () => void
+    let dispatchCalled!: () => void
     let stopCalledAfterCancel = 0
     const dispatchGate = new Promise<void>((resolve) => {
       releaseDispatch = resolve
+    })
+    const inFlight = new Promise<void>((resolve) => {
+      dispatchCalled = resolve
     })
     const raceOrch = new BridgeOrchestrator({
       stateDir: env.stateDir,
       appDriver: {
         async dispatch() {
+          dispatchCalled()
           await dispatchGate
           return { ok: true, convTitle: 'Race Chat' }
         },
@@ -1132,7 +1137,7 @@ test('releaseSlot refuses active tasks, pollOnce applies live permission & promp
     saveSlots(raceSlots, env.stateDir)
 
     const startPromise = raceOrch.startTask({ briefText: 'race cancel', projectDir: env.projDir, target: 'app' })
-    await new Promise((r) => setTimeout(r, 20))
+    await inFlight
     const queuedTaskId = loadSlots(env.stateDir).find((s) => s.id === 'app-1')!.currentTaskId!
     await raceOrch.cancel(queuedTaskId)
     releaseDispatch()

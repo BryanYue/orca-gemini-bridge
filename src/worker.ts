@@ -3,6 +3,7 @@ import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from '
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { OrcaWorkerApi } from 'orca/worker'
+import { taskAttention } from './core/attention.ts'
 import { INSTALL_COMMAND } from './core/command-check.ts'
 import { isPermissionLevel, loadConfig, readConfig, saveConfig } from './core/config.ts'
 import { runDoctor } from './core/doctor.ts'
@@ -15,11 +16,12 @@ import {
   ensureSlotsLocked,
   hasDeadLeases,
   loadTask,
+  loadTasks,
   pruneHistoryLocked,
   reapDeadLeasesLocked,
 } from './core/store.ts'
 import { collectResourceTelemetry } from './core/telemetry.ts'
-import type { BridgeConfig, BridgeSnapshot, TaskRecord } from './core/types.ts'
+import type { BridgeConfig, BridgeLanguage, BridgeSnapshot, TaskRecord } from './core/types.ts'
 import { GeminiAppDriver } from './drivers/gemini-app-driver.ts'
 import { cleanAppliedModeLabel, GeminiWebDriver } from './drivers/gemini-web-driver.ts'
 import type {
@@ -40,6 +42,8 @@ const DEFAULT_STREAM_CHUNK_BYTES = 36_000
 const MIN_STREAM_CHUNK_BYTES = 4_096
 const MAX_STREAM_CHUNK_BYTES = 64_000
 const MAX_FULL_EXPORT_BYTES = 512 * 1024
+/** Orca refuses a notification with a longer body. */
+const NOTIFICATION_BODY_MAX_CHARS = 1000
 export const PANEL_PREVIEW_MAX_CHARS = 500
 export const PANEL_MAX_TASKS = 25
 
@@ -47,7 +51,9 @@ let activeTimer: ReturnType<typeof setInterval> | null = null
 let activeDisposables: { dispose(): void }[] = []
 let lastPostedFingerprint = ''
 let lastStatusBarJson = ''
-let notifiedApprovals = new Set<string>()
+/** What has been notified, or passed over, since the worker started. Nothing is kept on disk. */
+let notified = new Set<string>()
+let finishedBaselined = false
 let syncing = false
 let lastPruneAt = 0
 let cachedTelemetry: BridgeTelemetryView | null = null
@@ -89,7 +95,7 @@ async function openPluginPanel(
     const parsed = JSON.parse(out.stdout) as { ok?: boolean; error?: { message?: string } }
     if (!parsed?.ok) {
       cachedPluginKey = null
-      return { ok: false, error: parsed?.error?.message || '无法打开面板' }
+      return { ok: false, error: parsed?.error?.message || t(loadConfig().language).workerCannotOpenPanel }
     }
     return { ok: true }
   } catch (err) {
@@ -214,7 +220,7 @@ async function openBotChat(
     )
     const parsed = JSON.parse(out.stdout) as { ok?: boolean; error?: { message?: string } }
     if (!parsed?.ok) {
-      return { ok: false, error: parsed?.error?.message || '无法打开 Bot 会话' }
+      return { ok: false, error: parsed?.error?.message || t(loadConfig().language).workerCannotOpenBotChat }
     }
     return { ok: true }
   } catch (err) {
@@ -313,7 +319,9 @@ export function readFileChunkUtf8(
 export function toTaskView(
   task: TaskRecord,
   botNames?: ReadonlySet<string>,
+  language: BridgeLanguage = 'zh',
 ): BridgeTaskView {
+  const attention = taskAttention(task, language)
   const rawPreview = task.resultPreview ?? ''
   const resultPreview =
     rawPreview.length > PANEL_PREVIEW_MAX_CHARS
@@ -367,8 +375,10 @@ export function toTaskView(
     approvalReason: task.approvalReason,
     error: task.error,
     reason: task.reason,
+    ...(attention ? { attention } : {}),
     overflowedFromApp: task.overflowedFromApp,
     routedReason: task.routedReason,
+    workspaceChanged: task.workspace?.changed ?? null,
   }
 }
 
@@ -394,7 +404,7 @@ export function snapshotToView(
       systemNotifications: snap.config.systemNotifications,
     },
     counts: { ...snap.counts },
-    tasks: snap.tasks.map((task) => toTaskView(task, botNames)),
+    tasks: snap.tasks.map((task) => toTaskView(task, botNames, snap.config.language)),
     slots: snap.slots.map((s) => ({
       id: s.id,
       target: s.target,
@@ -406,7 +416,8 @@ export function snapshotToView(
       currentTaskId: s.currentTaskId,
       lastError: s.lastError,
     })),
-    doctor: snap.doctor
+    // Its sentences are stored as they were written, so in another language it counts as not run yet.
+    doctor: snap.doctor && snap.doctor.language === snap.config.language
       ? {
           checkedAt: snap.doctor.checkedAt,
           ok: snap.doctor.ok,
@@ -500,6 +511,61 @@ async function syncSettingKeyToDisk(orca: OrcaWorkerApi, changed: string): Promi
   }
 }
 
+/** True the first time a key is seen, which is the only time it may be notified. */
+function firstSight(key: string): boolean {
+  if (notified.has(key)) return false
+  notified.add(key)
+  return true
+}
+
+async function showNotification(
+  orca: OrcaWorkerApi,
+  { title, body }: { title: string; body: string },
+): Promise<void> {
+  try {
+    await orca.host.call('notifications.show', {
+      title,
+      body:
+        body.length > NOTIFICATION_BODY_MAX_CHARS
+          ? `${body.slice(0, NOTIFICATION_BODY_MAX_CHARS - 1)}…`
+          : body,
+    })
+  } catch (err) {
+    orca.log(`notifications.show skipped: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
+function finishedNotice(task: TaskRecord, language: BridgeLanguage): { title: string; body: string } {
+  const s = t(language)
+  if (task.status === 'done') {
+    return { title: s.notifyDoneTitle(task.title), body: s.notifyDoneBody }
+  }
+  return { title: s.notifyFailedTitle(task.title), body: task.error ?? s.unknownError }
+}
+
+/**
+ * Reads every record, not the panel's list: that one has room for 25 and, past 60 records, skips old
+ * ids, so a follow-up on an old task drops out of it on finishing. A round is told apart by when it
+ * finished. The first pass after activation only marks what had finished before.
+ */
+async function notifyFinishedTasks(
+  orca: OrcaWorkerApi,
+  config: BridgeStateView['config'],
+): Promise<void> {
+  const announce = finishedBaselined && config.systemNotifications
+  finishedBaselined = true
+  // All are marked before the first await, so an overlapping pass cannot send what this one passes over.
+  const fresh = loadTasks(undefined, 0).filter(
+    (task) =>
+      (task.status === 'done' || task.status === 'failed') &&
+      firstSight(`finished:${task.id}:${task.finishedAt ?? 0}`),
+  )
+  if (!announce) return
+  for (const task of fresh) {
+    await showNotification(orca, finishedNotice(task, config.language ?? 'zh'))
+  }
+}
+
 async function updateStatusBarAndNotifications(
   orca: OrcaWorkerApi,
   view: BridgeStateView,
@@ -544,11 +610,12 @@ async function updateStatusBarAndNotifications(
   const activeApprovalKeys = new Set(
     view.tasks
       .filter((tItem) => tItem.status === 'needs_approval')
-      .map((tItem) => `${tItem.id}:${tItem.approvalRequiredAt ?? 0}`),
+      .map((tItem) => `approval:${tItem.id}:${tItem.approvalRequiredAt ?? 0}`),
   )
-  for (const key of notifiedApprovals) {
-    if (!activeApprovalKeys.has(key)) {
-      notifiedApprovals.delete(key)
+  // Finished keys stay: a follow-up that fails to send puts the previous round back as it was.
+  for (const key of notified) {
+    if (key.startsWith('approval:') && !activeApprovalKeys.has(key)) {
+      notified.delete(key)
     }
   }
 
@@ -556,21 +623,15 @@ async function updateStatusBarAndNotifications(
 
   for (const task of view.tasks) {
     if (task.status !== 'needs_approval') continue
-    const key = `${task.id}:${task.approvalRequiredAt ?? 0}`
-    if (notifiedApprovals.has(key)) continue
-    notifiedApprovals.add(key)
+    if (!firstSight(`approval:${task.id}:${task.approvalRequiredAt ?? 0}`)) continue
     const prompt = task.approvalPrompt ?? s.notifyApprovalFallback
-    try {
-      await orca.host.call('notifications.show', {
-        title: s.notifyApprovalTitle(task.title),
-        body:
-          view.config.approvalTimeoutMin > 0
-            ? s.notifyApprovalWithTimeout(prompt, view.config.approvalTimeoutMin)
-            : s.notifyApprovalNoTimeout(prompt),
-      })
-    } catch (err) {
-      orca.log(`notifications.show skipped: ${err instanceof Error ? err.message : String(err)}`)
-    }
+    await showNotification(orca, {
+      title: s.notifyApprovalTitle(task.title),
+      body:
+        view.config.approvalTimeoutMin > 0
+          ? s.notifyApprovalWithTimeout(prompt, view.config.approvalTimeoutMin)
+          : s.notifyApprovalNoTimeout(prompt),
+    })
   }
 }
 
@@ -694,13 +755,15 @@ export default function activate(orca: OrcaWorkerApi): void {
   ensureStateDirs()
   lastPostedFingerprint = ''
   lastStatusBarJson = ''
-  notifiedApprovals = new Set<string>()
+  notified = new Set<string>()
+  finishedBaselined = false
   activeDisposables = []
   lastPruneAt = 0
   cachedTelemetry = null
 
-  const appDriver = new GeminiAppDriver()
-  const webDriver = new GeminiWebDriver()
+  const language = () => loadConfig().language
+  const appDriver = new GeminiAppDriver({ language })
+  const webDriver = new GeminiWebDriver({ language })
   const orchestrator = new BridgeOrchestrator({ appDriver, webDriver })
 
   const readCurrentView = (forceTelemetry = false): BridgeStateView => {
@@ -723,6 +786,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       orca.panels.post('bridge.stateChanged', view)
       await updateStatusBarAndNotifications(orca, view)
     }
+    // Outside the check above: a task the panel does not list can finish without changing the view.
+    await notifyFinishedTasks(orca, view.config)
     return view
   }
 

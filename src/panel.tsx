@@ -870,6 +870,10 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number, s: UiS
 
         <KeyValue label={s.taskInfoLabel} items={kvItems} />
 
+        {typeof task.workspaceChanged === 'boolean' ? (
+          <Text size="xs">{task.workspaceChanged ? s.workspaceChanged : s.workspaceUnchanged}</Text>
+        ) : null}
+
         {task.status === 'needs_approval' ? (
           <Callout tone="warning" title={s.cardApprovalTitle} icon="warning">
             <Stack gap="xs">
@@ -908,7 +912,12 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number, s: UiS
 
         {task.error ? (
           <Callout tone="danger" title={s.execErrorTitle} icon="error">
-            <Text size="xs">{task.error}</Text>
+            <Stack gap="xs">
+              {task.attention?.next_steps.map((step) => (
+                <Text key={step} size="xs">{step}</Text>
+              ))}
+              <Text muted={Boolean(task.attention)} size="xs">{task.error}</Text>
+            </Stack>
           </Callout>
         ) : null}
 

@@ -1,4 +1,5 @@
 // Shared panel <-> worker contract (zero Node imports so panel.tsx runs safely in Orca UI runtime).
+import type { TaskAttention } from './core/attention.ts'
 import type { BridgeLanguage } from './core/i18n.ts'
 export type { BridgeLanguage }
 export type BridgePermission = 'ask' | 'safe_auto' | 'full_access'
@@ -70,8 +71,12 @@ export interface BridgeTaskView {
   approvalReason: string | null
   error: string | null
   reason: string | null
+  /** Only there when the task needs the user. */
+  attention?: TaskAttention
   overflowedFromApp: boolean
   routedReason: string
+  /** null: not an App task, not ended, or not known. */
+  workspaceChanged: boolean | null
 }
 
 export interface BridgeSlotView {

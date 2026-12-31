@@ -511,9 +511,10 @@ test('buildWebDispatchScript fails cleanly when task mode or send clicks all fai
     return parseEgoJsonResult<{ ok: boolean; maybeSent?: boolean; error?: string }>(logs.join('\n'))
   }
 
+  // No send button, and Enter fails: it was tried, and a failed press does not prove that nothing went out.
   const chatRes = await runScript('chat')
   assert.equal(chatRes?.ok, false)
-  assert.equal(chatRes?.maybeSent, false)
+  assert.equal(chatRes?.maybeSent, true)
 
   const taskRes = await runScript('task')
   assert.equal(taskRes?.ok, false)
@@ -524,11 +525,13 @@ test('buildWebDispatchScript fails cleanly when task mode or send clicks all fai
   assert.equal(maybeSentRes?.ok, false)
   assert.equal(maybeSentRes?.maybeSent, true)
 
-  // Blocking dialog (e.g. Task mode onboarding consent modal) -> ok: false, maybeSent: false
-  const dialogRes = await runScript('chat', { sendFound: true, dialog: true })
-  assert.equal(dialogRes?.ok, false)
-  assert.equal(dialogRes?.maybeSent, false)
-  assert.match(dialogRes?.error ?? '', /对话框/)
+  // Blocking dialog (e.g. Task mode onboarding consent modal): what counts is whether anything was pressed before.
+  for (const sendFound of [true, false]) {
+    const dialogRes = await runScript('chat', { sendFound, dialog: true })
+    assert.equal(dialogRes?.ok, false)
+    assert.equal(dialogRes?.maybeSent, sendFound)
+    assert.match(dialogRes?.error ?? '', /对话框/)
+  }
 })
 
 test('GeminiAppDriver captures newly created sidebar conversation title after unbound dispatch', async () => {
@@ -1670,6 +1673,23 @@ test('new x9f619 UI extracts model-response cleanly without content_copy/edit in
   assert.equal(tier2.text.includes('edit'), false)
 })
 
+test('the page behind an open dialog counts only for the one who asks for it', () => {
+  // Angular marks what is next to its overlay as hidden for as long as a dialog is open.
+  const doc = makeMockDoc([
+    mEl('chat-app', [mEl('main', [mEl('form', [
+      mEl('div', [], { attrs: { role: 'textbox', contenteditable: 'true' } }),
+      mEl('button', [], { attrs: { 'aria-label': '停止回答' } }),
+    ])])], { attrs: { 'aria-hidden': 'true' } }),
+  ])
+  const seen = (options?: object) => {
+    const { composerFound, stopFound, busy } = inspectGeminiWebPage(doc, options)
+    return [composerFound, stopFound, busy]
+  }
+  // A dispatch does not type into a page that has a dialog in front of it.
+  assert.deepEqual(seen(), [false, false, false])
+  assert.deepEqual(seen({ behindDialog: true }), [true, true, true])
+})
+
 test('v0.1.3 hardening: CSP-safe scripts, side-nav exclusion inside main, toolbar stability, and cross-process poll persistence', async () => {
   // 1. Zero eval() in all generated browser scripts
   const dScript = buildWebDispatchScript({ taskSpaceName: 's1', prompt: 'hi', isFollowup: false, webMode: 'task', stagePath: '/tmp/unused/.web-stage.json' })
@@ -1678,7 +1698,8 @@ test('v0.1.3 hardening: CSP-safe scripts, side-nav exclusion inside main, toolba
   assert.equal(dScript.includes('eval('), false)
   assert.equal(pScript.includes('eval('), false)
   assert.equal(sScript.includes('eval('), false)
-  assert.equal(sScript.includes('about:blank'), true)
+  // Leaving the page stops nothing, and takes the Stop button away from the user.
+  assert.equal(/goto|about:blank/.test(sScript), false)
 
   // 2. side-nav inside <main> is completely excluded from baseline and Tier 2 extraction
   const sideNavPre = makeMockDoc([

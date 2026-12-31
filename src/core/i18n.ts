@@ -1,5 +1,7 @@
 // Pure TypeScript i18n module — MUST NOT import any Node built-in modules
 // because it is shared by the browser-like Orca panel sandbox and the Node CLI/worker.
+import type { AttentionCode } from './attention.ts'
+import type { TargetKind } from './types.ts'
 
 export type BridgeLanguage = 'zh' | 'en'
 
@@ -198,11 +200,32 @@ export interface UiStrings {
   unknownError: string
   maybeSentError: (cause: string) => string
   prepareSkippedHeld: (slotId: string) => string
+  /** About the Git working tree while an App task ran. Others may have been writing in it too. */
+  workspaceChanged: string
+  workspaceUnchanged: string
+
+  // `wait`, and `status` with wait_seconds
+  waitNewRound: (resultPath: string) => string
+  waitNeedsTaskId: string
+  waitBadSeconds: (value: string) => string
+  statusWaitNeedsTaskId: string
+  // `message` of a task reply over MCP.
+  mcpTaskRunning: string
+  mcpTaskNeedsApproval: string
+  // Orca refused and gave no reason.
+  workerCannotOpenPanel: string
+  workerCannotOpenBotChat: string
 
   // A missing ego-browser: doctor uses the first two, a task that cannot start it uses all three.
   egoBrowserNotFound: string
   installEgoLite: string
   egoBrowserMissing: string
+
+  // What to do next about a task or an error, see attention.ts. Nothing may parse these or repeat them elsewhere.
+  nextStepsLabel: string
+  /** Opens the steps whenever it is certain that Gemini got nothing. */
+  nothingSent: string
+  nextSteps: Record<AttentionCode, (about: { unsent: boolean } & StepsAbout) => string[]>
 
   // Worker status bar / notifications / messages
   statusBarApproval: (count: number) => string
@@ -213,6 +236,9 @@ export interface UiStrings {
   notifyApprovalFallback: string
   notifyApprovalWithTimeout: (prompt: string, min: number) => string
   notifyApprovalNoTimeout: (prompt: string) => string
+  notifyDoneTitle: (title: string) => string
+  notifyDoneBody: string
+  notifyFailedTitle: (title: string) => string
   workerFallbackHistoryMsg: string
   workerFullExportTooLarge: string
   workerTaskNotFound: (id: string) => string
@@ -238,6 +264,36 @@ export interface UiStrings {
   workerDoctorWarn: string
   workerFocusOk: string
   workerFocusFailed: (err: string) => string
+}
+
+export interface StepsAbout {
+  /** The slot that stays in `error` until the user releases it. */
+  heldSlot?: string | null
+  /** Where the task was going, if that is known. */
+  target?: TargetKind
+  /** What ego lite calls the Space with the tab of a Web task. */
+  space?: string | null
+}
+
+const releaseCommand = (slotId: string) => `\`orca-gemini-bridge slots --release ${slotId}\``
+
+/**
+ * A Web chat that is still being written can be seen only in the tab it was sent from: any other shows an empty one.
+ * So that tab comes first. By now it may be closed, or show what was sent in it since.
+ */
+const WEB_ZH = {
+  tab: (space?: string | null) => (space ? `ego lite 里名为「${space}」的 Space ` : 'ego lite 里桥接器自己的标签页'),
+  stopIt: (space?: string | null) =>
+    `到 ${WEB_ZH.tab(space)}看这条对话停了没有，没停就手动停。标签页关了或换成了别的对话，就等它写完再到 Gemini 里看，写完自然就停了。`,
+  readIt: (space?: string | null) =>
+    `到 ${WEB_ZH.tab(space)}看这条对话，结果以那边为准。标签页关了或换成了别的对话，就等它写完再到 Gemini 里看。`,
+}
+const WEB_EN = {
+  tab: (space?: string | null) => (space ? `the Space "${space}" in ego lite` : "the bridge's own tab in ego lite"),
+  stopIt: (space?: string | null) =>
+    `Look at this conversation in ${WEB_EN.tab(space)}, and stop it there if it is still going. If the tab is closed or shows another one, wait until Gemini has finished before you look in Gemini: by then it has stopped.`,
+  readIt: (space?: string | null) =>
+    `Look at this conversation in ${WEB_EN.tab(space)}: what it shows there is the result. If the tab is closed or shows another one, wait until Gemini has finished before you look in Gemini.`,
 }
 
 const EGO_ZH = { notFound: '未找到 ego-browser', install: '安装并启动 ego lite 浏览器后，登录 https://gemini.google.com/app。' }
@@ -421,9 +477,75 @@ const ZH_STRINGS: UiStrings = {
   maybeSentError: (cause) => `可能已经发出，请先到 Gemini 里看一眼，不要直接重派。原因：${cause}`,
   prepareSkippedHeld: (slotId) =>
     `${slotId}: error，已跳过：不确定 Gemini 是否还在这条对话里运行。请先到 Gemini 里看一眼，确认停下后运行 orca-gemini-bridge slots --release ${slotId}`,
+  workspaceChanged: '任务期间，这个目录的 Git 工作区有改动。',
+  workspaceUnchanged: '任务期间，这个目录的 Git 工作区没有改动。',
+  waitNewRound: (resultPath) =>
+    `这个任务已开始新一轮追问，原来等的那一轮不再跟踪；要跟踪新一轮请重新等待。原来那一轮的结果文件：${resultPath}`,
+  waitNeedsTaskId: 'wait 需要 --task-id',
+  waitBadSeconds: (value) => `非法 wait-seconds: ${value}（需为正数；不传则一直等）`,
+  statusWaitNeedsTaskId: '参数 wait_seconds 需要同时传 task_id',
+  mcpTaskRunning: '任务正在后台执行，请勿重派；稍后调用 status(task_id=...) 获取结果。',
+  mcpTaskNeedsApproval: '任务在 Gemini.app 中等待人工审批，请在 Orca 侧边栏点击「切去 Gemini 审批」处理。',
+  workerCannotOpenPanel: '无法打开面板',
+  workerCannotOpenBotChat: '无法打开 Bot 会话',
   egoBrowserNotFound: EGO_ZH.notFound,
   installEgoLite: EGO_ZH.install,
   egoBrowserMissing: `${EGO_ZH.notFound}。${EGO_ZH.install}再运行 orca-gemini-bridge doctor 查看详情。`,
+
+  nextStepsLabel: '下一步：',
+  nothingSent: '这次没有发给 Gemini。',
+  nextSteps: {
+    approval_needed: () => ['到 Gemini.app 里允许或拒绝，任务会自己接着跑。', '不想继续，就取消这个任务。'],
+    no_ego_browser: () => ['装好并打开 ego lite 浏览器，在里面登录 https://gemini.google.com/app ，再发一次。'],
+    needs_login: ({ unsent }) =>
+      unsent
+        ? ['在 ego lite 里登录 https://gemini.google.com/app ，再发一次。']
+        : [
+            '在 ego lite 里登录 https://gemini.google.com/app 。',
+            '看里面有没有这条任务：有，就在那边看结果；没有，再发一次。',
+          ],
+    not_sent: ({ target }) =>
+      target === 'web'
+        ? [
+            '到 ego lite 里看一下 Gemini 页面：有弹窗就关掉，没加载完就等一下，再发一次。',
+            '还不行就运行 `orca-gemini-bridge doctor --target web`。',
+          ]
+        : ['确认 Gemini.app 已打开并登录，再发一次。', '还不行就运行 `orca-gemini-bridge doctor --target app`。'],
+    maybe_sent: ({ heldSlot, target, space }) => [
+      target === 'web'
+        ? `先到 ${WEB_ZH.tab(space)}看这条任务发出去没有，不要直接重发。`
+        : '先到 Gemini 里看有没有这条任务，不要直接重发。',
+      target === 'app'
+        ? '有，就在那边看结果；没有，再发一次。'
+        : '有，就在那边看结果；没有，过几分钟再到 Gemini 里找一次，还是没有才再发。网页版还没写完的对话，在别的标签页里可能看不到。',
+      ...(heldSlot ? [`看完运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
+    ],
+    timed_out: ({ heldSlot, target, space }) => [
+      target === 'web' ? WEB_ZH.stopIt(space) : '到 Gemini 里看那条对话停了没有，没停就手动停。',
+      ...(heldSlot ? [`然后运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
+      '已有的内容在 result.md。要接着做就追问这个任务，不要重新派发。',
+    ],
+    tracking_lost: ({ heldSlot, target, space }) => [
+      'Gemini 可能还在做。',
+      target === 'web' ? WEB_ZH.readIt(space) : '到 Gemini 里看这条对话，结果以那边为准。',
+      ...(heldSlot ? [`确认停下后运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
+    ],
+    stop_unconfirmed: ({ heldSlot, target, space }) => [
+      target === 'web' ? WEB_ZH.stopIt(space) : '到 Gemini 里看它停了没有，没停就手动停。',
+      ...(heldSlot ? [`然后运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
+    ],
+    busy: ({ heldSlot, target, space }) =>
+      heldSlot
+        ? [
+            target === 'web' ? WEB_ZH.stopIt(space) : '到 Gemini 里看那条对话停了没有，没停就手动停。',
+            `然后运行 ${releaseCommand(heldSlot)}，再追问。`,
+          ]
+        : [
+            '等前面的任务结束，再发一次。',
+            '显示 `error` 的槽位不会自己空出来：先到 Gemini 里看过，再手动释放。',
+          ],
+    rejected: () => ['按错误说明改好，再发一次。'],
+  },
 
   statusBarApproval: (n) => `Gemini 待审批 (${n})`,
   statusBarApprovalTooltip: (n) => `有 ${n} 个任务等待在 Gemini 中确认，点击打开任务面板`,
@@ -433,6 +555,9 @@ const ZH_STRINGS: UiStrings = {
   notifyApprovalFallback: '请切到 Gemini.app 确认操作',
   notifyApprovalWithTimeout: (prompt, min) => `${prompt}（超过 ${min} 分钟将自动中止）`,
   notifyApprovalNoTimeout: (prompt) => `${prompt}（已关闭自动止损，将保留进度等待确认）`,
+  notifyDoneTitle: (title) => `Gemini 任务完成：${title}`,
+  notifyDoneBody: '在 Gemini Bridge 面板查看结果。',
+  notifyFailedTitle: (title) => `Gemini 任务失败：${title}`,
   workerFallbackHistoryMsg: '当前轮尚未写入 result.md，已展示最近一轮历史结果',
   workerFullExportTooLarge: '结果文件超过 512 KB 单次直读上限，请使用分片流式读取或直接打开源文件',
   workerTaskNotFound: (id) => `未找到任务：${id}`,
@@ -452,7 +577,7 @@ const ZH_STRINGS: UiStrings = {
   workerOpenFailed: (err) => `打开结果文件失败：${err}`,
   workerCopyFailed: '复制失败，请手动选中结果路径',
   workerSettingUpdateFailed: (err) => `更新 Orca 设置失败：${err}`,
-  workerOpenPanelFailed: (err) => `未能打开「Gemini 任务」面板：${err}（请确认已打开任意工作区）`,
+  workerOpenPanelFailed: (err) => `未能打开「Gemini Bridge」面板：${err}（请确认已打开任意工作区）`,
   workerOpenPanelSummary: (ab, at, wb, wt, p) =>
     `Gemini Bridge：App ${ab}/${at} · Web ${wb}/${wt} · 待审批 ${p}`,
   workerDoctorOk: '环境自检：网页版或 Gemini.app 至少一个可用（未检查网页登录），各项详情见侧边栏',
@@ -646,9 +771,89 @@ const EN_STRINGS: UiStrings = {
     `This may already have been sent. Check Gemini first, and do not send it again right away. Cause: ${cause}`,
   prepareSkippedHeld: (slotId) =>
     `${slotId}: error, skipped: Gemini may still be running in this conversation. Check Gemini first. Once it has stopped, run orca-gemini-bridge slots --release ${slotId}`,
+  workspaceChanged: 'The Git working tree changed while this task ran.',
+  workspaceUnchanged: 'The Git working tree did not change while this task ran.',
+  waitNewRound: (resultPath) =>
+    `A new follow-up round of this task has started, so the round you were waiting for is no longer followed; wait again to follow the new one. Result file of the earlier round: ${resultPath}`,
+  waitNeedsTaskId: 'wait requires --task-id',
+  waitBadSeconds: (value) => `Invalid wait-seconds: ${value} (must be a positive number; omit it to wait without a limit)`,
+  statusWaitNeedsTaskId: 'wait_seconds requires task_id',
+  mcpTaskRunning: 'The task is running in the background. Do not send it again; call status(task_id=...) later for the result.',
+  mcpTaskNeedsApproval: 'The task is waiting for approval in Gemini.app. Click Open Gemini to Approve in the Orca sidebar.',
+  workerCannotOpenPanel: 'Could not open the panel',
+  workerCannotOpenBotChat: 'Could not open the bot chat',
   egoBrowserNotFound: EGO_EN.notFound,
   installEgoLite: EGO_EN.install,
   egoBrowserMissing: `${EGO_EN.notFound}. ${EGO_EN.install} Run orca-gemini-bridge doctor for details.`,
+
+  nextStepsLabel: 'Next:',
+  nothingSent: 'Nothing reached Gemini this time.',
+  nextSteps: {
+    approval_needed: () => [
+      'Allow or deny it in Gemini.app. The task then goes on by itself.',
+      'To stop here, cancel the task.',
+    ],
+    no_ego_browser: () => [
+      'Install and open ego lite browser, sign in to https://gemini.google.com/app there, then send it again.',
+    ],
+    needs_login: ({ unsent }) =>
+      unsent
+        ? ['Sign in to https://gemini.google.com/app in ego lite, then send it again.']
+        : [
+            'Sign in to https://gemini.google.com/app in ego lite.',
+            'Look for this task there. If you find it, read the result there. If not, send it again.',
+          ],
+    not_sent: ({ target }) =>
+      target === 'web'
+        ? [
+            'Look at the Gemini page in ego lite. Close any dialog, or wait for the page to load, then send it again.',
+            'If it still fails, run `orca-gemini-bridge doctor --target web`.',
+          ]
+        : [
+            'Check that Gemini.app is open and signed in, then send it again.',
+            'If it still fails, run `orca-gemini-bridge doctor --target app`.',
+          ],
+    maybe_sent: ({ heldSlot, target, space }) => [
+      target === 'web'
+        ? `Look for this task in ${WEB_EN.tab(space)} first. Do not send it again right away.`
+        : 'Look for this task in Gemini first. Do not send it again right away.',
+      target === 'app'
+        ? 'If you find it, read the result there. If not, send it again.'
+        : 'If you find it, read the result there. If not, look in Gemini again in a few minutes before you send it again: a Web chat that is still being written may not show in other tabs.',
+      ...(heldSlot ? [`Then run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
+    ],
+    timed_out: ({ heldSlot, target, space }) => [
+      target === 'web'
+        ? WEB_EN.stopIt(space)
+        : 'Check in Gemini whether the conversation has stopped, and stop it there if not.',
+      ...(heldSlot ? [`Then run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
+      'What there is so far is in result.md. To go on, follow up on this task instead of dispatching it again.',
+    ],
+    tracking_lost: ({ heldSlot, target, space }) => [
+      'Gemini may still be working.',
+      target === 'web'
+        ? WEB_EN.readIt(space)
+        : 'Open the conversation in Gemini. What it shows there is the result.',
+      ...(heldSlot ? [`Once it has stopped, run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
+    ],
+    stop_unconfirmed: ({ heldSlot, target, space }) => [
+      target === 'web' ? WEB_EN.stopIt(space) : 'Check in Gemini whether it has stopped, and stop it there if not.',
+      ...(heldSlot ? [`Then run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
+    ],
+    busy: ({ heldSlot, target, space }) =>
+      heldSlot
+        ? [
+            target === 'web'
+              ? WEB_EN.stopIt(space)
+              : 'Check in Gemini whether the conversation has stopped, and stop it there if not.',
+            `Then run ${releaseCommand(heldSlot)} and follow up again.`,
+          ]
+        : [
+            'Wait for the running task to end, then send it again.',
+            'A slot in `error` does not free itself. Check Gemini, then release it.',
+          ],
+    rejected: () => ['Fix what the error says, then send it again.'],
+  },
 
   statusBarApproval: (n) => `Gemini Approval (${n})`,
   statusBarApprovalTooltip: (n) =>
@@ -659,6 +864,9 @@ const EN_STRINGS: UiStrings = {
   notifyApprovalFallback: 'Open Gemini.app to confirm this action',
   notifyApprovalWithTimeout: (prompt, min) => `${prompt} (auto-stops after ${min} min)`,
   notifyApprovalNoTimeout: (prompt) => `${prompt} (timeout disabled; waiting for your action)`,
+  notifyDoneTitle: (title) => `Gemini task finished: ${title}`,
+  notifyDoneBody: 'See the result in the Gemini Bridge panel.',
+  notifyFailedTitle: (title) => `Gemini task failed: ${title}`,
   workerFallbackHistoryMsg: 'Current turn has not written result.md yet; showing previous turn result',
   workerFullExportTooLarge:
     'Result exceeds the 512 KB single-call limit. Use chunked streaming or open the file directly.',
@@ -680,7 +888,7 @@ const EN_STRINGS: UiStrings = {
   workerCopyFailed: 'Copy failed; please select the result path manually',
   workerSettingUpdateFailed: (err) => `Failed to update Orca setting: ${err}`,
   workerOpenPanelFailed: (err) =>
-    `Failed to open "Gemini Tasks" panel: ${err} (ensure a workspace is open)`,
+    `Failed to open the "Gemini Bridge" panel: ${err} (ensure a workspace is open)`,
   workerOpenPanelSummary: (ab, at, wb, wt, p) =>
     `Gemini Bridge: App ${ab}/${at} · Web ${wb}/${wt} · Pending ${p}`,
   workerDoctorOk: 'Environment check: Gemini Web or Gemini.app is usable (web sign-in not checked); see sidebar panel',

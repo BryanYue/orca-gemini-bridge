@@ -16,7 +16,7 @@ async function cancelInVain(env: Env, taskId: string, name: string): Promise<voi
   env.app.onStop = () => {
     env.app.conversation(name).state = 'running'
   }
-  assert.match((await env.orch.cancel(taskId)).error ?? '', /未能确认停止/)
+  assert.match((await env.orch.cancel(taskId)).error ?? '', /未能确认停止|^Could not confirm that/)
   env.app.onStop = null
 }
 

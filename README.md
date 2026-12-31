@@ -35,7 +35,8 @@ orca-gemini-bridge doctor
 - Install globally first. `setup-agent` refuses to run through `npx`, whose temporary directory can disappear.
 - `all` skips a tool that has no config file yet. Name the tool, for example `--agent codex`, to create one.
 - Start a new session in your agent so that it loads the server.
-- The language setting covers `doctor`, `setup-agent` and routing errors; `--help` and some messages stay in Chinese.
+- The language setting covers the command line, the MCP server and the plugin. The reason why a task failed is stored in the language that was set at that moment, and stays in it.
+- After you switch the language, start a new agent session: most clients read the MCP tool descriptions only when they connect.
 
 ## Run your first task
 
@@ -76,6 +77,11 @@ The answer is also saved as a Markdown file, at the `result_path` shown in the o
 - A `dispatch` with `--dir` and no `--mode` goes to Gemini.app. With `--mode readonly_text` it goes to the Web, which gets only your brief, so paste in what it needs.
 - App tasks keep `brief.md` and `result.md` in `.gemini-bridge/<task_id>/` inside the project. The bridge adds that folder to `.git/info/exclude`, not to `.gitignore`.
 - Review `git diff` after an App task.
+- When an App task ends, `status`, `wait` and the plugin card say whether the Git working tree of its directory changed while it ran (`workspace_changed` in `--json` and MCP replies). The bridge only looks; it does not stop or undo anything.
+  - It means changed **while the task ran**, not changed by Gemini: your own edits and other agents' count too. Give a task its own worktree to keep them apart.
+  - Files Git ignores are not looked at, and neither is `.gemini-bridge/`. The start and end of a round are compared, so a change that was undone in between may not show.
+  - `null`, shown as no sentence at all, means not known: for example outside a Git repository, when Git fails or takes over 10 seconds, or when the bridge did not see Gemini stop. It does not mean unchanged.
+  - After a cancel the answer is recorded once Gemini has been seen to stop, a moment after the status changes, so `wait` may return without it. Ask `status` again.
 
 The permission level decides which Gemini.app confirmation cards the bridge clicks for you:
 
@@ -121,11 +127,11 @@ The MCP server has four tools: `dispatch`, `followup`, `status` and `cancel`. `s
 
 It edits only its own entry and checks every file before writing any. If one cannot be edited safely, it writes nothing and prints a snippet to paste. A failed write restores all of them. Before changing an existing file for the first time, it keeps a private copy next to it. `--uninstall` removes the entry; the shared Skill in `~/.agents/skills` stays. Orca's own profiles are never touched.
 
-Over MCP, `dispatch` and `followup` wait 45 seconds by default, then return `running` with a `task_id`. A task that needs approval returns at once as `needs_approval`.
+Over MCP, `dispatch` and `followup` wait 45 seconds by default, then return `running` with a `task_id`. A task that needs approval returns at once as `needs_approval`. To wait for the result, call `status` with `task_id` and `wait_seconds` (at most 160) instead of asking over and over.
 
 ## Orca plugin (optional)
 
-The plugin adds a right-sidebar panel with slots, progress, results and an approval button.
+The plugin adds a right-sidebar panel with slots, progress, results and an approval button. It also shows the bridge's resource use, sampled when you open or refresh it.
 
 **Installing the plugin alone is not enough.** Orca starts the plugin's MCP server as `orca-gemini-bridge-mcp`, looked up on `PATH` with no fallback to the old name, so install the npm package too. If the command is missing, `doctor` and the panel show how to install it, and the panel has a **Copy Install Command** button. If you already ran `setup-agent` for a tool, that tool keeps using its own entry. You will not get two servers.
 
@@ -133,9 +139,18 @@ The plugin adds a right-sidebar panel with slots, progress, results and an appro
 orca plugin install https://github.com/BryanYue/orca-gemini-bridge
 ```
 
-The command stops with `approval_required`, lists the access the plugin asks for, and prints the command to re-run with `--approve`. An update needs approval again. The plugin worker runs as `trusted-worker`, with your user's rights; its capability list is not a sandbox.
+The command stops with `approval_required`, lists the access the plugin asks for, and prints the command to re-run with `--approve`. An update needs approval again if it asks for more than the version you approved. The plugin worker runs as `trusted-worker`, with your user's rights; its capability list is not a sandbox.
 
 Change settings with `orca-gemini-bridge config` or in Orca Settings → Plugins → Gemini Bridge (Unofficial): both change the same settings. The settings page shows a command-line change only after the plugin starts again, for example when you restart Orca. Use the settings page only while the plugin is enabled: what you change there while it is disabled is overwritten by the current settings when you enable it again.
+
+The settings page keeps its explanations short. The rest:
+
+- **Default permission.** What each level clicks is under [Will it change my files?](#will-it-change-my-files). The default is `ask`; `safe_auto` and `full_access` are opt-in. `safe_auto` matches read and edit cards by tool name only, and folder-access cards by folder name only. A dispatch can only lower the level.
+- **Default model** (Web only). `fast` suits everyday work, extraction and unit tests, `thinking` reasoning and synthesis, `pro` deep analysis and code. `helium`, `carbon` and `neon` are accepted as old aliases. The `--work-type` presets are under [How it behaves](#how-it-behaves).
+- **Model menu keywords.** They are tried before the built-in names, with the keys `fast`, `thinking` and `pro`.
+- **Slots.** App and Web are counted separately, so the defaults make 10 slots in all.
+- **Approval timeout.** Time spent waiting for your approval does not count toward the task timeout.
+- **Overflow to the Web.** Only for `--target auto`: `--target app` never overflows. Neither side takes over when the other fails.
 
 Claude Code and Codex get the bridge tools from the plugin, but Antigravity does not: run `orca-gemini-bridge setup-agent --agent antigravity` for it.
 
@@ -158,8 +173,9 @@ Claude Code and Codex get the bridge tools from the plugin, but Antigravity does
 
 - A sandbox or a read-only mode for App tasks.
 - That a cancel or timeout stopped Gemini. When the bridge cannot confirm it, the slot stays in `error`.
-- That a failed send never reached Gemini. See `maybe_sent` under [Troubleshooting](#troubleshooting).
+- That a failed send never reached Gemini, unless `retry_safe` is `true`. See `maybe_sent` under [Troubleshooting](#troubleshooting).
 - Switching between App and Web when one of them fails.
+- That Gemini gets everything in your language. The few sentences the bridge adds to your message are always in Chinese. On the Web they ask Gemini to answer in the language of your brief. For Gemini.app they do not, so name the language in the brief if it matters.
 
 ## Commands
 
@@ -174,6 +190,9 @@ orca-gemini-bridge dispatch --brief task.md --dir /path/to/repo --target app --j
 # Follow up on a finished task
 orca-gemini-bridge followup --task-id <task_id> --text "Compare edge cases" --json
 
+# Wait until a task is done or needs you
+orca-gemini-bridge wait --task-id <task_id> --json
+
 # Look and clean up
 orca-gemini-bridge status --json
 orca-gemini-bridge status --all --json
@@ -185,18 +204,41 @@ orca-gemini-bridge prune --dry-run --json
 orca-gemini-bridge --version
 ```
 
-`dispatch --background` skips only the wait after submission: the command still waits for a free slot (up to 60 seconds by default) and sends the brief before it returns. `--wait-seconds` defaults to 120, at most 160. `orca-gemini-bridge --help` lists every option.
+`dispatch --background` skips only the wait after submission: the command still waits for a free slot (up to 60 seconds by default) and sends the brief before it returns. For `dispatch` and `followup`, `--wait-seconds` defaults to 120, at most 160. `orca-gemini-bridge --help` lists every option.
+
+`wait` prints what `status --task-id` prints and returns when the task ends or needs approval. It has no limit unless you pass `--wait-seconds`, and it never cancels the task: running out of time or pressing Ctrl-C leaves it running. It follows the round that was current when it started; if a follow-up starts another one, it exits 1.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Done |
+| 1 | Failed, or the command itself could not do its job (unknown task, a new round started) |
+| 2 | Invalid parameters |
+| 3 | Waiting for your approval |
+| 4 | Cancelled |
+| 124 | `--wait-seconds` ran out; the task is still going |
+
+When a task fails, waits for your approval, or is cancelled without Gemini confirming that it stopped, the output says what to do next. In `--json` and over MCP the task then has an `attention` field:
+
+| Field | Meaning |
+|---|---|
+| `code` | What happened, for example `needs_login` or `maybe_sent` |
+| `phase` | `before_send`: Gemini did not get the message. `sending`: it is not known. `after_send`: Gemini has it. |
+| `retry_safe` | `true`: sending again will not put the message into Gemini twice. It does not mean that sending again will work. |
+| `next_steps` | What to do, in the language you set. The wording can change, so do not parse it. |
+
+An error of `dispatch` or `followup` that comes without a task has the same field in `--json`. Over MCP, its text lists the next steps.
 
 ## How it behaves
 
 - **Modes.** `--mode workspace` works in a folder through Gemini.app, `readonly_text` is a plain Web chat, and `web_task` is the Web page's own Task mode.
 - **Routing.** Without `--dir`, a task goes to the Web. With `--dir`, it goes to Gemini.app unless `--mode` is `readonly_text` or `web_task`. `--target app` cannot be combined with those two modes. The App and the Web do not back each other up. The one exception: an auto-routed `--dir` task may use the Web when no App slot is available (each one is in use, or the free ones are bound to another directory), if you passed `--allow-web-fallback` and the overflow setting (on by default) is on. It then gets the brief text only.
-- **Follow-ups.** On the Web, a new chat gets the task title and up to 4,000 characters of the previous result. In Gemini.app, the task continues in its own conversation.
+- **Follow-ups.** On the Web, a new chat gets the task title and up to 4,000 characters of the last answer there is, also when the round after it failed. In Gemini.app, the task continues in its own conversation.
 - **Model settings (Web only).** `--model auto|fast|thinking|pro` and `--effort low|medium|high|xhigh`, or a `--work-type` preset: `extract` (fast, medium), `implement` (fast, high), `code` and `review` (pro, xhigh). `xhigh` selects the page's High option. Gemini.app ignores all three. If your account's model menu uses other names, map them with `orca-gemini-bridge config --set-model-keywords "fast=2.5 Flash,pro=2.5 Pro"`, putting in your menu's names (keys: `fast`, `thinking`, `pro`).
 - **Slots.** 5 App and 5 Web by default, 1–10 each.
+- **Stopping a Web task.** After a cancel or a timeout, the bridge presses Stop, confirms when Gemini asks, and watches until Gemini has stopped, which can take up to 20 seconds. If it does not see that, it leaves the tab on the conversation for you to stop it there, and the slot stays in `error` until you release it. That tab is in ego lite, in the Space named after the slot, such as `gemini-bridge-web-1`. A chat that Gemini is still writing opens empty in any other tab. Closing the tab does not stop Gemini.
 - **Results.** Web answers are written to `result.md` as they arrive, keeping tables and code blocks.
 - **Focus.** The bridge brings Gemini.app to the front only when you ask, with **Open Gemini to Approve** in the plugin.
-- **Orca notifications.** Sent only when a task needs approval.
+- **Orca notifications.** The plugin notifies you when a task needs approval, finishes or fails, but not when you cancel it, nor about tasks that had already ended when it started.
 - **Retention.** While the Orca plugin runs, it removes finished tasks older than 14 days or beyond 200, with their result folders, every 6 hours. Without the plugin, run `orca-gemini-bridge prune`.
 
 ```text
@@ -213,9 +255,9 @@ Claude Code / Codex / Antigravity / terminal
 
 ## Troubleshooting
 
-- **`needs_login`:** sign in to <https://gemini.google.com/app> in ego lite, then retry.
-- **`maybe_sent`:** the send was cut off or could not be confirmed. Look at the conversation in Gemini before you dispatch again, then release the slot.
-- **A slot stuck in `error`:** check the conversation, then `orca-gemini-bridge slots --release <slot_id>` or use the panel.
+- **`needs_login`:** sign in to <https://gemini.google.com/app> in ego lite. Send the task again only if the error says that nothing reached Gemini. Otherwise look for it in Gemini first: the login can also be lost after the message was sent.
+- **`maybe_sent`:** the send was cut off or could not be confirmed. Look for the conversation before you dispatch again, for a Web task in the bridge's own tab first (see **Stopping a Web task** above), then release the slot.
+- **A slot stuck in `error`:** check that its conversation has stopped, for a Web task in that same tab, then `orca-gemini-bridge slots --release <slot_id>` or use the panel.
 - **`orca computer` unavailable:** give Orca Accessibility permission in System Settings → Privacy & Security → Accessibility.
 - **`npm install` stops with `EEXIST`:** another package already owns a command named `gemini-bridge` or `gemini-bridge-mcp`. Find it with `npm ls -g` and remove it if you do not need it.
 - **The wrong copy runs:** `orca-gemini-bridge doctor` shows where each command name on `PATH` points.

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { runCli } from '../src/cli/gemini-bridge.ts'
 import { createMcpHandler } from '../src/cli/mcp-server.ts'
-import { saveConfig } from '../src/core/config.ts'
+import { loadConfig, saveConfig } from '../src/core/config.ts'
 import type { BridgeLanguage } from '../src/core/i18n.ts'
 import { BridgeOrchestrator } from '../src/core/orchestrator.ts'
 import { getEventsPath } from '../src/core/paths.ts'
@@ -15,7 +15,8 @@ import { FakeGeminiApp } from './support/fake-gemini-app.ts'
 import { withFakeHome, withStateSandbox } from './support/sandbox.ts'
 import './support/on-macos.ts'
 
-const NO_OUTPUT = 'ego-browser 返回无法解析'
+const NO_OUTPUT = { zh: 'ego-browser 返回无法解析', en: 'The reply of ego-browser could not be read' }
+const configured = () => loadConfig().language
 const maybeSent = (language: BridgeLanguage, cause: string) =>
   language === 'en'
     ? `This may already have been sent. Check Gemini first, and do not send it again right away. Cause: ${cause}`
@@ -24,8 +25,8 @@ const maybeSent = (language: BridgeLanguage, cause: string) =>
 /** The browser script dies without a word, after or before it pressed Send. */
 const cutsIn = (language: BridgeLanguage) =>
   [
-    { cut: 'clicked', reason: 'maybe_sent', error: maybeSent(language, NO_OUTPUT) },
-    { cut: 'before_fill', reason: 'dispatch_failed', error: NO_OUTPUT },
+    { cut: 'clicked', reason: 'maybe_sent', error: maybeSent(language, NO_OUTPUT[language]) },
+    { cut: 'before_fill', reason: 'dispatch_failed', error: NO_OUTPUT[language] },
   ] as const
 
 async function withKilledBrowser(language: BridgeLanguage, cut: string, run: (stateDir: string) => Promise<void>) {
@@ -74,14 +75,14 @@ for (const language of ['zh', 'en'] as const) {
         assert.deepEqual([dispatched.code, sent.reason, sent.error], [1, reason, error])
 
         const followup = await cli('followup', '--task-id', asked, '--text', '再补一条')
-        assert.deepEqual([followup.code, followup.stderr], [1, `${error}\n`])
+        assert.equal(followup.code, 1)
+        assert.ok(followup.stderr.startsWith(`${error}\n`), followup.stderr)
 
         for (const taskId of [id, asked]) {
           const json = JSON.parse((await cli('status', '--task-id', taskId, '--json')).stdout)
           assert.deepEqual([json.reason, json.error], [reason, error])
-          // What was not sent keeps the output it had, which has no error line.
           const text = await cli('status', '--task-id', taskId)
-          assert.equal(text.stdout.includes(error), reason === 'maybe_sent')
+          assert.ok(text.stdout.includes(`\n${error}\n`), text.stdout)
         }
       })
     }
@@ -93,7 +94,7 @@ for (const language of ['zh', 'en'] as const) {
         const orchestrator = new BridgeOrchestrator({
           stateDir,
           appDriver: new GeminiAppDriver({ computer: new FakeGeminiApp(), stateDir }),
-          webDriver: new GeminiWebDriver(),
+          webDriver: new GeminiWebDriver({ language: configured }),
         })
         const handle = createMcpHandler({ orchestrator, stateDir, spawnPoller: () => assert.fail('nothing to poll') })
         const call = async (name: string, args: Record<string, unknown>) => {
@@ -114,10 +115,20 @@ for (const language of ['zh', 'en'] as const) {
   })
 
   test(`Gemini.app, ${language}: the same words as for the web`, async () => {
-    for (const [press, cause] of [
-      [{ ok: false, error: 'timed out' }, '发送点击返回异常：timed out'],
-      [{ ok: true }, '已点击发送，但没有看到输入框清空或停止按钮'],
+    for (const [press, causes] of [
+      [
+        { ok: false, error: 'timed out' },
+        { zh: '发送点击返回异常：timed out', en: 'Pressing Send returned an error: timed out' },
+      ],
+      [
+        { ok: true },
+        {
+          zh: '已点击发送，但没有看到输入框清空或停止按钮',
+          en: 'Send was pressed, but the input box was not cleared and no Stop button appeared',
+        },
+      ],
     ] as const) {
+      const cause = causes[language]
       for (const isFollowup of [false, true]) {
         await withStateSandbox(async (stateDir) => {
           saveConfig({ language, maxAppSlots: 1, maxWebSlots: 1 }, stateDir)
@@ -128,7 +139,7 @@ for (const language of ['zh', 'en'] as const) {
           const orch = new BridgeOrchestrator({
             stateDir,
             sleep: async () => {},
-            appDriver: new GeminiAppDriver({ computer: app, sleep: app.sleep, stateDir }),
+            appDriver: new GeminiAppDriver({ computer: app, sleep: app.sleep, stateDir, language: configured }),
             webDriver: new GeminiWebDriver(),
           })
           const start = () => orch.startTask({ briefText: '任务', projectDir, target: 'app' })

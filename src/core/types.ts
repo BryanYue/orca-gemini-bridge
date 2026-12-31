@@ -110,11 +110,28 @@ export interface TaskRecord {
   error: string | null
   reason: string | null
   maybeSent: boolean
+  /**
+   * Web tasks: the current round failed and it is certain that nothing was pressed. Absent when that is not
+   * certain, and in the records of earlier versions, which could not tell.
+   */
+  notSent?: true
+  /**
+   * The current round ran out of time or was no longer followed, and its slot stays in `error` until the user
+   * releases it. Absent in the records of earlier versions, and where the rest of the record says as much.
+   * false: the round was cancelled and Gemini was seen to stop, so nothing has to be held for it.
+   */
+  slotHeld?: boolean
   workerPid: number | null
   followups: TaskFollowupRecord[]
   resultPreview: string
   overflowedFromApp: boolean
   routedReason: string
+  /**
+   * App tasks: the working tree as it was before the current round was sent, as a hash, and whether it
+   * differed when the round ended. `changed` stays null when that is not known. Set once the message has
+   * gone out, so a send that failed or is still in flight has nothing to compare with.
+   */
+  workspace?: { before: string; changed: boolean | null }
 }
 
 export interface SlotRecord {
@@ -167,6 +184,8 @@ export interface DoctorReport {
   /** Set on a one-sided check, which is never cached. */
   target?: TargetKind
   commands?: CommandInfo[]
+  /** The language its sentences are in. Only in doctor.json, for the panel. */
+  language?: BridgeLanguage
   checkedAt: number
   ok: boolean
   items: DoctorCheckItem[]

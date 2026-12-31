@@ -4,6 +4,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] - Unreleased
+
+### Upgrade notes
+
+- Update the command line and the Orca plugin together, then start new agent sessions: a session that was already open keeps the old MCP server running. Do not run 0.2.0 next to this version. Both use one state directory, and 0.2.0 does not recognize a slot that this version left in `error` with an English reason, so its `prepare-slots` would free the slot while Gemini may still be working.
+- If you used `setup-agent`, run it again after the update. It gave your agent a copy of the Skill, and that copy stays the one of 0.2.0 until you do. See what would change with `orca-gemini-bridge setup-agent --agent all --dry-run`, then run it without `--dry-run`.
+- You should not have to approve the Orca plugin again. This version asks for no access that 0.2.0 did not have, and Orca keeps your approval in that case. We checked this against the update rules in Orca 1.4.329, not with an update in a running Orca. If yours asks, approve it as you did before.
+
+### Added
+
+- Notifications when a task finishes or fails, from the Orca plugin: one per round, under the same setting as the notification for approvals. Tasks you cancel, and tasks that had already ended when the plugin started, are not announced. (#29)
+- `orca-gemini-bridge wait --task-id <id>` waits until a task ends or needs your approval, and its exit code tells you which. Over MCP, `status` does the same with the new optional `wait_seconds`, up to 160 seconds. (#30)
+- What to do next, when a task fails, needs your approval, or was cancelled but may not have stopped. The command line, the MCP replies and the panel list the steps. JSON replies have them in a new optional `attention` field, whose `retry_safe` is `true` only if sending again cannot put the message into Gemini twice. If a Web task may still be going, they name the ego lite Space to look in: a chat that Gemini is still writing opens empty in any other tab. (#31)
+- Whether files changed while a Gemini.app task ran. `status`, `wait` and the plugin card say so for the Git working tree of its directory, and `--json` and MCP replies have `workspace_changed`: `true`, `false`, or `null` for not known. Anyone's changes during the task count, not only Gemini's. Files that Git ignores are not looked at, and nothing is prevented or undone. (#32)
+
+### Changed
+
+- With the language set to `en`, more is in English: the command line and its `--help`, the MCP tool descriptions and errors, the plugin's messages, and the reasons why a task failed or was refused. The plugin's settings and command names show both languages. A reason is stored in the language that was set at that moment and is not translated later. Start a new agent session to see the English tool descriptions. (#33, #35)
+- The reason why a task failed now only says what happened, and the next steps say what to do about it. Some reasons used to give advice that did not fit. Error codes and `reason` values are the same as before. (#35)
+
+### Fixed
+
+- A task that ran out of time, or whose approval did, no longer says that it was stopped when that could not be confirmed. It says that its slot waits for you to release it, and the next steps give the command for that before they suggest a follow-up. The same goes for a task whose background process died and left its slot in `error`, and for a follow-up refused because of such a slot: that one used to tell you to wait for a task that was not running.
+- A Gemini Web task that may have reached Gemini is no longer recorded as not sent. If a dialog opens after Send was pressed, or the press itself fails, it is `maybe_sent`, and its slot stays in `error` until you release it. Most failures recorded by earlier versions do not say whether Send was pressed, so their `retry_safe` is `false`. (#34)
+- If you release a slot and follow up while the bridge is still stopping the round before, the new round keeps the slot and its answer is saved. The slot used to be freed under it, and the answer was lost.
+- Cancelling a Web task that uses Gemini's own Task mode now stops it, and so does its time limit. `code` and `review` tasks use that mode unless you choose another. When Stop is pressed there, Gemini asks whether you really want to cancel. The bridge did not answer, so Gemini wrote on, while the bridge said that the task was stopped and gave its slot to the next one.
+- After a cancel or a timeout, a Web slot is free again only if Gemini was seen to stop. Leaving the page, closing its tab, or a page that could not be read used to count as stopped, but Gemini can go on in all three cases. Now the tab stays on the conversation, so that you can stop it there, and the slot stays in `error` until you release it. A cancel can take up to 20 seconds.
+- If you cancel a Web task while it is being sent and it goes out all the same, the bridge now stops it then. Once Gemini was seen to stop, the slot is free, also if the cancel had said before that it could not tell. Otherwise the slot stays in `error` until you release it. It used to be free while Gemini wrote on.
+- A Web follow-up takes along the last answer there is. After a round that failed without one, for example because you were signed out, it took nothing, and Gemini could not know what you were referring to.
+- `status` and `wait` no longer say that a task is waiting for approval after its approval has timed out. `cancel` on a task that had already ended says so, with its status, instead of saying that it was cancelled now.
+- After you switch the language, the panel no longer shows the last check in the old one. It asks you to run the check again, and does so once after this update.
+
 ## [0.2.0] - 2026-12-31
 
 This is the first release published to npm. It contains everything since 0.1.3. There was no separate 0.1.4 release.
@@ -103,7 +135,8 @@ This is the first release published to npm. It contains everything since 0.1.3. 
 - Releasing a slot is refused while its task is active.
 - Symlinks in the App handoff folder are refused.
 
-[Unreleased]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.1.1...v0.1.2

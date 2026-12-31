@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { saveConfig } from '../src/core/config.ts'
+import { loadConfig, saveConfig } from '../src/core/config.ts'
 import type { BridgeLanguage } from '../src/core/i18n.ts'
 import { BridgeOrchestrator } from '../src/core/orchestrator.ts'
 import { resolveEgoBrowserBin } from '../src/core/paths.ts'
@@ -44,6 +44,8 @@ async function inBridge(language: BridgeLanguage, run: (stateDir: string, home: 
   )
 }
 
+const realWebDriver = () => new GeminiWebDriver({ language: () => loadConfig().language })
+
 const bridge = (stateDir: string, webDriver: GeminiWebDriver) =>
   new BridgeOrchestrator({
     stateDir,
@@ -61,7 +63,7 @@ const request = { briefText: '纯文本任务', target: 'web' } as const
 
 /** A web task that got as far as `done` or `running` while ego-browser was still there. */
 async function sentTask(stateDir: string, done: boolean): Promise<{ id: string; webDriver: GeminiWebDriver }> {
-  const webDriver = new GeminiWebDriver()
+  const webDriver = realWebDriver()
   webDriver.dispatch = async () => ({ ok: true, done, responseText: done ? 'first answer' : undefined })
   const task = await bridge(stateDir, webDriver).startTask(request)
   assert.equal(task.status, done ? 'done' : 'running')
@@ -71,10 +73,10 @@ async function sentTask(stateDir: string, done: boolean): Promise<{ id: string; 
 for (const language of ['zh', 'en'] as const) {
   test(`dispatch without ego-browser fails as not sent and frees the slot (${language})`, async () => {
     await inBridge(language, async (stateDir) => {
-      const task = await bridge(stateDir, new GeminiWebDriver()).startTask(request)
+      const task = await bridge(stateDir, realWebDriver()).startTask(request)
       assert.deepEqual(
-        [task.status, task.reason, task.maybeSent, task.error],
-        ['failed', 'dispatch_failed', false, MISSING[language]],
+        [task.status, task.reason, task.maybeSent, task.notSent, task.error],
+        ['failed', 'dispatch_failed', false, true, MISSING[language]],
       )
       assert.deepEqual(webSlot(stateDir), FREE)
     })
@@ -83,10 +85,10 @@ for (const language of ['zh', 'en'] as const) {
   test(`follow-up without ego-browser fails as not sent and frees the slot (${language})`, async () => {
     await inBridge(language, async (stateDir) => {
       const { id } = await sentTask(stateDir, true)
-      const task = await bridge(stateDir, new GeminiWebDriver()).startFollowup({ taskId: id, text: '再补一条' })
+      const task = await bridge(stateDir, realWebDriver()).startFollowup({ taskId: id, text: '再补一条' })
       assert.deepEqual(
-        [task.status, task.reason, task.maybeSent, task.error],
-        ['failed', 'dispatch_failed', false, MISSING[language]],
+        [task.status, task.reason, task.maybeSent, task.notSent, task.error],
+        ['failed', 'dispatch_failed', false, true, MISSING[language]],
       )
       assert.deepEqual(webSlot(stateDir), FREE)
     })

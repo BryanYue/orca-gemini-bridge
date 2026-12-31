@@ -73,6 +73,8 @@ export interface WebDispatchOutput {
   responseText?: string | null
   done?: boolean
   maybeSent?: boolean
+  /** It is certain that nothing was pressed. A failure with neither this nor `maybeSent` is one nobody can tell. */
+  notSent?: boolean
   error?: string
   needsLogin?: boolean
 }
@@ -87,8 +89,12 @@ export interface WebPollOutput {
   error?: string | null
 }
 
+/** Whether Gemini was seen to stop. `not_sent`: it is not at work, and there is no sign that the round was sent. */
+export type StopOutcome = boolean | 'not_sent'
+
 export interface WebDriver {
   dispatch(input: WebDispatchInput): Promise<WebDispatchOutput>
   poll(slot: SlotRecord, resultPath: string, egoServerName: string): Promise<WebPollOutput>
-  stopTask(slot: SlotRecord, egoServerName: string): Promise<boolean>
+  /** Stops the round of `resultPath`. */
+  stopTask(slot: SlotRecord, egoServerName: string, resultPath: string): Promise<StopOutcome>
 }

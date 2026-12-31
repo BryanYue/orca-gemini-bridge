@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { loadConfig } from '../core/config.ts'
+import type { BridgeLanguage } from '../core/i18n.ts'
 import { withLock } from '../core/lock.ts'
 import { evaluateConfirmationPolicy } from '../core/orchestrator.ts'
+import { reasonText, type ReasonText } from '../core/reasons.ts'
 import { isPinnedAppSlotTitle, loadTasks } from '../core/store.ts'
 import type { PermissionLevel, SlotRecord } from '../core/types.ts'
 import type {
@@ -367,7 +368,10 @@ function isDescendantOf(nodes: AxNode[], candidateIndex: number, ancestorIndex: 
   return false
 }
 
-export function findDetectedConfirmation(nodes: AxNode[]): DetectedConfirmation | null {
+export function findDetectedConfirmation(
+  nodes: AxNode[],
+  language: BridgeLanguage = 'zh',
+): DetectedConfirmation | null {
   const byIdx = new Map<number, AxNode>()
   for (const n of nodes) byIdx.set(n.index, n)
 
@@ -399,7 +403,7 @@ export function findDetectedConfirmation(nodes: AxNode[]): DetectedConfirmation 
         )
         return {
           kind: 'tool_confirmation',
-          title: node.label || node.value || `运行 ${toolName}`,
+          title: node.label || node.value || toolName,
           toolName,
           button: buttons[0],
           denyButton: denyButtons.length === 1 ? denyButtons[0] : null,
@@ -441,7 +445,7 @@ export function findDetectedConfirmation(nodes: AxNode[]): DetectedConfirmation 
         )
         return {
           kind: 'folder_access',
-          title: stripBidiMarks(node.label || node.value || `访问目录 ${folderName}`).trim(),
+          title: stripBidiMarks(node.label || node.value || folderName).trim(),
           toolName: folderName,
           button: buttons[0],
           denyButton: denyButtons.length === 1 ? denyButtons[0] : null,
@@ -482,7 +486,7 @@ export function findDetectedConfirmation(nodes: AxNode[]): DetectedConfirmation 
         )
         return {
           kind: 'backup_continue',
-          title: node.label || '无法完成备份，是否继续',
+          title: node.label || reasonText(language).confirmBackup,
           toolName: 'backup_continue',
           button: buttons[0],
           denyButton: denyButtons.length === 1 ? denyButtons[0] : null,
@@ -545,9 +549,6 @@ interface SidebarWalk {
   certain: boolean
 }
 
-const slotConversationMissing = (title: string): string =>
-  `在 Gemini.app 侧边栏未找到槽位对话「${title}」，请先运行 prepare-slots 或手动重建槽位`
-
 interface ShownConversation extends WindowRead {
   /** Conversations that may be the task's were looked at and none is. */
   onlyOthers?: boolean
@@ -558,6 +559,7 @@ interface ShownConversation extends WindowRead {
 export class GeminiAppDriver implements AppDriver {
   readonly computer: OrcaComputerRunner
   readonly sleep: (ms: number) => Promise<void>
+  private readonly language: () => BridgeLanguage
   private readonly stateDir: string | undefined
   private readonly useFileLock: boolean
   private localQueue: Promise<unknown> = Promise.resolve()
@@ -570,15 +572,22 @@ export class GeminiAppDriver implements AppDriver {
   /** Where the task's own row was among the others at the last poll, by task. Null once it was lost. */
   private readonly lastRow = new Map<string, { titles: string[]; place: number } | null>()
 
+  /** `language` is asked each time there is something to say, so a change of the setting counts at once. */
   constructor(options?: {
     computer?: OrcaComputerRunner
     sleep?: (ms: number) => Promise<void>
     stateDir?: string
+    language?: () => BridgeLanguage
   }) {
-    this.computer = options?.computer ?? new OrcaComputerClient()
+    this.language = options?.language ?? (() => 'zh')
+    this.computer = options?.computer ?? new OrcaComputerClient(this.language)
     this.sleep = options?.sleep ?? defaultSleep
     this.stateDir = options?.stateDir
     this.useFileLock = !options?.computer || options?.stateDir !== undefined
+  }
+
+  private get text(): ReasonText {
+    return reasonText(this.language())
   }
 
   private runExclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -599,13 +608,13 @@ export class GeminiAppDriver implements AppDriver {
     if (!state.ok) {
       const launched = await this.computer.launchAppBackground(APP_NAME)
       if (!launched.ok) {
-        return { ok: false, nodes: [], error: launched.error ?? '无法后台启动 Gemini.app' }
+        return { ok: false, nodes: [], error: launched.error ?? this.text.appNotStarted }
       }
       await this.sleep(1800)
       state = await this.computer.getAppState(APP_NAME)
     }
     if (!state.ok || !state.snapshot) {
-      return { ok: false, nodes: [], error: state.error ?? '无法读取 Gemini.app 界面状态' }
+      return { ok: false, nodes: [], error: state.error ?? this.text.appNotReadable }
     }
     return { ok: true, nodes: state.snapshot.nodes }
   }
@@ -710,9 +719,9 @@ export class GeminiAppDriver implements AppDriver {
 
     let error: string | undefined
     if (count > 1) {
-      error = `侧边栏有 ${count} 条名为「${title}」的对话，无法确定用哪一条；请在 Gemini.app 里只留一条叫这个名字，再重新派发`
+      error = this.text.appTitleRepeated(count, title)
     } else if (!complete) {
-      error = `没能看完整个侧边栏，无法确认名为「${title}」的对话只有一条，没有操作任何对话`
+      error = this.text.appSidebarIncomplete(title)
     }
     return { ok: !error, nodes: snap.nodes, at, error }
   }
@@ -721,7 +730,9 @@ export class GeminiAppDriver implements AppDriver {
   private async showSlotConversation(title: string): Promise<WindowRead> {
     const found = await this.findSlotRow(title)
     if (!found.ok) return found
-    if (found.at === null) return { ok: false, nodes: found.nodes, error: slotConversationMissing(title) }
+    if (found.at === null) {
+      return { ok: false, nodes: found.nodes, error: this.text.appSlotConversationMissing(title) }
+    }
 
     let snap: WindowRead = found
     const position = findSidebarPosition(snap.nodes)
@@ -736,7 +747,7 @@ export class GeminiAppDriver implements AppDriver {
     if (!snap.ok) return snap
     const shown = isSlotConversationSelected(snap.nodes, title)
     snap = await this.moveSidebarToTop(snap.nodes)
-    return snap.ok && !shown ? { ok: false, nodes: snap.nodes, error: `未能确认切换到槽位对话「${title}」` } : snap
+    return snap.ok && !shown ? { ok: false, nodes: snap.nodes, error: this.text.appSlotConversationNotShown(title) } : snap
   }
 
   /**
@@ -754,7 +765,7 @@ export class GeminiAppDriver implements AppDriver {
     const snap = await this.moveSidebarToTop(found.nodes)
     if (!snap.ok) return snap
     if (found.ok && !isTaskConversationOpen(snap.nodes, taskId)) {
-      return { ok: false, nodes: snap.nodes, error: `当前窗口不是任务 ${taskId} 的对话` }
+      return { ok: false, nodes: snap.nodes, error: this.text.appOtherConversation(taskId) }
     }
     return { ...found, nodes: snap.nodes }
   }
@@ -806,11 +817,11 @@ export class GeminiAppDriver implements AppDriver {
       firstNew = next.shared[0]
     }
 
-    let error = `任务 ${taskId} 还没有记下对话标题，在侧边栏顶部也没有找到，没有操作任何对话`
+    let error = this.text.appConversationUntitled(taskId)
     if (title) {
       error = onlyOthers
-        ? `名为「${title}」的对话里没有找到任务 ${taskId}，没有操作任何对话`
-        : slotConversationMissing(title)
+        ? this.text.appTaskNotInConversation(title, taskId)
+        : this.text.appSlotConversationMissing(title)
     }
     return { ok: false, nodes: snap.nodes, onlyOthers, undecided, error }
   }
@@ -831,13 +842,13 @@ export class GeminiAppDriver implements AppDriver {
         if (!newChatBtn) {
           return {
             ok: false,
-            error: '未找到「发起新对话」按钮，为防误发到当前私聊已中止派发',
+            error: this.text.appNoNewChatButton,
           }
         }
         if (!newChatBtn.selected) {
           const clickNew = await this.computer.click(APP_NAME, newChatBtn.index)
           if (!clickNew.ok) {
-            return { ok: false, error: clickNew.error ?? '无法在 Gemini.app 发起新对话' }
+            return { ok: false, error: clickNew.error ?? this.text.appNewChatFailed }
           }
           await this.sleep(450)
           snap = await this.ensureSnapshot()
@@ -852,7 +863,7 @@ export class GeminiAppDriver implements AppDriver {
       if (taskBtn && !taskBtn.selected) {
         const clickTask = await this.computer.click(APP_NAME, taskBtn.index)
         if (!clickTask.ok) {
-          return { ok: false, error: clickTask.error ?? '切换 Gemini.app 到任务模式失败' }
+          return { ok: false, error: clickTask.error ?? this.text.appTaskModeFailed }
         }
         await this.sleep(450)
         snap = await this.ensureSnapshot()
@@ -863,12 +874,12 @@ export class GeminiAppDriver implements AppDriver {
 
       const composer = findComposerTextArea(snap.nodes)
       if (!composer) {
-        return { ok: false, error: '未在 Gemini.app 中找到可写入的任务输入框' }
+        return { ok: false, error: this.text.appNoInputBox }
       }
 
       const setRes = await this.computer.setValue(APP_NAME, composer.index, input.prompt)
       if (!setRes.ok) {
-        return { ok: false, error: setRes.error ?? '向 Gemini.app 输入框写入提示词失败' }
+        return { ok: false, error: setRes.error ?? this.text.appPromptNotEntered }
       }
 
       await this.sleep(300)
@@ -879,7 +890,7 @@ export class GeminiAppDriver implements AppDriver {
 
       const sendBtn = findSendButton(afterWrite.nodes)
       if (!sendBtn) {
-        return { ok: false, error: '写入提示词后未找到可用的发送按钮' }
+        return { ok: false, error: this.text.appNoSendButton }
       }
 
       // Single send click ONLY: never double-click to avoid duplicate task execution.
@@ -888,7 +899,7 @@ export class GeminiAppDriver implements AppDriver {
         return {
           ok: false,
           maybeSent: true,
-          error: `发送点击返回异常：${sendClick.error ?? '未知错误'}`,
+          error: this.text.appSendClickFailed(sendClick.error),
         }
       }
 
@@ -915,7 +926,7 @@ export class GeminiAppDriver implements AppDriver {
         return {
           ok: false,
           maybeSent: true,
-          error: '已点击发送，但没有看到输入框清空或停止按钮',
+          error: this.text.appSendUnconfirmed,
         }
       }
 
@@ -973,7 +984,7 @@ export class GeminiAppDriver implements AppDriver {
     lookInside = false,
   ): Promise<AppPollOutput> {
     return this.runExclusive(async () => {
-      const lang = loadConfig(this.stateDir).language
+      const lang = this.language()
       const isEn = lang === 'en'
       const taskId = slot.currentTaskId
       if (!taskId) {
@@ -986,7 +997,7 @@ export class GeminiAppDriver implements AppDriver {
             error: snap.error ?? (isEn ? 'Unable to connect to Gemini.app' : '无法连接 Gemini.app'),
           }
         }
-        const confirmation = findDetectedConfirmation(snap.nodes)
+        const confirmation = findDetectedConfirmation(snap.nodes, lang)
         if (confirmation) {
           return {
             reachable: true,
@@ -1104,7 +1115,7 @@ export class GeminiAppDriver implements AppDriver {
         this.lastLook.set(taskId, { waiting: readWaiting(snap.nodes, validTitle ?? title), result })
       }
 
-      const confirmation = findDetectedConfirmation(snap.nodes)
+      const confirmation = findDetectedConfirmation(snap.nodes, lang)
       if (confirmation) {
         const allowedFolderNames: string[] = []
         const targetDir = (projectDir || slot.mountDir || '').trim().replace(/\/+$/, '')
@@ -1126,7 +1137,7 @@ export class GeminiAppDriver implements AppDriver {
               busy: true,
               needsApproval: false,
               convTitle: validTitle,
-              autoAllowedAction: `${confirmation.title}（${decision.reason}）`,
+              autoAllowedAction: this.text.autoAllowed(confirmation.title, decision.reason),
             }
           }
         }
@@ -1227,8 +1238,7 @@ export class GeminiAppDriver implements AppDriver {
 
       return {
         ok: false,
-        error:
-          `orca computer 不暴露 macOS 顶部菜单与文件夹弹出菜单。请先在 Gemini.app 任务模式中手动挂载「${mountDir}」并将该对话重命名为「${desiredTitle}」，随后再派发任务。`,
+        error: this.text.appSlotNeedsHands(mountDir, desiredTitle),
       }
     })
   }
