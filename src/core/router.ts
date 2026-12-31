@@ -24,7 +24,7 @@ export interface RouteDecision {
 
 export interface RouteError {
   ok: false
-  code: 'missing_dir' | 'web_disabled'
+  code: 'invalid_params' | 'missing_dir' | 'web_disabled'
   reason: string
 }
 
@@ -33,6 +33,27 @@ export function decideRoute(
   config: Pick<BridgeConfig, 'webEnabled' | 'webAllowOverflow'> & { language?: BridgeLanguage },
 ): RouteDecision | RouteError {
   const isEn = config.language === 'en'
+
+  // Only the caller's explicit mode counts: without a dir the derived mode is readonly_text,
+  // and that case must still report missing_dir.
+  if (input.target === 'app' && (input.mode === 'web_task' || input.mode === 'readonly_text')) {
+    const why =
+      input.mode === 'web_task'
+        ? isEn
+          ? 'web_task only runs on Gemini Web'
+          : 'web_task 只在 Gemini 网页版执行'
+        : isEn
+          ? 'Gemini.app can write local files, so read-only cannot be guaranteed'
+          : 'Gemini.app 可写本地文件，无法保证只读'
+    return {
+      ok: false,
+      code: 'invalid_params',
+      reason: isEn
+        ? `Conflicting parameters: target=app cannot be combined with mode=${input.mode} (${why}). Use target=web instead, or keep target=app with dir and either mode=workspace or no mode`
+        : `参数冲突：target=app 与 mode=${input.mode} 不能同时传（${why}）。请改传 target=web；若要用 Gemini.app，请提供 dir，并传 mode=workspace 或不传 mode`,
+    }
+  }
+
   const targetReq = input.target ?? 'auto'
   const hasDir = Boolean(input.projectDir && input.projectDir.trim().length > 0)
   const mode: TaskMode = input.mode ?? (hasDir ? 'workspace' : 'readonly_text')
@@ -75,9 +96,7 @@ export function decideRoute(
       reason: isEn
         ? 'Explicitly routed to Gemini.app (Task mode)'
         : '显式指定 Gemini.app（任务模式）',
-      allowWebFallback: Boolean(
-        input.allowWebFallback && mode === 'readonly_text' && config.webEnabled && config.webAllowOverflow,
-      ),
+      allowWebFallback: false,
     }
   }
 
