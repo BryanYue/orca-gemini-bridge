@@ -4,7 +4,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-Planned as 0.2.0. It contains everything since 0.1.3. There was no separate 0.1.4 release.
+## [0.2.0] - 2026-12-31
+
+This is the first release published to npm. It contains everything since 0.1.3. There was no separate 0.1.4 release.
 
 ### Upgrade notes
 
@@ -25,7 +27,7 @@ Planned as 0.2.0. It contains everything since 0.1.3. There was no separate 0.1.
 - `orca-gemini-bridge setup-agent` registers the MCP server and the Skill with Claude Code, Codex and Antigravity, and prints a snippet for Cursor. It has `--dry-run` and `--uninstall`, keeps a backup, and restores every file if a write fails. `scripts/setup-hosts.mjs` now forwards to it. (#17)
 - `doctor` reports Gemini Web and Gemini.app separately. New: `--target web|app`, `--redact`, and a check of where each command name on `PATH` points. (#16)
 - When the plugin's command is missing, `doctor` and the panel show how to install it, and the panel has a **Copy Install Command** button. (#19)
-- A bug report form, this changelog and a rewritten README.
+- A bug report form, this changelog and a rewritten README. (#20)
 
 ### Changed
 
@@ -37,9 +39,9 @@ Planned as 0.2.0. It contains everything since 0.1.3. There was no separate 0.1.
 - A follow-up runs at the lowest of the current setting, the previous round and the request. To give a task more permission, dispatch a new one. (#10)
 - `prepare-slots` skips slots that are in use, and slots that wait for you to release them because Gemini may still be working. `ok: true` no longer means that every slot was prepared. (#10, #18)
 - An approval timeout frees the App slot only when the stop is confirmed. Otherwise the slot stays in `error`. (#9)
-- If the background process of a task exits before the task has finished, a `Bridge Slot N` or Web slot stays in `error` until you release it. Other App slots are free again.
+- If the background process of a task exits before the task has finished, a `Bridge Slot N` or Web slot stays in `error` until you release it. Other App slots are free again. (#23)
 - Gemini.app conversations are identified by task id, not by title. A new `Bridge Slot N` conversation needs a unique title, or the dispatch fails and sends nothing. (#11)
-- The first message into a `Bridge Slot N` reads the whole sidebar first. The longer the sidebar, the longer this takes: several seconds with many conversations. If it is too long to read to its end (about 900 conversations), the task is refused.
+- The first message into a `Bridge Slot N` reads the whole sidebar first. The longer the sidebar, the longer this takes: several seconds with many conversations. If it is too long to read to its end (about 900 conversations), the task is refused. (#23)
 - Any Gemini.app card with one Allow and one Cancel button that the bridge does not recognize is reported as waiting for approval. No permission level clicks Allow on it. (#12)
 - A cancel reports a stop only after the conversation shows neither a card nor the Stop button. (#12)
 - Off macOS, anything that would use Gemini.app fails with `app_unsupported`, also with `allow_web_fallback`. (#15)
@@ -53,14 +55,14 @@ Planned as 0.2.0. It contains everything since 0.1.3. There was no separate 0.1.
 - The Web driver no longer presses Enter after a successful click on Send, which could send a prompt twice. (#9)
 - A send cut off after it started is reported as `maybe_sent`, and the error text says to check Gemini before you send again. (#9, #11)
 - Saving settings keeps the keys this version does not know. (#10)
-- The Orca plugin no longer overwrites `config.json` with its own settings each time it starts. What you set with `orca-gemini-bridge config`, such as the language or a lower permission level, now stays, and the plugin's settings page follows it.
+- The Orca plugin no longer overwrites `config.json` with its own settings each time it starts. What you set with `orca-gemini-bridge config`, such as the language or a lower permission level, now stays, and the plugin's settings page follows it. (#25)
 - Gemini.app: the sidebar returns to the top after a search, every waiting task reports its approval, and an approval stays reported until it is seen to be given. (#12, #18)
 - Windows directory paths such as `C:\…` and `\\server\share` are accepted. Windows remains experimental and unverified. (#15)
 - A build starts from an empty `dist/`, so output of deleted sources is not packaged. (#14)
-- Gemini.app: after the background process exits unexpectedly, the next task is no longer sent into an old conversation.
-- Gemini.app: a `Bridge Slot N` title is checked for duplicates across the whole sidebar, not only the part on screen. With a duplicate, the task is refused and nothing is sent.
-- Lowering the number of slots keeps a slot that may not have stopped until you release it.
-- Without ego-browser, a Gemini Web task now says to install ego lite and sign in, instead of `spawn ego-browser ENOENT`.
+- Gemini.app: after the background process exits unexpectedly, the next task is no longer sent into an old conversation. (#23)
+- Gemini.app: a `Bridge Slot N` title is checked for duplicates across the whole sidebar, not only the part on screen. With a duplicate, the task is refused and nothing is sent. (#23)
+- Lowering the number of slots keeps a slot that may not have stopped until you release it. (#23)
+- Without ego-browser, a Gemini Web task now says to install ego lite and sign in, instead of `spawn ego-browser ENOENT`. (#22)
 
 ### Internal
 
@@ -101,7 +103,8 @@ Planned as 0.2.0. It contains everything since 0.1.3. There was no separate 0.1.
 - Releasing a slot is refused while its task is active.
 - Symlinks in the App handoff folder are refused.
 
-[Unreleased]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.1.0...v0.1.1
