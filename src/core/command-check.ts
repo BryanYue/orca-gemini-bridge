@@ -12,10 +12,12 @@ export const COMMAND_NAMES = [
 ] as const
 export type CommandName = (typeof COMMAND_NAMES)[number]
 
-/** The plugin manifest still starts the MCP server by this name. */
-export const PLUGIN_MCP_COMMAND: CommandName = 'gemini-bridge-mcp'
+/** The plugin manifest starts the MCP server by this name; test/package.test.ts holds the two together. */
+export const PLUGIN_MCP_COMMAND: CommandName = 'orca-gemini-bridge-mcp'
 
 const OUR_PACKAGE = 'orca-gemini-bridge'
+/** Puts all four commands on PATH. */
+export const INSTALL_COMMAND = `npm install -g ${OUR_PACKAGE}`
 const MAX_SHIM_BYTES = 64 * 1024
 
 export type CommandState =

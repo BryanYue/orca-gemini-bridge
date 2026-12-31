@@ -149,6 +149,7 @@ export interface UiStrings {
   telemetryEmptyDesc: string
   doctorHeading: string
   rerunDoctor: string
+  copyInstallCommand: string
   doctorEmptyTitle: string
   doctorEmptyDesc: string
   safetyCardTitle: string
@@ -179,6 +180,8 @@ export interface UiStrings {
   openResultFailed: (err: string) => string
   copyPathSuccess: (shortPath: string) => string
   copyPathFailed: (err: string) => string
+  copyInstallSuccess: (command: string) => string
+  copyInstallFailed: string
   pruneSuccess: (tasks: number, webDirs: number, appDirs: number, kept: number) => string
   pruneFailed: (err: string) => string
   cancelFailed: (err: string) => string
@@ -356,6 +359,7 @@ const ZH_STRINGS: UiStrings = {
   telemetryEmptyDesc: '点击右上角刷新按钮采样进程内存与磁盘占用。',
   doctorHeading: '环境自检',
   rerunDoctor: '重新检查',
+  copyInstallCommand: '复制安装命令',
   doctorEmptyTitle: '尚未运行体检',
   doctorEmptyDesc: '点击「重新检查」核实 Gemini.app 关联目录、后台驱动权限与槽位状态。',
   safetyCardTitle: '安全策略与默认档位',
@@ -386,6 +390,8 @@ const ZH_STRINGS: UiStrings = {
   openResultFailed: (err) => `打开结果文件失败：${err}`,
   copyPathSuccess: (p) => `已复制结果路径：${p}`,
   copyPathFailed: (err) => `复制路径失败：${err}`,
+  copyInstallSuccess: (command) => `已复制：${command}。请在终端里执行，装好后点「重新检查」。`,
+  copyInstallFailed: '复制失败，请照着自检里的安装命令在终端里手动输入。',
   pruneSuccess: (tasks, webDirs, appDirs, kept) =>
     `已清理过期历史：任务 ${tasks} 条、task-files ${webDirs} 个、项目目录 ${appDirs} 个（保留 ${kept} 条）`,
   pruneFailed: (err) => `清理失败：${err}`,
@@ -573,6 +579,7 @@ const EN_STRINGS: UiStrings = {
   telemetryEmptyDesc: 'Click Refresh to sample process memory and disk usage.',
   doctorHeading: 'Environment Check',
   rerunDoctor: 'Re-run Check',
+  copyInstallCommand: 'Copy Install Command',
   doctorEmptyTitle: 'Not checked yet',
   doctorEmptyDesc: 'Click "Re-run Check" to verify Gemini.app folders, driver access, and slots.',
   safetyCardTitle: 'Safety Policy & Defaults',
@@ -603,6 +610,8 @@ const EN_STRINGS: UiStrings = {
   openResultFailed: (err) => `Failed to open result file: ${err}`,
   copyPathSuccess: (p) => `Copied path: ${p}`,
   copyPathFailed: (err) => `Failed to copy path: ${err}`,
+  copyInstallSuccess: (command) => `Copied: ${command}. Run it in a terminal, then click "Re-run Check".`,
+  copyInstallFailed: 'Copy failed; type the install command shown in the check into a terminal.',
   pruneSuccess: (tasks, webDirs, appDirs, kept) =>
     `Pruned history: ${tasks} tasks, ${webDirs} task-files dirs, ${appDirs} project dirs (${kept} kept)`,
   pruneFailed: (err) => `Prune failed: ${err}`,

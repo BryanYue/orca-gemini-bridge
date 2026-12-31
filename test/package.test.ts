@@ -6,6 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { SERVER_INFO } from '../src/cli/mcp-server.ts'
+import { PLUGIN_MCP_COMMAND } from '../src/core/command-check.ts'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const readJson = (file: string) => JSON.parse(readFileSync(path.join(REPO_ROOT, file), 'utf8'))
@@ -57,6 +58,15 @@ test('package.json offers the package-named bins beside the old names, on the sa
     'orca-gemini-bridge': './bin/gemini-bridge',
     'orca-gemini-bridge-mcp': './bin/gemini-bridge-mcp',
   })
+})
+
+test('the plugin manifest and doctor name one MCP command, and package.json ships it', () => {
+  const [server, ...others] = readJson('orca-plugin.json').contributes.mcpServers
+  assert.deepEqual(others, [])
+  // The unprefixed name belongs to somebody else's npm package.
+  assert.deepEqual(server, { name: 'gemini-bridge', command: 'orca-gemini-bridge-mcp', args: [] })
+  assert.equal(PLUGIN_MCP_COMMAND, server.command)
+  assert.equal(readJson('package.json').bin[server.command], './bin/gemini-bridge-mcp')
 })
 
 test('--version and -v print the package version without state, config or child processes', () => {

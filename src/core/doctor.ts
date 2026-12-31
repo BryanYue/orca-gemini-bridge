@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { type CommandInfo, inspectCommands, PLUGIN_MCP_COMMAND } from './command-check.ts'
+import { type CommandInfo, INSTALL_COMMAND, inspectCommands, PLUGIN_MCP_COMMAND } from './command-check.ts'
 import { loadConfig } from './config.ts'
 import type { BridgeLanguage } from './i18n.ts'
 import { findBinaryInPath, resolveOrcaBin } from './paths.ts'
@@ -369,8 +369,8 @@ function judgeCarrier(
 function checkCommands(commands: CommandInfo[], isEn: boolean): DoctorCheckItem {
   const steps: string[] = []
   const startsIt = isEn
-    ? `The Orca plugin still starts its MCP server as ${PLUGIN_MCP_COMMAND}.`
-    : `Orca 插件目前仍用 ${PLUGIN_MCP_COMMAND} 这个名字启动 MCP。`
+    ? `The Orca plugin starts its MCP server as ${PLUGIN_MCP_COMMAND}.`
+    : `Orca 插件用 ${PLUGIN_MCP_COMMAND} 这个名字启动 MCP。`
   for (const command of commands) {
     const { name, state, packageName, version } = command
     const plugin = name !== PLUGIN_MCP_COMMAND ? '' : isEn ? ` ${startsIt}` : startsIt
@@ -395,8 +395,8 @@ function checkCommands(commands: CommandInfo[], isEn: boolean): DoctorCheckItem 
     } else if (state === 'missing' && name === PLUGIN_MCP_COMMAND) {
       steps.push(
         isEn
-          ? `${name} is not on PATH. ${startsIt} Run node scripts/install.mjs in the project directory.`
-          : `PATH 中没有 ${name}。${startsIt}在项目目录执行 node scripts/install.mjs。`,
+          ? `${name} is not on PATH. Install it: ${INSTALL_COMMAND}`
+          : `PATH 中没有 ${name}，请安装：${INSTALL_COMMAND}`,
       )
     }
     for (const link of command.brokenLinks) {
@@ -449,29 +449,26 @@ export function runDoctor(options?: DoctorOptions): ScopedDoctorReport {
 
   const commands = inspectCommands()
   const pluginCommand = commands.find((command) => command.name === PLUGIN_MCP_COMMAND)!
-  const localMcp = path.join(os.homedir(), '.local', 'bin', 'gemini-bridge-mcp')
-  const mcpBinaryPath = pluginCommand.path ?? (existsSync(localMcp) ? localMcp : null)
   items.push({
     id: 'mcp_binary',
-    label: isEn ? 'gemini-bridge-mcp Binary' : 'gemini-bridge-mcp 可执行入口',
+    label: isEn ? `${PLUGIN_MCP_COMMAND} Binary` : `${PLUGIN_MCP_COMMAND} 可执行入口`,
     // Somebody else's program under this name is not our entry point; `commands` says what to do.
-    status: !mcpBinaryPath ? 'fail' : ['foreign', 'unknown'].includes(pluginCommand.state) ? 'warn' : 'ok',
-    detail: mcpBinaryPath
+    // The panel shows its copy button on 'fail', which means missing and nothing else.
+    status: !pluginCommand.path ? 'fail' : ['foreign', 'unknown'].includes(pluginCommand.state) ? 'warn' : 'ok',
+    detail: pluginCommand.path
       ? isEn
-        ? `Found ${mcpBinaryPath}`
-        : `已检测到 ${mcpBinaryPath}`
+        ? `Found ${pluginCommand.path}`
+        : `已检测到 ${pluginCommand.path}`
       : isEn
-        ? 'gemini-bridge-mcp not found in PATH or ~/.local/bin'
-        : '未在 PATH 或 ~/.local/bin 中找到 gemini-bridge-mcp',
-    steps: mcpBinaryPath
+        ? `The Orca plugin starts its own MCP server with ${PLUGIN_MCP_COMMAND}, which is not on PATH. Without it, Orca sessions you have not set up separately cannot use the Gemini tools.`
+        : `Orca 插件要用 ${PLUGIN_MCP_COMMAND} 启动自己的 MCP，但 PATH 中没有这个命令。缺了它，没有单独配置过的 Orca 会话用不了 Gemini 工具。`,
+    steps: pluginCommand.path
       ? []
       : [
+          isEn ? `Install it: ${INSTALL_COMMAND}` : `安装：${INSTALL_COMMAND}`,
           isEn
-            ? '1. Run in the plugin repo: npm install && npm run build && node scripts/install.mjs'
-            : '1. 在插件目录执行：npm install && npm run build && node scripts/install.mjs',
-          isEn
-            ? '2. Ensure ~/.local/bin is in your PATH'
-            : '2. 确认 ~/.local/bin 已加入 PATH',
+            ? 'Claude Code, Codex and Antigravity are not affected if you already set them up with setup-agent.'
+            : '已经用 setup-agent 单独配置过的 Claude Code、Codex、Antigravity 不受影响。',
         ],
   })
 

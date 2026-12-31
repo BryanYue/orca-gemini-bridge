@@ -413,6 +413,14 @@ async function handleCopyPath(taskId: string): Promise<void> {
   }
 }
 
+async function handleCopyInstallCommand(): Promise<void> {
+  const s = t(getCurrentLang())
+  setFeedback(null)
+  const res = await plugin.request('bridge.copyInstallCommand').catch(() => null)
+  if (res?.ok) setFeedback(s.copyInstallSuccess(res.command), 'success')
+  else setFeedback(s.copyInstallFailed, 'danger')
+}
+
 async function handlePruneHistory(): Promise<void> {
   const s = t(getCurrentLang())
   set(busy, true)
@@ -1481,6 +1489,11 @@ export default function Panel() {
                       {item.steps.map((step, sIdx) => (
                         <Text key={`${item.id}-${sIdx}`} muted size="xs">{step}</Text>
                       ))}
+                      {item.id === 'mcp_binary' && item.status === 'fail' ? (
+                        <Button variant="outline" size="xs" icon="copy" onPress={() => void handleCopyInstallCommand()}>
+                          {s.copyInstallCommand}
+                        </Button>
+                      ) : null}
                     </Stack>
                   </Card>
                 ))}

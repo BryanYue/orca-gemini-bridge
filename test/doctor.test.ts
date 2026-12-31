@@ -254,15 +254,21 @@ test('--redact prints only known-safe fields, in both languages, and saves nothi
         path.join(root, 'state', 'config.json'),
         JSON.stringify({ language, egoServerName: 'zhangwei-ego-instance', note: 'zhang.wei@example.com' }),
       )
-      // A third party's package under the plugin's command name, with a name that identifies someone.
+      // A third party's package under the plugin's command and its old name, with a name that identifies someone.
       const foreign = path.join(root, 'npm', 'node_modules', '@zhangwei', 'acme-private-fork')
       mkdirSync(path.join(foreign, 'bin'), { recursive: true })
       writeFileSync(
         path.join(foreign, 'package.json'),
-        JSON.stringify({ name: '@zhangwei/acme-private-fork', version: '9.9.9-zhangwei', bin: { 'gemini-bridge-mcp': 'bin/x' } }),
+        JSON.stringify({
+          name: '@zhangwei/acme-private-fork',
+          version: '9.9.9-zhangwei',
+          bin: { 'gemini-bridge-mcp': 'bin/x', 'orca-gemini-bridge-mcp': 'bin/x' },
+        }),
       )
       writeFileSync(path.join(foreign, 'bin', 'x'), '')
-      symlinkSync(path.join(foreign, 'bin', 'x'), path.join(root, 'bin', 'gemini-bridge-mcp'))
+      for (const name of ['gemini-bridge-mcp', 'orca-gemini-bridge-mcp']) {
+        symlinkSync(path.join(foreign, 'bin', 'x'), path.join(root, 'bin', name))
+      }
       symlinkSync(path.join(root, '我的 项目', 'gone'), path.join(root, 'bin', 'gemini-bridge'))
 
       const world: World = {
@@ -289,7 +295,9 @@ test('--redact prints only known-safe fields, in both languages, and saves nothi
             const report = JSON.parse(res.stdout)
             assert.equal(report.redacted, true)
             assert.equal(report.platform, 'darwin')
-            assert.equal(report.commands.find((c: { name: string }) => c.name === 'gemini-bridge-mcp').state, 'foreign')
+            for (const name of ['gemini-bridge-mcp', 'orca-gemini-bridge-mcp']) {
+              assert.equal(report.commands.find((c: { name: string }) => c.name === name).state, 'foreign')
+            }
           }
         }
       }
@@ -453,7 +461,42 @@ test('command check: npm shims name their package, injected npm directories are 
   assert.equal(found['gemini-bridge'].state, 'unknown')
 })
 
-test('the commands item warns, and says the plugin still starts gemini-bridge-mcp', () => {
+test('a missing plugin command is reported as such, whatever old name or unreachable copy is around', () => {
+  const link = (dir: string, name: string) => {
+    mkdirSync(dir, { recursive: true })
+    symlinkSync(path.join(REPO_ROOT, 'bin', 'gemini-bridge-mcp'), path.join(dir, name))
+  }
+  const cases: Record<string, (home: string) => void> = {
+    'nothing installed': () => {},
+    'only the old name': (home) => link(path.join(home, 'bin'), 'gemini-bridge-mcp'),
+    // Orca starts the command from PATH, so a copy outside it does not help.
+    'new name off PATH': (home) => link(path.join(home, '.local', 'bin'), 'orca-gemini-bridge-mcp'),
+  }
+  for (const [label, arrange] of Object.entries(cases)) {
+    for (const language of ['zh', 'en'] as const) {
+      const report = inWorld(MAC, ({ home, stateDir }) => {
+        arrange(home)
+        return runDoctor({ stateDir, config: config({ language }) })
+      })
+      const entry = report.items.find((i) => i.id === 'mcp_binary')!
+      const text = [entry.label, entry.detail, ...entry.steps].join('\n')
+      assert.equal(entry.status, 'fail', `${label}: ${text}`)
+      assert.match(entry.detail, language === 'en' ? /The Orca plugin starts its own MCP/ : /Orca 插件.*启动自己的 MCP/)
+      assert.match(text, /npm install -g orca-gemini-bridge$/m)
+      assert.match(text, language === 'en' ? /not affected.*setup-agent/ : /setup-agent.*不受影响/)
+      assert.doesNotMatch(text, /(?<!orca-)gemini-bridge-mcp|install\.mjs/)
+      assert.equal(/[\u4e00-\u9fff]/.test(text), language === 'zh', text)
+
+      const commands = report.items.find((i) => i.id === 'commands')!
+      assert.equal(commands.status, 'warn', label)
+      assert.match(commands.steps.join('\n'), /orca-gemini-bridge-mcp.*npm install -g orca-gemini-bridge\b(?!-)/)
+      // Setting up an agent on its own works without this command, so the check as a whole still passes.
+      assert.equal(report.ok, true, label)
+    }
+  }
+})
+
+test('the commands item warns, and says the plugin starts orca-gemini-bridge-mcp', () => {
   const item = (link: (home: string) => void, language: 'zh' | 'en' = 'zh') =>
     inWorld(MAC, ({ home, stateDir }) => {
       mkdirSync(path.join(home, 'bin'), { recursive: true })
@@ -468,14 +511,14 @@ test('the commands item warns, and says the plugin still starts gemini-bridge-mc
   // Somebody else's program under the plugin's command name is not reported as our entry point.
   const hijacked = inWorld(MAC, ({ home, stateDir }) => {
     mkdirSync(path.join(home, 'bin'), { recursive: true })
-    writeFileSync(path.join(home, 'bin', 'gemini-bridge-mcp'), '#!/bin/sh\n')
+    writeFileSync(path.join(home, 'bin', 'orca-gemini-bridge-mcp'), '#!/bin/sh\n')
     return runDoctor({ stateDir, config: config() }).items.find((i) => i.id === 'mcp_binary')!
   })
   assert.equal(hijacked.status, 'warn', hijacked.detail)
   for (const language of ['zh', 'en'] as const) {
     const none = item(() => {}, language)
     assert.equal(none.status, 'warn')
-    assert.match(none.steps.join('\n'), /gemini-bridge-mcp/)
+    assert.match(none.steps.join('\n'), /orca-gemini-bridge-mcp/)
     assert.doesNotMatch(none.steps.join('\n'), /(npx|npm install( -g)?) gemini-bridge(-mcp)?\b/)
   }
 })
