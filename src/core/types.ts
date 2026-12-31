@@ -95,6 +95,8 @@ export interface TaskRecord {
   appliedModeLabel?: string | null
   caller?: TaskCallerInfo | null
   permissionRequested: PermissionLevel | null
+  /** Followups only: what the previous round ended with. Kept here because every poll recomputes the level. */
+  permissionPreviousRound?: PermissionLevel | null
   permissionEffective: PermissionLevel
   permissionClamped: boolean
   createdAt: number

@@ -35,7 +35,7 @@ Coding Agents (Claude Code / Codex CLI / Antigravity / Terminal)
 - **Dual-carrier routing**
   - Without `--dir`, tasks go to **Gemini Web** (`readonly_text` or `web_task`). The Web never reads or writes your local files.
   - Web `code` / `review` tasks (no `--dir`, or `target=web`) default to Gemini Web **Task mode** (`web_task`) when `mode` is omitted (explicit `mode: "readonly_text"` stays in plain chat).
-  - With `--dir`, automatic routing picks **Gemini.app** Task mode unless `mode` is `readonly_text` or `web_task`. The App route needs macOS. If the Web carrier is disabled, `--dir` with `readonly_text` also goes to the App, which can write files.
+  - With `--dir`, automatic routing picks **Gemini.app** Task mode unless `mode` is `readonly_text` or `web_task`. The App route needs macOS. If the Web carrier is disabled, `--dir` with `readonly_text` fails with `web_disabled`; it is not sent to the App, which can write files.
   - There is no automatic failover between App and Web. The one exception: an auto-routed `--dir` task whose App slots are all busy moves to the Web only if the caller passes `--allow-web-fallback` (MCP `allow_web_fallback: true`) and the web overflow setting is on. An explicit `target=app` never overflows. An overflowed task gets the brief text only.
 - **Markdown-preserving Web extraction & streaming**
   - Extracts structured Markdown directly from the Gemini Web DOM — preserving GFM tables (`| --- |`), fenced code blocks with language tags, 4-space indentation, headings, nested lists, inline code, bold/italic, and links while stripping copy/export UI buttons.
@@ -57,9 +57,11 @@ Coding Agents (Claude Code / Codex CLI / Antigravity / Terminal)
   - `full_access` (opt-in, high risk): clicks every recognised confirmation card, including command, network, and delete tools. The code does not restrict directories, so use it only with trusted ones.
   - These levels only decide which cards the bridge clicks. They are not a sandbox: the bridge cannot limit what Gemini.app reads or writes, and App tasks have no read-only mode.
   - The per-task `permission_cap` can only lower the level. An agent that can run shell commands can still change the global default with `gemini-bridge config --set-permission`.
+  - A follow-up never runs at a higher level than the round before it, even if you have raised the default or pass a higher `permission_cap`. Dispatch a new task to use a higher level.
   - Folder-access matching compares the folder name only, not the full path.
   - Refuses `~/.orca/bots/` as a `target=app` directory (including via symlinks).
   - Cancelling a `needs_approval` task denies the confirmation dialog first and then clicks Stop if generation resumes.
+  - If an approval times out and the bridge cannot confirm that Gemini.app stopped, the slot stays in `error`. Check the conversation, then release the slot in the panel or with `gemini-bridge slots --release <slot_id>`.
 - **Orca right-sidebar status & caller jump**
   - Clicking the status bar item (`Gemini 空闲` / `运行中` / `待审批`) opens the right-sidebar panel directly.
   - Notifications are sent only when a task needs approval. Completion and failure send none.

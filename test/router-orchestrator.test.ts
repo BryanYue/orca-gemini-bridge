@@ -367,6 +367,29 @@ test('decideRoute rejects target=app with an explicit web_task or readonly_text 
   }
 })
 
+test('decideRoute reports web_disabled for an auto-routed readonly_text task with dir instead of using the app', () => {
+  for (const target of [undefined, 'auto'] as const) {
+    for (const language of ['zh', 'en'] as const) {
+      const cfg = { webEnabled: false, webAllowOverflow: true, language }
+      const input = { target, projectDir: '/tmp/p', allowWebFallback: true }
+      const route = decideRoute({ ...input, mode: 'readonly_text' }, cfg)
+      assert.ok(!route.ok)
+      assert.equal(route.code, 'web_disabled')
+      // The message gives the cause and both ways out.
+      assert.match(route.reason, /webEnabled=false/)
+      assert.match(route.reason, /webEnabled=true/)
+      assert.match(route.reason, /Gemini\.app/)
+      assert.match(route.reason, /mode=workspace/)
+      assert.equal(/\p{Script=Han}/u.test(route.reason), language === 'zh')
+
+      for (const mode of [undefined, 'workspace'] as const) {
+        const app = decideRoute({ ...input, mode }, cfg)
+        assert.ok(app.ok && app.target === 'app' && app.mode === 'workspace')
+      }
+    }
+  }
+})
+
 test('decideRoute keeps missing_dir for target=app without dir and never overflows it to web', () => {
   const cfg = { webEnabled: true, webAllowOverflow: true }
   for (const mode of [undefined, 'workspace'] as const) {

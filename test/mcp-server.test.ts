@@ -337,6 +337,19 @@ test('MCP dispatch still reports missing_dir for target=app without dir', async 
   }
 })
 
+test('MCP dispatch refuses a readonly_text task with dir while the web carrier is off, without side effects', async () => {
+  for (const extra of [{}, { target: 'auto' }, { allow_web_fallback: true }]) {
+    const h = createRoutingHarness({ webEnabled: false })
+    try {
+      const resp = await h.dispatch({ dir: h.projDir, mode: 'readonly_text', ...extra })
+      assert.equal(outcomeOf(resp), 'web_disabled')
+      assert.deepEqual(h.sideEffects(), NO_SIDE_EFFECTS)
+    } finally {
+      h.cleanup()
+    }
+  }
+})
+
 test('CLI dispatch returns invalid_params for conflicting target and mode', async (t) => {
   // runCli builds real drivers, so stub them: a regression must never reach Gemini.
   // dispatch fails on purpose so that no detached _poll process is ever spawned.

@@ -49,10 +49,22 @@ export function normalizePermission(
   return fallback
 }
 
+/**
+ * The lowest of the current setting, the request and, for a followup, what the previous round ended with.
+ * `clamped` means lower than the setting allows or lower than the request asked for.
+ */
 export function resolveEffectivePermission(
   globalLevel: PermissionLevel,
   requestedCap?: PermissionLevel | null,
+  previousRound?: PermissionLevel | null,
 ): { effective: PermissionLevel; clamped: boolean; reason: string | null } {
+  if (previousRound && PERMISSION_ORDER[previousRound] < PERMISSION_ORDER[globalLevel]) {
+    return {
+      effective: resolveEffectivePermission(previousRound, requestedCap).effective,
+      clamped: true,
+      reason: `追问不会高于前一轮的权限「${PERMISSION_LABELS[previousRound]}」`,
+    }
+  }
   if (!requestedCap) {
     return { effective: globalLevel, clamped: false, reason: null }
   }
@@ -109,9 +121,15 @@ export function atomicWriteJson(filePath: string, data: unknown, mode = 0o600): 
   atomicWriteFile(filePath, `${JSON.stringify(data, null, 2)}\n`, mode)
 }
 
+/**
+ * Validates the keys this version knows and carries every other key through untouched, so an older
+ * version does not drop what a newer one stored. Use knownConfig() before showing a config to anyone.
+ */
 export function normalizeConfig(raw: unknown, base: BridgeConfig = DEFAULT_CONFIG): BridgeConfig {
-  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
   return {
+    // Keep this a spread: Object.assign would let a "__proto__" key replace the prototype.
+    ...obj,
     language: normalizeLanguage(obj.language, base.language),
     defaultPermission: normalizePermission(obj.defaultPermission, base.defaultPermission),
     defaultModel: isGeminiModelInput(obj.defaultModel)
@@ -140,6 +158,11 @@ export function normalizeConfig(raw: unknown, base: BridgeConfig = DEFAULT_CONFI
         : base.systemNotifications,
     updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : Date.now(),
   }
+}
+
+export function knownConfig(config: BridgeConfig): Partial<BridgeConfig> {
+  const known = Object.keys(DEFAULT_CONFIG) as (keyof BridgeConfig)[]
+  return Object.fromEntries(known.map((key) => [key, config[key]]))
 }
 
 export function loadConfig(stateDir?: string): BridgeConfig {

@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { captureCallerContext } from '../core/caller.ts'
-import { isPermissionLevel, loadConfig, saveConfig } from '../core/config.ts'
+import { isPermissionLevel, knownConfig, loadConfig, saveConfig } from '../core/config.ts'
 import { isBridgeLanguage } from '../core/i18n.ts'
 import { runDoctor } from '../core/doctor.ts'
 import { readResultText } from '../core/handoff.ts'
@@ -231,7 +231,7 @@ function printUsage(): void {
   prune           清理过期历史任务、task-files 与项目 .gemini-bridge 目录
     [--max-age-days <天数, 默认 14>] [--keep <保留条数, 默认 200>] [--dry-run] [--json]
 
-  prepare-slots   初始化 Gemini.app 复用槽位
+  prepare-slots   初始化 Gemini.app 复用槽位（有任务占用的槽位跳过）
     --dir <已关联目录> [--count 5] [--json]
 
   slots           查看或释放槽位
@@ -332,7 +332,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       }
       const updated = Object.keys(patch).length > 0 ? saveConfig(patch) : current
       if (asJson) {
-        printJson(updated)
+        printJson(knownConfig(updated))
       } else {
         process.stdout.write(`界面语言: ${updated.language}\n`)
         process.stdout.write(`默认权限: ${updated.defaultPermission}\n`)
@@ -376,7 +376,11 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
         printJson({ ok: true, slots: prepared })
       } else {
         for (const s of prepared) {
-          process.stdout.write(`✓ ${s.id}: ${s.status} (${s.convTitle ?? '-'}) -> ${s.mountDir}\n`)
+          process.stdout.write(
+            s.currentTaskId
+              ? `- ${s.id}: ${s.status}，正被任务 ${s.currentTaskId} 占用，已跳过\n`
+              : `✓ ${s.id}: ${s.status} (${s.convTitle ?? '-'}) -> ${s.mountDir}\n`,
+          )
         }
       }
       return 0

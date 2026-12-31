@@ -176,13 +176,11 @@ export function decideRoute(
 
   if (hasDir) {
     return {
-      ok: true,
-      target: 'app',
-      mode,
+      ok: false,
+      code: 'web_disabled',
       reason: isEn
-        ? 'Gemini Web disabled; falling back to Gemini.app'
-        : '网页版已禁用，回退至 Gemini.app',
-      allowWebFallback: false,
+        ? 'Gemini Web carrier is disabled in settings (webEnabled=false), and readonly_text tasks are not sent to Gemini.app because it can write local files. Set webEnabled=true, or pass mode=workspace (or no mode) to let Gemini.app read and write this directory'
+        : 'Gemini 网页版载体已在设置中禁用（webEnabled=false），readonly_text 任务也不会改派给 Gemini.app，因为它可写本地文件。请把设置改为 webEnabled=true；若允许 Gemini.app 读写该目录，请改传 mode=workspace 或不传 mode',
     }
   }
 
