@@ -172,6 +172,12 @@ function findSidebarPosition(nodes: AxNode[]): AxNode | null {
   return (bar && nodes.find((n) => n.role === 'value indicator' && n.parentIndex === bar.index)) ?? null
 }
 
+/** The top often reads as something like 1.19e-07. */
+function isSidebarAtTop(nodes: AxNode[]): boolean {
+  const position = findSidebarPosition(nodes)
+  return !position || Number(position.label) < 0.001
+}
+
 /** The buttons in the sidebar, top to bottom. Without a sidebar in the tree, all there are. */
 function listSidebarButtons(nodes: AxNode[]): AxNode[] {
   const start = nodes.findIndex((n) => (n.role === '列表' || n.role === 'list') && /边栏|sidebar/i.test(n.label))
@@ -180,12 +186,16 @@ function listSidebarButtons(nodes: AxNode[]): AxNode[] {
   return (end === -1 ? rest : rest.slice(0, end)).filter((n) => n.role === 'button')
 }
 
+function readTitles(rows: AxNode[]): string[] {
+  return rows.map((n) => normalizeSidebarTitle(n.label))
+}
+
 /**
  * How many rows at the end of one view of the sidebar can be the first ones of the next, fewest first. Repeated
  * titles allow for several answers.
  */
 function countSharedRows(before: AxNode[], after: AxNode[]): number[] {
-  const [upper, lower] = [before, after].map((rows) => rows.map((n) => normalizeSidebarTitle(n.label)))
+  const [upper, lower] = [before, after].map(readTitles)
   return lower
     .map((_, i) => i + 1)
     .filter((shared) => shared <= upper.length && upper.slice(-shared).every((title, i) => title === lower[i]))
@@ -537,10 +547,13 @@ export class GeminiAppDriver implements AppDriver {
   private readonly useFileLock: boolean
   private localQueue: Promise<unknown> = Promise.resolve()
   /**
-   * What the last look at the waiting conversations showed, by task: that its own is among them, or that none is.
-   * Only holds while the same rows wait. Kept in memory, because the process that polls a task lives as long as it.
+   * What the last look at the waiting conversations showed, by task: what its own asks for, or null if none of them is
+   * its own. Only holds while the same rows wait. Kept in memory, because the process that polls a task lives as long
+   * as it.
    */
-  private readonly lastLook = new Map<string, { waiting: string; result: AppPollOutput }>()
+  private readonly lastLook = new Map<string, { waiting: string; result: AppPollOutput | null }>()
+  /** Where the task's own row was among the others at the last poll, by task. Null once it was lost. */
+  private readonly lastRow = new Map<string, { titles: string[]; place: number } | null>()
 
   constructor(options?: {
     computer?: OrcaComputerRunner
@@ -593,8 +606,7 @@ export class GeminiAppDriver implements AppDriver {
     let snap: WindowRead = { ok: true, nodes }
     for (let attempt = 0; attempt < 3; attempt++) {
       const position = findSidebarPosition(snap.nodes)
-      // The top often reads as something like 1.19e-07.
-      if (!position || Number(position.label) < 0.001) break
+      if (!position || isSidebarAtTop(snap.nodes)) break
       snap = await this.moveSidebar(position, 0)
     }
     return snap
@@ -838,10 +850,47 @@ export class GeminiAppDriver implements AppDriver {
     })
   }
 
+  /**
+   * Whether the task's own row is in view for certain, so that the marks in view speak for it as well. Its title does
+   * not tell: another conversation in view may have the same, while the task's has gone out of view. But rows are
+   * sorted by activity and go at the end, so the task's is still there if the last row known from the poll before was
+   * below it. Once lost, only the conversation itself can tell again.
+   */
+  private isRowInView(nodes: AxNode[], taskId: string): boolean {
+    if (findTaskRows(nodes, null, taskId).length > 0) return true
+    const before = this.lastRow.get(taskId)
+    if (!before || !isSidebarAtTop(nodes)) return false
+    const titles = readTitles(listSidebarButtons(nodes))
+    const own = before.titles[before.place]
+    const last = titles.filter((title) => before.titles.includes(title)).at(-1)
+    const inView =
+      (titles.includes(own) || own.includes(UNNAMED_TASK_ROW)) &&
+      last !== undefined &&
+      before.titles.indexOf(last) > before.place
+    if (!inView) this.lastRow.set(taskId, null)
+    return inView
+  }
+
+  private noteRow(nodes: AxNode[], taskId: string, row: AxNode | undefined): void {
+    const rows = listSidebarButtons(nodes)
+    if (row) this.lastRow.set(taskId, { titles: readTitles(rows), place: rows.indexOf(row) })
+  }
+
+  /** While the same rows wait, the task's comes at the same rank among those with its title, wherever it has moved. */
+  private followRow(nodes: AxNode[], taskId: string): void {
+    const before = this.lastRow.get(taskId)
+    if (!before || !this.isRowInView(nodes, taskId)) return
+    const title = before.titles[before.place]
+    const rank = before.titles.slice(0, before.place).filter((t) => t === title).length
+    const same = listSidebarButtons(nodes).filter((n) => normalizeSidebarTitle(n.label) === title)
+    this.noteRow(nodes, taskId, same[rank])
+  }
+
   async poll(
     slot: SlotRecord,
     permission: PermissionLevel,
     projectDir?: string | null,
+    lookInside = false,
   ): Promise<AppPollOutput> {
     return this.runExclusive(async () => {
       const lang = loadConfig(this.stateDir).language
@@ -895,20 +944,32 @@ export class GeminiAppDriver implements AppDriver {
         const waiting = describeWaiting(nodes, byTitle, taskId)
         return waiting && `${permission} ${waiting}`
       }
+      // The task's row does not wait, if it is there. Otherwise nothing is known, and what was reported stays.
+      const unmarked = (snap: WindowRead) => (this.isRowInView(snap.nodes, taskId) ? notWaiting : lost(snap.error))
 
       let snap: ShownConversation = await this.ensureSnapshot()
       if (!snap.ok) return lost(snap.error)
 
+      if (lookInside && !isTaskConversationOpen(snap.nodes, taskId)) {
+        snap = await this.showConversation(title, taskId, title ? null : BUSY_MARK)
+        if (!snap.ok) return lost(snap.error)
+      }
+
       if (!isTaskConversationOpen(snap.nodes, taskId)) {
         const rows = findTaskRows(snap.nodes, title, taskId)
         const last = this.lastLook.get(taskId)
-        const known = (waiting: string) => (waiting && last?.waiting === waiting ? last.result : null)
         let waiting = readWaiting(snap.nodes)
-        if (known(waiting)?.needsApproval) return known(waiting)!
+        if (waiting && last?.waiting === waiting && last.result) {
+          this.followRow(snap.nodes, taskId)
+          return last.result
+        }
 
         // Under `ask` nothing is pressed, so the window stays where it is as long as the sidebar has the answer.
         if (permission === 'ask' && rows.length === 1 && !rows[0].selected) {
-          if (!waiting) return notWaiting
+          // Before anything is known of it, the only row with the title is taken for the task's.
+          const isNew = !this.lastRow.has(taskId) && slot.status !== 'needs_approval'
+          if (isNew || this.isRowInView(snap.nodes, taskId)) this.noteRow(snap.nodes, taskId, rows[0])
+          if (!waiting) return unmarked(snap)
           // Only the row was read here, so the text must not claim more once the title is known to repeat.
           const rowTitle = title ?? normalizeSidebarTitle(rows[0].label)
           const repeated =
@@ -940,30 +1001,27 @@ export class GeminiAppDriver implements AppDriver {
         }
         // The title is unknown, not in the sidebar or not the only one: open what waits, and that once.
         if (!byTitle || !snap.ok) {
-          // A title that is not in view may have been pushed down, still waiting. Then nothing is known.
-          const inView = rows.length > 0 || (!title && findSidebarScrollArea(snap.nodes) !== null)
-          const none = inView ? notWaiting : lost(snap.error)
-          if (!waiting) return none
-          if (known(waiting)) return known(waiting)!
+          if (!waiting) return unmarked(snap)
+          if (last?.waiting === waiting) return last.result ?? unmarked(snap)
           snap = await this.showConversation(title, taskId, WAITING_MARK)
           if (!snap.ok) {
             // Not a result unless every one of them was seen and the same ones still wait.
             if (!snap.onlyOthers || snap.undecided || readWaiting(snap.nodes) !== waiting) return lost(snap.error)
-            this.lastLook.set(taskId, { waiting, result: none })
-            return none
+            this.lastLook.set(taskId, { waiting, result: null })
+            return unmarked(snap)
           }
         }
       }
 
       const validTitle = readTaskTitle(snap.nodes, taskId)
+      const row = listSidebarButtons(snap.nodes).find((n) => n.selected)
+      const marked = Boolean(row && WAITING_MARK.test(row.label))
+      this.noteRow(snap.nodes, taskId, row)
       this.lastLook.delete(taskId)
-      const remember = (result: AppPollOutput): AppPollOutput => {
+      const remember = (result: AppPollOutput | null): void => {
         // Card and mark do not change in the same instant. Only what both say is kept.
-        const row = listSidebarButtons(snap.nodes).find((n) => n.selected)
-        if (row && WAITING_MARK.test(row.label) === result.needsApproval) {
-          this.lastLook.set(taskId, { waiting: readWaiting(snap.nodes, validTitle ?? title), result })
-        }
-        return result
+        if (!row || marked !== Boolean(result)) return
+        this.lastLook.set(taskId, { waiting: readWaiting(snap.nodes, validTitle ?? title), result })
       }
 
       const confirmation = findDetectedConfirmation(snap.nodes)
@@ -992,24 +1050,27 @@ export class GeminiAppDriver implements AppDriver {
             }
           }
         }
-        return remember({
+        const result: AppPollOutput = {
           reachable: true,
           busy: true,
           needsApproval: true,
           convTitle: validTitle,
           approvalPrompt: confirmation.title,
           approvalReason: decision.reason,
-        })
+        }
+        remember(result)
+        return result
       }
 
+      remember(null)
       const stopBtn = findStopButton(snap.nodes)
-      return remember({
-        reachable: true,
+      return {
+        reachable: !marked,
         busy: Boolean(stopBtn),
         needsApproval: false,
         convTitle: validTitle,
         error: null,
-      })
+      }
     })
   }
 
