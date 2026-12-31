@@ -139,7 +139,7 @@ The plugin adds a right-sidebar panel with slots, progress, results and an appro
 orca plugin install https://github.com/BryanYue/orca-gemini-bridge
 ```
 
-The command stops with `approval_required`, lists the access the plugin asks for, and prints the command to re-run with `--approve`. An update needs approval again. The plugin worker runs as `trusted-worker`, with your user's rights; its capability list is not a sandbox.
+The command stops with `approval_required`, lists the access the plugin asks for, and prints the command to re-run with `--approve`. An update needs approval again if it asks for more than the version you approved. The plugin worker runs as `trusted-worker`, with your user's rights; its capability list is not a sandbox.
 
 Change settings with `orca-gemini-bridge config` or in Orca Settings → Plugins → Gemini Bridge (Unofficial): both change the same settings. The settings page shows a command-line change only after the plugin starts again, for example when you restart Orca. Use the settings page only while the plugin is enabled: what you change there while it is disabled is overwritten by the current settings when you enable it again.
 
@@ -175,6 +175,7 @@ Claude Code and Codex get the bridge tools from the plugin, but Antigravity does
 - That a cancel or timeout stopped Gemini. When the bridge cannot confirm it, the slot stays in `error`.
 - That a failed send never reached Gemini, unless `retry_safe` is `true`. See `maybe_sent` under [Troubleshooting](#troubleshooting).
 - Switching between App and Web when one of them fails.
+- That Gemini gets everything in your language. The few sentences the bridge adds to your message are always in Chinese. On the Web they ask Gemini to answer in the language of your brief. For Gemini.app they do not, so name the language in the brief if it matters.
 
 ## Commands
 
