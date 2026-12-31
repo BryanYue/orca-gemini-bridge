@@ -389,8 +389,8 @@ export function runSetupAgent(argv: string[], overrides: Partial<SetupAgentConte
   const tr = ({ zh, en }: Bilingual) => t(zh, en)
   const json = argv.includes('--json')
   const usage = t(
-    '用法: gemini-bridge setup-agent --agent <claude|codex|antigravity|all> [--dry-run] [--uninstall] [--json]\n      --agent cursor 只打印配置片段，不写文件\n',
-    'Usage: gemini-bridge setup-agent --agent <claude|codex|antigravity|all> [--dry-run] [--uninstall] [--json]\n       --agent cursor only prints a snippet and writes nothing\n',
+    '用法: orca-gemini-bridge setup-agent --agent <claude|codex|antigravity|all> [--dry-run] [--uninstall] [--json]\n      --agent cursor 只打印配置片段，不写文件\n',
+    'Usage: orca-gemini-bridge setup-agent --agent <claude|codex|antigravity|all> [--dry-run] [--uninstall] [--json]\n       --agent cursor only prints a snippet and writes nothing\n',
   )
   const fail = (code: string, message: string, lines: string[] = [], details: Record<string, unknown> = {}): number => {
     if (json) context.stdout(`${JSON.stringify({ ok: false, code, error: message, ...details }, null, 2)}\n`)
