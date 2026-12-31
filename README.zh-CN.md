@@ -135,7 +135,7 @@ orca plugin install https://github.com/BryanYue/orca-gemini-bridge
 
 命令会停在 `approval_required`，列出插件要的权限，并给出带 `--approve` 的重跑命令。插件更新后要重新批准。插件 worker 以 `trusted-worker` 方式运行，拥有你的用户权限；权限清单不是沙箱。
 
-设置可以用 `orca-gemini-bridge config` 改，也可以在 Orca 设置 → 插件 → Gemini Bridge (Unofficial) 里改，改的是同一份。用命令行改的，设置页要等插件下次启动才显示新值，比如重启 Orca 之后。
+设置可以用 `orca-gemini-bridge config` 改，也可以在 Orca 设置 → 插件 → Gemini Bridge (Unofficial) 里改，改的是同一份。用命令行改的，设置页要等插件下次启动才显示新值，比如重启 Orca 之后。要在插件启用时改设置页：停用时改的，重新启用后会被现有设置盖掉。
 
 Claude Code 和 Codex 装插件就有桥接工具，Antigravity 没有，要单独运行 `orca-gemini-bridge setup-agent --agent antigravity`。
 

@@ -135,7 +135,7 @@ orca plugin install https://github.com/BryanYue/orca-gemini-bridge
 
 The command stops with `approval_required`, lists the access the plugin asks for, and prints the command to re-run with `--approve`. An update needs approval again. The plugin worker runs as `trusted-worker`, with your user's rights; its capability list is not a sandbox.
 
-Change settings with `orca-gemini-bridge config` or in Orca Settings → Plugins → Gemini Bridge (Unofficial): both change the same settings. The settings page shows a command-line change only after the plugin starts again, for example when you restart Orca.
+Change settings with `orca-gemini-bridge config` or in Orca Settings → Plugins → Gemini Bridge (Unofficial): both change the same settings. The settings page shows a command-line change only after the plugin starts again, for example when you restart Orca. Use the settings page only while the plugin is enabled: what you change there while it is disabled is overwritten by the current settings when you enable it again.
 
 Claude Code and Codex get the bridge tools from the plugin, but Antigravity does not: run `orca-gemini-bridge setup-agent --agent antigravity` for it.
 
