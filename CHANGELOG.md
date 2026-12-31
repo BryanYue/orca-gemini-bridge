@@ -11,6 +11,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - When a task fails or needs you, the command line, the MCP replies and the panel say what to do next. JSON replies have it in a new optional `attention` field, where `retry_safe` tells whether sending again could reach Gemini twice.
 - An ended Gemini.app task says whether the Git working tree of its directory changed while it ran: a sentence in `status`, `wait` and the plugin card, and `workspace_changed` (`true`, `false`, or `null` for not known) in `--json` and MCP replies. It counts anyone's changes made during the task, does not look at files Git ignores, and does not prevent writes.
 
+### Changed
+
+- With the language set to `en`, the command line including `--help`, the MCP tool descriptions and errors, and the plugin's fallback messages are in English, and the plugin's settings and command names read in both languages. Some error reasons, and the Web label in task results, are still Chinese. Start a new agent session to see the English tool descriptions.
+
 ## [0.2.0] - 2026-12-31
 
 This is the first release published to npm. It contains everything since 0.1.3. There was no separate 0.1.4 release.

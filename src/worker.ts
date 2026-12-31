@@ -95,7 +95,7 @@ async function openPluginPanel(
     const parsed = JSON.parse(out.stdout) as { ok?: boolean; error?: { message?: string } }
     if (!parsed?.ok) {
       cachedPluginKey = null
-      return { ok: false, error: parsed?.error?.message || '无法打开面板' }
+      return { ok: false, error: parsed?.error?.message || t(loadConfig().language).workerCannotOpenPanel }
     }
     return { ok: true }
   } catch (err) {
@@ -220,7 +220,7 @@ async function openBotChat(
     )
     const parsed = JSON.parse(out.stdout) as { ok?: boolean; error?: { message?: string } }
     if (!parsed?.ok) {
-      return { ok: false, error: parsed?.error?.message || '无法打开 Bot 会话' }
+      return { ok: false, error: parsed?.error?.message || t(loadConfig().language).workerCannotOpenBotChat }
     }
     return { ok: true }
   } catch (err) {

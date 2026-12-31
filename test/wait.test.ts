@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { runCli } from '../src/cli/gemini-bridge.ts'
-import { createMcpHandler, MAX_WAIT_SECONDS, MCP_TOOLS } from '../src/cli/mcp-server.ts'
+import { createMcpHandler, MAX_WAIT_SECONDS, mcpTools } from '../src/cli/mcp-server.ts'
 import { saveConfig } from '../src/core/config.ts'
 import { BridgeOrchestrator } from '../src/core/orchestrator.ts'
 import { getSlotsPath, getTaskPath } from '../src/core/paths.ts'
@@ -352,7 +352,8 @@ for (const language of ['zh', 'en'] as const) {
 }
 
 test('MCP still has four tools, and status describes wait_seconds with its limit', () => {
-  assert.deepEqual(MCP_TOOLS.map((tool) => tool.name), ['dispatch', 'followup', 'status', 'cancel'])
-  const { wait_seconds } = MCP_TOOLS[2].inputSchema.properties as { wait_seconds?: { description: string } }
+  const tools = mcpTools('zh')
+  assert.deepEqual(tools.map((tool) => tool.name), ['dispatch', 'followup', 'status', 'cancel'])
+  const { wait_seconds } = tools[2].inputSchema.properties as { wait_seconds?: { description: string } }
   assert.ok(wait_seconds?.description.includes(String(MAX_WAIT_SECONDS)))
 })

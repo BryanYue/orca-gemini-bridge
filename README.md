@@ -35,7 +35,8 @@ orca-gemini-bridge doctor
 - Install globally first. `setup-agent` refuses to run through `npx`, whose temporary directory can disappear.
 - `all` skips a tool that has no config file yet. Name the tool, for example `--agent codex`, to create one.
 - Start a new session in your agent so that it loads the server.
-- The language setting covers `doctor`, `setup-agent` and routing errors; `--help` and some messages stay in Chinese.
+- The language setting covers the command line, the MCP server and the plugin. Some error reasons for tasks, folders and slots, and the Web label in task results, are still in Chinese.
+- After you switch the language, start a new agent session: most clients read the MCP tool descriptions only when they connect.
 
 ## Run your first task
 
@@ -130,7 +131,7 @@ Over MCP, `dispatch` and `followup` wait 45 seconds by default, then return `run
 
 ## Orca plugin (optional)
 
-The plugin adds a right-sidebar panel with slots, progress, results and an approval button.
+The plugin adds a right-sidebar panel with slots, progress, results and an approval button. It also shows the bridge's resource use, sampled when you open or refresh it.
 
 **Installing the plugin alone is not enough.** Orca starts the plugin's MCP server as `orca-gemini-bridge-mcp`, looked up on `PATH` with no fallback to the old name, so install the npm package too. If the command is missing, `doctor` and the panel show how to install it, and the panel has a **Copy Install Command** button. If you already ran `setup-agent` for a tool, that tool keeps using its own entry. You will not get two servers.
 
@@ -141,6 +142,15 @@ orca plugin install https://github.com/BryanYue/orca-gemini-bridge
 The command stops with `approval_required`, lists the access the plugin asks for, and prints the command to re-run with `--approve`. An update needs approval again. The plugin worker runs as `trusted-worker`, with your user's rights; its capability list is not a sandbox.
 
 Change settings with `orca-gemini-bridge config` or in Orca Settings → Plugins → Gemini Bridge (Unofficial): both change the same settings. The settings page shows a command-line change only after the plugin starts again, for example when you restart Orca. Use the settings page only while the plugin is enabled: what you change there while it is disabled is overwritten by the current settings when you enable it again.
+
+The settings page keeps its explanations short. The rest:
+
+- **Default permission.** What each level clicks is under [Will it change my files?](#will-it-change-my-files). The default is `ask`; `safe_auto` and `full_access` are opt-in. `safe_auto` matches read and edit cards by tool name only, and folder-access cards by folder name only. A dispatch can only lower the level.
+- **Default model** (Web only). `fast` suits everyday work, extraction and unit tests, `thinking` reasoning and synthesis, `pro` deep analysis and code. `helium`, `carbon` and `neon` are accepted as old aliases. The `--work-type` presets are under [How it behaves](#how-it-behaves).
+- **Model menu keywords.** They are tried before the built-in names, with the keys `fast`, `thinking` and `pro`.
+- **Slots.** App and Web are counted separately, so the defaults make 10 slots in all.
+- **Approval timeout.** Time spent waiting for your approval does not count toward the task timeout.
+- **Overflow to the Web.** Only for `--target auto`: `--target app` never overflows. Neither side takes over when the other fails.
 
 Claude Code and Codex get the bridge tools from the plugin, but Antigravity does not: run `orca-gemini-bridge setup-agent --agent antigravity` for it.
 

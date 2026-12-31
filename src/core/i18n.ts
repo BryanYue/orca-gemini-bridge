@@ -208,6 +208,12 @@ export interface UiStrings {
   waitNeedsTaskId: string
   waitBadSeconds: (value: string) => string
   statusWaitNeedsTaskId: string
+  // `message` of a task reply over MCP.
+  mcpTaskRunning: string
+  mcpTaskNeedsApproval: string
+  // Orca refused and gave no reason.
+  workerCannotOpenPanel: string
+  workerCannotOpenBotChat: string
 
   // A missing ego-browser: doctor uses the first two, a task that cannot start it uses all three.
   egoBrowserNotFound: string
@@ -451,6 +457,10 @@ const ZH_STRINGS: UiStrings = {
   waitNeedsTaskId: 'wait 需要 --task-id',
   waitBadSeconds: (value) => `非法 wait-seconds: ${value}（需为正数；不传则一直等）`,
   statusWaitNeedsTaskId: '参数 wait_seconds 需要同时传 task_id',
+  mcpTaskRunning: '任务正在后台执行，请勿重派；稍后调用 status(task_id=...) 获取结果。',
+  mcpTaskNeedsApproval: '任务在 Gemini.app 中等待人工审批，请在 Orca 侧边栏点击「切去 Gemini 审批」处理。',
+  workerCannotOpenPanel: '无法打开面板',
+  workerCannotOpenBotChat: '无法打开 Bot 会话',
   egoBrowserNotFound: EGO_ZH.notFound,
   installEgoLite: EGO_ZH.install,
   egoBrowserMissing: `${EGO_ZH.notFound}。${EGO_ZH.install}再运行 orca-gemini-bridge doctor 查看详情。`,
@@ -523,7 +533,7 @@ const ZH_STRINGS: UiStrings = {
   workerOpenFailed: (err) => `打开结果文件失败：${err}`,
   workerCopyFailed: '复制失败，请手动选中结果路径',
   workerSettingUpdateFailed: (err) => `更新 Orca 设置失败：${err}`,
-  workerOpenPanelFailed: (err) => `未能打开「Gemini 任务」面板：${err}（请确认已打开任意工作区）`,
+  workerOpenPanelFailed: (err) => `未能打开「Gemini Bridge」面板：${err}（请确认已打开任意工作区）`,
   workerOpenPanelSummary: (ab, at, wb, wt, p) =>
     `Gemini Bridge：App ${ab}/${at} · Web ${wb}/${wt} · 待审批 ${p}`,
   workerDoctorOk: '环境自检：网页版或 Gemini.app 至少一个可用（未检查网页登录），各项详情见侧边栏',
@@ -724,6 +734,10 @@ const EN_STRINGS: UiStrings = {
   waitNeedsTaskId: 'wait requires --task-id',
   waitBadSeconds: (value) => `Invalid wait-seconds: ${value} (must be a positive number; omit it to wait without a limit)`,
   statusWaitNeedsTaskId: 'wait_seconds requires task_id',
+  mcpTaskRunning: 'The task is running in the background. Do not send it again; call status(task_id=...) later for the result.',
+  mcpTaskNeedsApproval: 'The task is waiting for approval in Gemini.app. Click Open Gemini to Approve in the Orca sidebar.',
+  workerCannotOpenPanel: 'Could not open the panel',
+  workerCannotOpenBotChat: 'Could not open the bot chat',
   egoBrowserNotFound: EGO_EN.notFound,
   installEgoLite: EGO_EN.install,
   egoBrowserMissing: `${EGO_EN.notFound}. ${EGO_EN.install} Run orca-gemini-bridge doctor for details.`,
@@ -807,7 +821,7 @@ const EN_STRINGS: UiStrings = {
   workerCopyFailed: 'Copy failed; please select the result path manually',
   workerSettingUpdateFailed: (err) => `Failed to update Orca setting: ${err}`,
   workerOpenPanelFailed: (err) =>
-    `Failed to open "Gemini Tasks" panel: ${err} (ensure a workspace is open)`,
+    `Failed to open the "Gemini Bridge" panel: ${err} (ensure a workspace is open)`,
   workerOpenPanelSummary: (ab, at, wb, wt, p) =>
     `Gemini Bridge: App ${ab}/${at} · Web ${wb}/${wt} · Pending ${p}`,
   workerDoctorOk: 'Environment check: Gemini Web or Gemini.app is usable (web sign-in not checked); see sidebar panel',
