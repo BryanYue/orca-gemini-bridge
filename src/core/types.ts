@@ -110,6 +110,11 @@ export interface TaskRecord {
   error: string | null
   reason: string | null
   maybeSent: boolean
+  /**
+   * Web tasks: the current round failed and it is certain that nothing was pressed. Absent when that is not
+   * certain, and in the records of earlier versions, which could not tell.
+   */
+  notSent?: true
   workerPid: number | null
   followups: TaskFollowupRecord[]
   resultPreview: string

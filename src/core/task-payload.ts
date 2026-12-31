@@ -76,14 +76,14 @@ export function buildTaskPayload(
 
 /**
  * `status` without a task ID. The tasks are the stored records, only the active ones unless `showAll`, with
- * what a single reply works out from them: `attention`, which is never stored, and `workspace_changed` in
- * place of the stored `workspace`, whose hash is the bridge's own business.
+ * what a single reply works out from them: `attention`, which is never stored and says what `notSent` is
+ * kept for, and `workspace_changed` in place of the stored `workspace`, whose hash is the bridge's own business.
  */
 export function buildTaskListPayload(showAll: boolean, stateDir?: string) {
   const snap = buildSnapshot(stateDir)
   const listed = showAll ? snap.tasks : snap.tasks.filter((task) => isActiveStatus(task.status))
   const tasks = listed.map((task) => {
-    const { workspace, ...record } = task
+    const { workspace, notSent, ...record } = task
     const attention: TaskAttention | undefined = taskAttention(task, snap.config.language)
     return { ...record, ...(attention ? { attention } : {}), ...workspaceReport(task) }
   })

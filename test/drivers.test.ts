@@ -511,9 +511,10 @@ test('buildWebDispatchScript fails cleanly when task mode or send clicks all fai
     return parseEgoJsonResult<{ ok: boolean; maybeSent?: boolean; error?: string }>(logs.join('\n'))
   }
 
+  // No send button, and Enter fails: it was tried, and a failed press does not prove that nothing went out.
   const chatRes = await runScript('chat')
   assert.equal(chatRes?.ok, false)
-  assert.equal(chatRes?.maybeSent, false)
+  assert.equal(chatRes?.maybeSent, true)
 
   const taskRes = await runScript('task')
   assert.equal(taskRes?.ok, false)
@@ -524,11 +525,13 @@ test('buildWebDispatchScript fails cleanly when task mode or send clicks all fai
   assert.equal(maybeSentRes?.ok, false)
   assert.equal(maybeSentRes?.maybeSent, true)
 
-  // Blocking dialog (e.g. Task mode onboarding consent modal) -> ok: false, maybeSent: false
-  const dialogRes = await runScript('chat', { sendFound: true, dialog: true })
-  assert.equal(dialogRes?.ok, false)
-  assert.equal(dialogRes?.maybeSent, false)
-  assert.match(dialogRes?.error ?? '', /对话框/)
+  // Blocking dialog (e.g. Task mode onboarding consent modal): what counts is whether anything was pressed before.
+  for (const sendFound of [true, false]) {
+    const dialogRes = await runScript('chat', { sendFound, dialog: true })
+    assert.equal(dialogRes?.ok, false)
+    assert.equal(dialogRes?.maybeSent, sendFound)
+    assert.match(dialogRes?.error ?? '', /对话框/)
+  }
 })
 
 test('GeminiAppDriver captures newly created sidebar conversation title after unbound dispatch', async () => {

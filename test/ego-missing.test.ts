@@ -73,8 +73,8 @@ for (const language of ['zh', 'en'] as const) {
     await inBridge(language, async (stateDir) => {
       const task = await bridge(stateDir, new GeminiWebDriver()).startTask(request)
       assert.deepEqual(
-        [task.status, task.reason, task.maybeSent, task.error],
-        ['failed', 'dispatch_failed', false, MISSING[language]],
+        [task.status, task.reason, task.maybeSent, task.notSent, task.error],
+        ['failed', 'dispatch_failed', false, true, MISSING[language]],
       )
       assert.deepEqual(webSlot(stateDir), FREE)
     })
@@ -85,8 +85,8 @@ for (const language of ['zh', 'en'] as const) {
       const { id } = await sentTask(stateDir, true)
       const task = await bridge(stateDir, new GeminiWebDriver()).startFollowup({ taskId: id, text: '再补一条' })
       assert.deepEqual(
-        [task.status, task.reason, task.maybeSent, task.error],
-        ['failed', 'dispatch_failed', false, MISSING[language]],
+        [task.status, task.reason, task.maybeSent, task.notSent, task.error],
+        ['failed', 'dispatch_failed', false, true, MISSING[language]],
       )
       assert.deepEqual(webSlot(stateDir), FREE)
     })
