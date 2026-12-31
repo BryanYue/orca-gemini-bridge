@@ -854,6 +854,7 @@ test('GeminiAppDriver stopTask denies pending confirmation then clicks Stop and 
     '\t1 heading 读 .gemini-bridge/t-1/brief.md',
     '\t10 button 停止回答',
   ].join('\n')
+  const stoppedTree = generatingTree.split('\n').slice(0, 2).join('\n')
   const confirmNodes = parseTreeText(confirmTree)
   const hit = findDetectedConfirmation(confirmNodes)
   assert.equal(hit?.denyButton?.index, 4)
@@ -871,7 +872,7 @@ test('GeminiAppDriver stopTask denies pending confirmation then clicks Stop and 
       },
       async getAppState() {
         pollCount += 1
-        const treeText = pollCount === 1 ? confirmTree : generatingTree
+        const treeText = pollCount === 1 ? confirmTree : clicks.includes(10) ? stoppedTree : generatingTree
         return {
           ok: true,
           snapshot: {

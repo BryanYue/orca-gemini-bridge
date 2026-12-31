@@ -39,7 +39,9 @@ const BACKUP_LIMIT_PATTERNS: readonly RegExp[] = [
 
 const ALLOW_LABELS = /^(?:允许|Allow)(?:[，,].*)?$/i
 const DENY_LABELS = /^(?:取消|拒绝|不允许|不继续|Cancel|Deny|Decline|Reject|Don[’']t allow)(?:[，,].*)?$/i
-const CONTINUE_LABELS = /^(?:继续|Continue)(?:[，,].*)?$/i
+/** Buttons that only meet in one of these do not belong together. Two chats may be titled 允许 and 取消. */
+const BEYOND_A_CARD = new Set(['scroll area', 'split group', 'standard window', '列表', 'list'])
+const CONTINUE_LABELS =/^(?:继续|Continue)(?:[，,].*)?$/i
 const SEND_LABELS = /^(?:发送|Send|提交|Submit)(?:[，,\s].*)?$/i
 const STOP_LABELS = /^(?:停止|停止回答|停止生成|Stop|Stop generating)(?:[，,\s].*)?$/i
 const TASK_MODE_LABELS = /^(?:任务|Task)$/i
@@ -325,7 +327,7 @@ function isPlaceholderChatTitle(title: string | null): boolean {
 }
 
 export interface DetectedConfirmation {
-  kind: 'backup_continue' | 'folder_access' | 'tool_confirmation'
+  kind: 'backup_continue' | 'folder_access' | 'tool_confirmation' | 'unknown'
   title: string
   toolName: string | null
   button: AxNode
@@ -467,6 +469,34 @@ export function findDetectedConfirmation(nodes: AxNode[]): DetectedConfirmation 
         }
       }
       ancestorIdx = container.parentIndex
+    }
+  }
+
+  // 3. Any other card with one 允许 and one 取消. What it asks is not known here, so its own words are the title.
+  const buttonsIn = (container: AxNode, labels: RegExp) =>
+    nodes.filter(
+      (b) => b.role === 'button' && !b.disabled && labels.test(b.label) && isDescendantOf(nodes, b.index, container.index),
+    )
+  for (const allow of nodes) {
+    if (allow.role !== 'button' || allow.disabled || !ALLOW_LABELS.test(allow.label)) continue
+    let container = byIdx.get(allow.parentIndex ?? -1)
+    for (let hop = 0; hop < 4 && container && !BEYOND_A_CARD.has(container.role); hop++) {
+      const { index } = container
+      const denyButtons = buttonsIn(container, DENY_LABELS)
+      if (denyButtons.length > 1 || buttonsIn(container, ALLOW_LABELS).length > 1) break
+      if (denyButtons.length === 1) {
+        const words = nodes
+          .filter((n) => (n.role === 'heading' || n.role === 'text') && isDescendantOf(nodes, n.index, index))
+          .map((n) => stripBidiMarks(n.label || n.value || '').trim())
+        return {
+          kind: 'unknown',
+          title: [...new Set(words)].join(' ').trim() || container.label,
+          toolName: null,
+          button: allow,
+          denyButton: denyButtons[0],
+        }
+      }
+      container = byIdx.get(container.parentIndex ?? -1)
     }
   }
 
@@ -971,34 +1001,25 @@ export class GeminiAppDriver implements AppDriver {
   async stopTask(slot: SlotRecord): Promise<boolean> {
     return this.runExclusive(async () => {
       if (!slot.currentTaskId) return false
-      const snap = await this.showConversation(slot.convTitle, slot.currentTaskId)
-      if (!snap.ok) return false
-      const confirmation = findDetectedConfirmation(snap.nodes)
-      if (confirmation?.denyButton) {
-        await this.computer.click(APP_NAME, confirmation.denyButton.index)
-        let stillAsking = true
-        for (let i = 0; i < 5; i++) {
-          await this.sleep(400)
-          const next = await this.showConversation(slot.convTitle, slot.currentTaskId)
-          if (!next.ok) return false
-          const nextConfirm = findDetectedConfirmation(next.nodes)
-          stillAsking = nextConfirm !== null
-          if (nextConfirm?.denyButton) {
-            await this.computer.click(APP_NAME, nextConfirm.denyButton.index)
-            continue
-          }
-          const stopBtn = findStopButton(next.nodes)
-          if (stopBtn) {
-            const clickRes = await this.computer.click(APP_NAME, stopBtn.index)
-            return clickRes.ok
-          }
+      // What was pressed does not count, only a conversation of the task that shows neither a card nor 停止.
+      let quietReads = 1
+      for (let i = 0; i < 15; i++) {
+        const snap = await this.showConversation(slot.convTitle, slot.currentTaskId)
+        if (!snap.ok) return false
+        const confirmation = findDetectedConfirmation(snap.nodes)
+        const button = confirmation?.denyButton ?? findStopButton(snap.nodes)
+        if (button) {
+          await this.computer.click(APP_NAME, button.index)
+          // The reply goes on about 1.5 s after its card was refused.
+          quietReads = confirmation ? 5 : 1
+        } else {
+          if (confirmation) return false
+          quietReads -= 1
+          if (quietReads === 0) return true
         }
-        return !stillAsking
+        await this.sleep(400)
       }
-      const stopBtn = findStopButton(snap.nodes)
-      if (!stopBtn) return confirmation === null
-      const res = await this.computer.click(APP_NAME, stopBtn.index)
-      return res.ok
+      return false
     })
   }
 
