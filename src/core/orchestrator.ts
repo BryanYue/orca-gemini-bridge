@@ -54,11 +54,14 @@ import { readWorkspaceState, workspaceChanged } from './workspace-state.ts'
  */
 const REAP_INTERVAL_MS = 5000
 
+/** `heldSlot`: what the call needs is a slot that stays in `error` until the user releases it. */
+type BridgeErrorDetails = { heldSlot?: string; target?: TargetKind }
+
 export class BridgeError extends Error {
   readonly code: string
-  readonly details: Record<string, unknown>
+  readonly details: BridgeErrorDetails
 
-  constructor(code: string, message: string, details: Record<string, unknown> = {}) {
+  constructor(code: string, message: string, details: BridgeErrorDetails = {}) {
     super(message)
     this.name = 'BridgeError'
     this.code = code
@@ -415,7 +418,8 @@ export class BridgeOrchestrator {
 
   /**
    * `ended` is a task the bridge has just ended and asked the carrier to stop. Its working tree is judged
-   * here, and only if the stop was confirmed, which is when there is nothing to hold the slot for.
+   * here, and only if the stop was confirmed, which is when there is nothing to hold the slot for. Stopping takes
+   * seconds, in which the user may have released the slot and followed up: what they did then stands.
    */
   private async releaseSlotInternal(
     slotId: string,
@@ -429,16 +433,18 @@ export class BridgeOrchestrator {
     await withLock(
       'slots',
       () => {
-        const fresh = after ? loadTask(expectedTaskId, this.stateDir) : null
-        // Every round has a result file of its own, and a later round is not judged by this reading.
-        if (fresh?.workspace && fresh.resultPath === ended!.resultPath) {
+        const fresh = ended ? loadTask(expectedTaskId, this.stateDir) : null
+        // Every round has a result file of its own, which a follow-up gets a moment after it has set out.
+        const laterRound =
+          fresh !== null && (fresh.resultPath !== ended!.resultPath || isActiveStatus(fresh.status))
+        if (after && fresh?.workspace && !laterRound) {
           fresh.workspace.changed = workspaceChanged(fresh.workspace.before, after)
           saveTask(fresh, this.stateDir)
           ended!.workspace = fresh.workspace
         }
         const slots = loadSlots(this.stateDir)
         const slot = slots.find((s) => s.id === slotId)
-        if (!slot || (slot.currentTaskId !== null && slot.currentTaskId !== expectedTaskId)) return
+        if (slot?.currentTaskId !== expectedTaskId || (laterRound && fresh?.slotId === slotId)) return
         endLease(slot, this.now(), heldFor)
         saveSlots(slots, this.stateDir)
       },
@@ -448,7 +454,7 @@ export class BridgeOrchestrator {
 
   /**
    * Asks the carrier to stop a round that ran out of time, then completes its record with how that went. The
-   * record was written before, because stopping takes seconds and a `wait` returns as soon as the task has ended.
+   * record was written before, because stopping takes seconds and nothing else may go on with the task meanwhile.
    */
   private async stopTimedOut(
     task: TaskRecord,
@@ -466,15 +472,15 @@ export class BridgeOrchestrator {
       stopped = false
     }
     const error = describe(stopped)
+    const outcome: Partial<TaskRecord> = stopped ? { error } : { error, slotHeld: true }
     const ended = await withLock(
       'slots',
       () => {
         appendEvent({ ts: task.finishedAt!, taskId: task.id, kind: 'task_failed', message: error }, this.stateDir)
         const fresh = loadTask(task.id, this.stateDir)
         // On the Web a follow-up may have begun in another slot meanwhile.
-        if (fresh?.status !== 'failed' || fresh.resultPath !== task.resultPath) return { ...task, error }
-        fresh.error = error
-        return saveTask(fresh, this.stateDir)
+        if (fresh?.status !== 'failed' || fresh.resultPath !== task.resultPath) return { ...task, ...outcome }
+        return saveTask({ ...fresh, ...outcome }, this.stateDir)
       },
       { stateDir: this.stateDir, label: `timed-out-${task.id}` },
     )
@@ -654,6 +660,10 @@ export class BridgeOrchestrator {
           ? findMatchingConnectedFolder(canonicalDir, this.stateDir)
           : null
 
+      // Can take seconds in a large repository. Once the record below is saved the task can be cancelled, and from
+      // there on nothing may come between that and the sending.
+      const before = chosenTarget === 'app' ? await readWorkspaceState(canonicalDir!) : null
+
       const now = this.now()
       const task: TaskRecord = {
         id: taskId,
@@ -726,7 +736,6 @@ export class BridgeOrchestrator {
           task.mountDir,
           taskId,
         )
-        const before = await readWorkspaceState(task.projectDir!)
         const res = await this.appDriver.dispatch({
           taskId,
           slot,
@@ -989,7 +998,9 @@ export class BridgeOrchestrator {
         const refusal = (): BridgeError => {
           const held = slots.some((s) => s.id === fresh.slotId && s.status === 'error')
           const slotId = fresh.slotId ?? ''
-          return new BridgeError('busy', held ? this.text.followupSlotHeld(slotId) : this.text.followupSlotBusy(slotId))
+          return held
+            ? new BridgeError('busy', this.text.followupSlotHeld(slotId), { heldSlot: slotId })
+            : new BridgeError('busy', this.text.followupSlotBusy(slotId))
         }
 
         let picked: SlotRecord | undefined
@@ -1013,7 +1024,13 @@ export class BridgeOrchestrator {
           ...fresh,
           followups: fresh.followups.map((item) => ({ ...item })),
         }
-        const prevResultText = readResultText(fresh.resultPath) || fresh.resultPreview || ''
+        // A round that failed may have brought nothing, and then the answer before it is the one to go on from.
+        const prevResultText =
+          [
+            readResultText(fresh.resultPath),
+            fresh.resultPreview,
+            ...fresh.followups.map((round) => readResultText(round.resultPath)).reverse(),
+          ].find((answer) => answer?.trim()) ?? ''
         const prevResultPath = fresh.resultPath
         const prevBriefPath = fresh.briefPath
 
@@ -1125,6 +1142,7 @@ export class BridgeOrchestrator {
       activeTask.approvalPrompt = null
       delete activeTask.workspace
       delete activeTask.notSent
+      delete activeTask.slotHeld
       activeTask.workerPid = process.pid
       saveTask(activeTask, this.stateDir)
 
@@ -1137,6 +1155,9 @@ export class BridgeOrchestrator {
           files.resultPath,
         )
         const before = await readWorkspaceState(activeTask.projectDir!)
+        // That can take seconds, and a round that was cancelled meanwhile is not sent.
+        const latest = loadTask(activeTask.id, this.stateDir)
+        if (latest?.status !== 'running' || latest.resultPath !== activeTask.resultPath) return latest ?? activeTask
         const res = await this.appDriver.dispatch({
           taskId: activeTask.id,
           slot,
@@ -1281,6 +1302,8 @@ export class BridgeOrchestrator {
           if (!currentTask || currentTask.status !== 'cancelled') {
             // It speaks of the round before, and this one may have gone out before it threw.
             delete prevTaskState.notSent
+            // On the Web this round may have used another slot, and then the one before still waits for the user.
+            if (slot.id === prevTaskState.slotId) delete prevTaskState.slotHeld
             saveTask(prevTaskState, this.stateDir)
           }
           const slots = loadSlots(this.stateDir)
@@ -1788,11 +1811,15 @@ export class BridgeOrchestrator {
         await reapDeadLeasesLocked(this.stateDir)
         nextReap = this.now() + REAP_INTERVAL_MS
       }
+      // A round that ran out of time is recorded as failed and then stopped, which takes seconds. It gives up its
+      // slot last, so the slot is read first: once it is free, the record says whether Gemini stopped.
+      const hasSlot = loadSlots(this.stateDir).some((slot) => slot.currentTaskId === taskId)
       const task = load()
       if (task.resultPath !== resultPath) {
         throw new BridgeError('new_round', t(loadConfig(this.stateDir).language).waitNewRound(resultPath))
       }
-      if ((task.status !== 'queued' && task.status !== 'running') || this.now() >= deadline) {
+      const goesOn = task.status === 'queued' || task.status === 'running' || (task.status === 'failed' && hasSlot)
+      if (!goesOn || this.now() >= deadline) {
         return task
       }
       await this.sleep(Math.min(250, deadline - this.now()))
@@ -1856,7 +1883,8 @@ export class BridgeOrchestrator {
           'slots',
           () => {
             const freshTask = loadTask(taskId, this.stateDir)
-            if (freshTask?.status !== 'cancelled') return
+            // The user may have released the slot and followed up meanwhile.
+            if (freshTask?.status !== 'cancelled' || freshTask.resultPath !== result.task.resultPath) return
             freshTask.error = unconfirmed
             saveTask(freshTask, this.stateDir)
             result.task = freshTask

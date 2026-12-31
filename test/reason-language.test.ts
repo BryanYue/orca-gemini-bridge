@@ -139,13 +139,17 @@ async function look(t: TestContext, lab: Lab, act: (lab: Lab) => Promise<{ id: s
   const events = existsSync(getEventsPath(stateDir)) ? readFileSync(getEventsPath(stateDir), 'utf8') : ''
   words.push(events, JSON.stringify(loadSlots(stateDir)))
   const task = id ? loadTask(id, stateDir)! : null
-  let attention: { code?: string; phase?: string; retry_safe?: boolean } = {}
+  let attention: { code?: string; phase?: string; retry_safe?: boolean; next_steps?: string[] } = {}
   if (task) {
     const reply = await askServer(createMcpHandler({ orchestrator: lab.orch, stateDir }), 'tools/call', {
       name: 'status',
       arguments: { task_id: task.id },
     })
     attention = (JSON.parse(reply) as { attention?: typeof attention }).attention ?? {}
+    // However it ended: it says how to release its slot if, and only if, that waits for the user.
+    const releases = attention.next_steps?.some((step) => step.includes(`slots --release ${task.slotId}`)) ?? false
+    const held = loadSlots(stateDir).some((slot) => slot.id === task.slotId && slot.status === 'error')
+    assert.equal(releases, held, `${task.reason}: ${task.error}`)
     words.push(JSON.stringify(task), reply, (await runQuietly(t, ['status', '--task-id', task.id])).text)
   }
   return {

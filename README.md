@@ -81,7 +81,7 @@ The answer is also saved as a Markdown file, at the `result_path` shown in the o
   - It means changed **while the task ran**, not changed by Gemini: your own edits and other agents' count too. Give a task its own worktree to keep them apart.
   - Files Git ignores are not looked at, and neither is `.gemini-bridge/`. The start and end of a round are compared, so a change that was undone in between may not show.
   - `null`, shown as no sentence at all, means not known: for example outside a Git repository, when Git fails or takes over 10 seconds, or when the bridge did not see Gemini stop. It does not mean unchanged.
-  - After a cancel or a timeout the answer is recorded once Gemini has been seen to stop, a moment after the status changes, so `wait` may return without it. Ask `status` again.
+  - After a cancel the answer is recorded once Gemini has been seen to stop, a moment after the status changes, so `wait` may return without it. Ask `status` again.
 
 The permission level decides which Gemini.app confirmation cards the bridge clicks for you:
 
@@ -139,7 +139,7 @@ The plugin adds a right-sidebar panel with slots, progress, results and an appro
 orca plugin install https://github.com/BryanYue/orca-gemini-bridge
 ```
 
-The command stops with `approval_required`, lists the access the plugin asks for, and prints the command to re-run with `--approve`. An update needs approval again. The plugin worker runs as `trusted-worker`, with your user's rights; its capability list is not a sandbox.
+The command stops with `approval_required`, lists the access the plugin asks for, and prints the command to re-run with `--approve`. An update needs approval again if it asks for more than the version you approved. The plugin worker runs as `trusted-worker`, with your user's rights; its capability list is not a sandbox.
 
 Change settings with `orca-gemini-bridge config` or in Orca Settings → Plugins → Gemini Bridge (Unofficial): both change the same settings. The settings page shows a command-line change only after the plugin starts again, for example when you restart Orca. Use the settings page only while the plugin is enabled: what you change there while it is disabled is overwritten by the current settings when you enable it again.
 
@@ -175,6 +175,7 @@ Claude Code and Codex get the bridge tools from the plugin, but Antigravity does
 - That a cancel or timeout stopped Gemini. When the bridge cannot confirm it, the slot stays in `error`.
 - That a failed send never reached Gemini, unless `retry_safe` is `true`. See `maybe_sent` under [Troubleshooting](#troubleshooting).
 - Switching between App and Web when one of them fails.
+- That Gemini gets everything in your language. The few sentences the bridge adds to your message are always in Chinese. On the Web they ask Gemini to answer in the language of your brief. For Gemini.app they do not, so name the language in the brief if it matters.
 
 ## Commands
 
@@ -231,7 +232,7 @@ An error of `dispatch` or `followup` that comes without a task has the same fiel
 
 - **Modes.** `--mode workspace` works in a folder through Gemini.app, `readonly_text` is a plain Web chat, and `web_task` is the Web page's own Task mode.
 - **Routing.** Without `--dir`, a task goes to the Web. With `--dir`, it goes to Gemini.app unless `--mode` is `readonly_text` or `web_task`. `--target app` cannot be combined with those two modes. The App and the Web do not back each other up. The one exception: an auto-routed `--dir` task may use the Web when no App slot is available (each one is in use, or the free ones are bound to another directory), if you passed `--allow-web-fallback` and the overflow setting (on by default) is on. It then gets the brief text only.
-- **Follow-ups.** On the Web, a new chat gets the task title and up to 4,000 characters of the previous result. In Gemini.app, the task continues in its own conversation.
+- **Follow-ups.** On the Web, a new chat gets the task title and up to 4,000 characters of the last answer there is, also when the round after it failed. In Gemini.app, the task continues in its own conversation.
 - **Model settings (Web only).** `--model auto|fast|thinking|pro` and `--effort low|medium|high|xhigh`, or a `--work-type` preset: `extract` (fast, medium), `implement` (fast, high), `code` and `review` (pro, xhigh). `xhigh` selects the page's High option. Gemini.app ignores all three. If your account's model menu uses other names, map them with `orca-gemini-bridge config --set-model-keywords "fast=2.5 Flash,pro=2.5 Pro"`, putting in your menu's names (keys: `fast`, `thinking`, `pro`).
 - **Slots.** 5 App and 5 Web by default, 1–10 each.
 - **Results.** Web answers are written to `result.md` as they arrive, keeping tables and code blocks.

@@ -40,6 +40,7 @@ export interface CliText extends SharedText {
   cancelNeedsTaskId: string
   cancelledUnconfirmed: (taskId: string, error: string) => string
   cancelled: (taskId: string) => string
+  alreadyEnded: (taskId: string, status: string) => string
   badMaxAgeDays: (value: string | undefined) => string
   badKeep: (value: string | undefined) => string
   pruned: (dryRun: boolean, result: PruneResult) => string
@@ -187,6 +188,7 @@ const CLI_ZH: CliText = {
   cancelNeedsTaskId: 'cancel 需要 --task-id',
   cancelledUnconfirmed: (taskId, error) => `任务 ${taskId} 已取消，但不确定 Gemini 是否已停下：${error}`,
   cancelled: (taskId) => `已中止任务 ${taskId}`,
+  alreadyEnded: (taskId, status) => `任务 ${taskId} 早已结束，状态是 ${status}，这次没有取消任何东西`,
   badMaxAgeDays: (value) => `非法 max-age-days: ${value}（需为非负整数）`,
   badKeep: (value) => `非法 keep: ${value}（需为非负整数）`,
   pruned: (dryRun, result) =>
@@ -283,6 +285,7 @@ Commands:
   cancelNeedsTaskId: 'cancel requires --task-id',
   cancelledUnconfirmed: (taskId, error) => `Cancelled task ${taskId}, but Gemini may not have stopped: ${error}`,
   cancelled: (taskId) => `Cancelled task ${taskId}`,
+  alreadyEnded: (taskId, status) => `Task ${taskId} had already ended with status ${status}, so nothing was cancelled`,
   badMaxAgeDays: (value) => `Invalid max-age-days: ${value} (use a whole number, 0 or more)`,
   badKeep: (value) => `Invalid keep: ${value} (use a whole number, 0 or more)`,
   pruned: (dryRun, result) =>

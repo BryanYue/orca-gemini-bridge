@@ -683,6 +683,6 @@ export function runDoctor(options?: DoctorOptions): ScopedDoctorReport {
     ...(checkWeb ? { egoBrowserPath } : {}),
   }
 
-  if (!target && options?.cache !== false) saveDoctorCache(report as DoctorReport, options?.stateDir)
+  if (!target && options?.cache !== false) saveDoctorCache({ ...(report as DoctorReport), language: lang }, options?.stateDir)
   return report
 }

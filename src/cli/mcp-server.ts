@@ -23,7 +23,7 @@ const THIS_FILE = fileURLToPath(import.meta.url)
 const CLI_ENTRY = path.join(path.dirname(THIS_FILE), `gemini-bridge${path.extname(THIS_FILE)}`)
 
 export const PROTOCOL_VERSION = '2024-11-05'
-export const SERVER_INFO = { name: 'gemini-bridge', version: '0.2.0' }
+export const SERVER_INFO = { name: 'gemini-bridge', version: '0.3.0' }
 export const DEFAULT_WAIT_SECONDS = 45
 export const MAX_WAIT_SECONDS = 160
 
@@ -501,7 +501,8 @@ export function createMcpHandler(options: McpHandlerOptions) {
         }
         const { language } = loadConfig(stateDir)
         const code = err instanceof BridgeError ? err.code : 'internal_error'
-        const attention = stage ? errorAttention(code, stage, language) : undefined
+        const heldSlot = err instanceof BridgeError ? err.details.heldSlot : undefined
+        const attention = stage ? errorAttention(code, stage, language, heldSlot) : undefined
         if (code === 'invalid_params') {
           const message = (err as BridgeError).message
           return { jsonrpc: '2.0', id, error: { code: -32602, message, ...(attention ? { data: { attention } } : {}) } }

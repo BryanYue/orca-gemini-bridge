@@ -81,7 +81,7 @@ orca-gemini-bridge status --task-id <task_id> --json
   - 说的是**任务期间**有改动，不是「Gemini 改的」：你自己或别的 Agent 同时在改，也会算进来。想隔开，就给任务单独一个 worktree。
   - 看不到被 Git 忽略的文件，也不看 `.gemini-bridge/`。比较的是一轮开始和结束两个时刻，中间改了又改回去的可能看不出来。
   - `null`（界面上不显示任何一句）表示不知道，比如目录不是 Git 仓库、git 失败或超过 10 秒、桥接器没确认 Gemini 已经停下。它不代表没改动。
-  - 取消和超时的任务，要等确认 Gemini 停下后才记下结果，比状态变化晚一点，所以 `wait` 返回时可能还没有，再调一次 `status`。
+  - 取消的任务，要等确认 Gemini 停下后才记下结果，比状态变化晚一点，所以 `wait` 返回时可能还没有，再调一次 `status`。
 
 权限档位决定桥接器替你点哪些 Gemini.app 确认卡：
 
@@ -139,7 +139,7 @@ MCP 服务有四个工具：`dispatch`、`followup`、`status`、`cancel`。`set
 orca plugin install https://github.com/BryanYue/orca-gemini-bridge
 ```
 
-命令会停在 `approval_required`，列出插件要的权限，并给出带 `--approve` 的重跑命令。插件更新后要重新批准。插件 worker 以 `trusted-worker` 方式运行，拥有你的用户权限；权限清单不是沙箱。
+命令会停在 `approval_required`，列出插件要的权限，并给出带 `--approve` 的重跑命令。更新后的版本如果要得比你批准过的多，要重新批准。插件 worker 以 `trusted-worker` 方式运行，拥有你的用户权限；权限清单不是沙箱。
 
 设置可以用 `orca-gemini-bridge config` 改，也可以在 Orca 设置 → 插件 → Gemini Bridge (Unofficial) 里改，改的是同一份。用命令行改的，设置页要等插件下次启动才显示新值，比如重启 Orca 之后。要在插件启用时改设置页：停用时改的，重新启用后会被现有设置盖掉。
 
@@ -175,6 +175,7 @@ Claude Code 和 Codex 装插件就有桥接工具，Antigravity 没有，要单�
 - 取消或超时之后 Gemini 一定停下了。确认不了时，槽位留在 `error`。
 - 报发送失败时 Gemini 一定没收到，除非 `retry_safe` 是 `true`。见[排查问题](#排查问题)里的 `maybe_sent`。
 - App 和网页版一边失败时自动改走另一边。
+- 发给 Gemini 的内容全部用你设置的语言。桥接器附加的那几句说明一直是中文。网页版会让 Gemini 用任务书的语言回答；Gemini.app 没有这句要求，在意语言就写进任务书。
 
 ## 常用命令
 
@@ -231,7 +232,7 @@ orca-gemini-bridge --version
 
 - **模式。** `--mode workspace` 通过 Gemini.app 在目录里干活，`readonly_text` 是网页版普通对话，`web_task` 是网页自带的「任务」模式。
 - **路由。** 不带 `--dir` 走网页版。带 `--dir` 走 Gemini.app，除非 `--mode` 是 `readonly_text` 或 `web_task`；`--target app` 不能和这两个模式同时用。App 和网页版不会互相兜底，只有一个例外：自动路由的 `--dir` 任务在没有可用的 App 槽位时（都在忙，或空闲的绑定了别的目录）可以改走网页版，前提是你传了 `--allow-web-fallback`，且溢出设置开着（默认开）。这时网页版只收到任务书。
-- **追问。** 网页版开新对话，带上任务标题和上一轮结果的前 4000 个字符。Gemini.app 在原对话里继续。
+- **追问。** 网页版开新对话，带上任务标题和最近一次回答的前 4000 个字符；上一轮失败、没有回答时，带的是更早那一次的。Gemini.app 在原对话里继续。
 - **模型设置（仅网页版）。** `--model auto|fast|thinking|pro`、`--effort low|medium|high|xhigh`，或用 `--work-type` 预设：`extract`（fast、medium）、`implement`（fast、high）、`code` 和 `review`（pro、xhigh）。`xhigh` 对应页面上的「高」。Gemini.app 忽略这三个参数。账号的模型菜单用的是别的名字时，用 `orca-gemini-bridge config --set-model-keywords "fast=2.5 Flash,pro=2.5 Pro"` 对应上，引号里换成你菜单上的名字（键是 `fast`、`thinking`、`pro`）。
 - **槽位。** 默认 App 5 个、网页版 5 个，各自可设 1–10。
 - **结果。** 网页版回答边生成边写进 `result.md`，保留表格和代码块。
