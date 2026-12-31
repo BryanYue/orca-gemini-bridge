@@ -96,24 +96,27 @@ gemini-bridge doctor
 
 ### 2. 接入外部独立 CLI（MCP + Skill）
 
-作为 Orca 插件安装并批准后，Orca 按 `orca-plugin.json`（`contributes.mcpServers`）注册 `gemini-bridge` MCP；仅在 Orca 外部的独立 CLI 中使用时才需要运行 `setup-hosts.mjs`。
+作为 Orca 插件安装并批准后，Orca 按 `orca-plugin.json`（`contributes.mcpServers`）注册 `gemini-bridge` MCP；仅在 Orca 外部的独立 CLI 中使用时才需要运行 `setup-agent`。
 
-先预览改动：
-
-```bash
-node scripts/setup-hosts.mjs --agent all --dry-run
-```
-
-确认后执行（可选 `antigravity`、`codex`、`claude`、`all`）：
+先预览改动（不写任何文件，只显示会加的那一段）：
 
 ```bash
-node scripts/setup-hosts.mjs --agent all
+gemini-bridge setup-agent --agent all --dry-run
 ```
 
-写入前，脚本把每个已有配置文件复制为 `<文件>.bak`（`0600`；下次运行会覆盖），再原子替换配置文件。Codex 的 TOML 是按文本替换修改的，没有用 TOML 解析器，请核对改动。Skill 目录直接复制，不备份。会更新：
+确认后执行（可选 `antigravity`、`codex`、`claude`、`all`；`all` 会跳过没有配置文件的工具）：
+
+```bash
+gemini-bridge setup-agent --agent all
+```
+
+它只改自己那一段，并且先检查全部文件再动手：有一个不能安全地改，就一个都不写，并打印可以手动粘贴的片段；写入出错时，全部恢复原样。第一次改某个文件前，会在旁边存一份 `<文件>.gemini-bridge-backup-<时间>`（`0600`），以后不再覆盖。会更新：
 - **Antigravity**：`~/.gemini/config/mcp_config.json` 与 `~/.agents/skills/gemini-bridge`
-- **Codex CLI**：`~/.codex/config.toml`（共用 `~/.agents/skills/gemini-bridge`）
-- **Claude Code**：`~/.claude.json`、`~/.claude/.claude.json`（若存在）与 `~/.claude/skills/gemini-bridge`
+- **Codex CLI**：`~/.codex/config.toml`（或 `$CODEX_HOME/config.toml`），共用 `~/.agents/skills/gemini-bridge`
+- **Claude Code**：`~/.claude.json`、`~/.claude/.claude.json`（若存在）与 `~/.claude/skills/gemini-bridge`；设了 `CLAUDE_CONFIG_DIR` 时，改的是该目录下的 `.claude.json` 与 `skills/`
+- **Cursor**：不写文件；`--agent cursor` 打印可加到 `~/.cursor/mcp.json` 的片段
+
+`--uninstall` 会移除这一段。`~/.agents/skills` 里的共享 Skill 会保留，因为多个工具都在用。不会改 Orca 内部的 profile。`node scripts/setup-hosts.mjs` 仍可使用，效果相同。
 
 ### 3. 安装 Orca 插件（可选）
 

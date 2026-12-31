@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -200,8 +200,8 @@ test('doctor and setup-hosts ignore Orca internal claude-profiles and codex-acco
     const standaloneClaude = path.join(tmp, '.claude.json')
     const standaloneCodex = path.join(tmp, '.codex', 'config.toml')
     mkdirSync(path.dirname(standaloneCodex), { recursive: true })
-    writeFileSync(standaloneClaude, '{}', 'utf8')
-    writeFileSync(standaloneCodex, 'model = "o3"\n', 'utf8')
+    writeFileSync(standaloneClaude, '{}', { mode: 0o600 })
+    writeFileSync(standaloneCodex, 'model = "o3"\n', { mode: 0o640 })
 
     const orcaRoots = [
       path.join(tmp, 'Library', 'Application Support', 'orca'),
@@ -229,6 +229,9 @@ test('doctor and setup-hosts ignore Orca internal claude-profiles and codex-acco
         HOME: tmp,
         XDG_CONFIG_HOME: path.join(tmp, '.config'),
         APPDATA: path.join(tmp, 'AppData', 'Roaming'),
+        // What an Orca terminal sets: its own profiles, not the standalone tools.
+        CLAUDE_CONFIG_DIR: path.dirname(sentinels[0].file),
+        CODEX_HOME: path.dirname(sentinels[1].file),
       },
       encoding: 'utf8',
       timeout: 15000,
@@ -243,7 +246,7 @@ test('doctor and setup-hosts ignore Orca internal claude-profiles and codex-acco
 
     for (const { file, content } of sentinels) {
       assert.equal(readFileSync(file, 'utf8'), content)
-      assert.equal(existsSync(`${file}.bak`), false)
+      assert.deepEqual(readdirSync(path.dirname(file)), [path.basename(file)])
     }
 
     const check = checkHostProfilesSync(tmp)
@@ -252,7 +255,7 @@ test('doctor and setup-hosts ignore Orca internal claude-profiles and codex-acco
 
     if (process.platform !== 'win32') {
       assert.equal(statSync(standaloneClaude).mode & 0o777, 0o600)
-      assert.equal(statSync(standaloneCodex).mode & 0o777, 0o600)
+      assert.equal(statSync(standaloneCodex).mode & 0o777, 0o640)
     }
   })
 })
