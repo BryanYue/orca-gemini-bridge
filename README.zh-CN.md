@@ -35,7 +35,8 @@ orca-gemini-bridge doctor
 - 一定先全局安装。`setup-agent` 不能通过 `npx` 运行，因为 npx 的临时目录随时可能被清掉。
 - `all` 会跳过还没有配置文件的工具。想为它新建配置，就点名指定，例如 `--agent codex`。
 - 在 Agent 里开一个新会话，新配置才会生效。
-- 语言设置只影响 `doctor`、`setup-agent` 和路由报错；`--help` 和部分提示始终是中文。
+- 语言设置对命令行、MCP 服务和插件都生效。任务、目录和槽位的一些出错原因，以及任务结果里的「网页版」字样，英文界面下暂时还是中文。
+- 切换语言后要在 Agent 里开一个新会话：多数客户端只在连接时读一次 MCP 工具说明。
 
 ## 跑通第一个任务
 
@@ -130,7 +131,7 @@ MCP 服务有四个工具：`dispatch`、`followup`、`status`、`cancel`。`set
 
 ## Orca 插件（可选）
 
-插件在右侧栏提供面板，可以看槽位、进度和结果，还有审批按钮。
+插件在右侧栏提供面板，可以看槽位、进度和结果，还有审批按钮。面板也显示桥接器的资源占用，打开或刷新时采样。
 
 **只装插件不够。** Orca 用 `orca-gemini-bridge-mcp` 启动插件的 MCP 服务，只从 `PATH` 里找，找不到也不会改用旧名，所以还要装上面的 npm 包。缺这个命令时，`doctor` 和面板会给出安装方法，面板上有「复制安装命令」按钮。已经用 `setup-agent` 配过的工具继续用自己的配置，不会出现两份。
 
@@ -141,6 +142,15 @@ orca plugin install https://github.com/BryanYue/orca-gemini-bridge
 命令会停在 `approval_required`，列出插件要的权限，并给出带 `--approve` 的重跑命令。插件更新后要重新批准。插件 worker 以 `trusted-worker` 方式运行，拥有你的用户权限；权限清单不是沙箱。
 
 设置可以用 `orca-gemini-bridge config` 改，也可以在 Orca 设置 → 插件 → Gemini Bridge (Unofficial) 里改，改的是同一份。用命令行改的，设置页要等插件下次启动才显示新值，比如重启 Orca 之后。要在插件启用时改设置页：停用时改的，重新启用后会被现有设置盖掉。
+
+设置页上的说明写得短，其余的在这里：
+
+- **默认权限档位。** 每一档会点哪些确认卡，见[任务会不会改我的文件](#任务会不会改我的文件)。默认是 `ask`；`safe_auto` 和 `full_access` 需要手动开启。`safe_auto` 对读写卡只按工具名判断，对文件夹授权卡只比对目录名。派发时只能降权。
+- **默认模型**（仅网页版）。`fast` 适合日常、提取和单测，`thinking` 适合推理和综合，`pro` 适合深度分析和代码。`helium`、`carbon`、`neon` 是旧别名，仍然接受。`--work-type` 预设见[运行机制](#运行机制)。
+- **模型菜单关键词。** 优先于内置名称匹配，键是 `fast`、`thinking`、`pro`。
+- **槽位。** App 和网页版分开计数，默认合计 10 个。
+- **审批超时。** 等你审批的时间不计入任务超时。
+- **溢出到网页版。** 只对 `--target auto` 生效，`--target app` 不溢出。一边出错时不会自动改走另一边。
 
 Claude Code 和 Codex 装插件就有桥接工具，Antigravity 没有，要单独运行 `orca-gemini-bridge setup-agent --agent antigravity`。
 

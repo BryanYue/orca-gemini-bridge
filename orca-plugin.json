@@ -4,7 +4,7 @@
   "id": "gemini-bridge",
   "name": "Gemini Bridge (Unofficial)",
   "version": "0.2.0",
-  "description": "非官方 / Unofficial（与 Google 无关）：把 Gemini.app（任务模式）与 Gemini 网页版接到 CLI / stdio MCP，在后台驱动界面；在 Orca 侧边栏查看任务、槽位、审批状态与资源占用（打开或刷新时采样）。",
+  "description": "非官方（与 Google 无关）：把 Gemini.app（任务模式）和 Gemini 网页版接到命令行与 stdio MCP，在 Orca 侧边栏查看任务。Unofficial, not affiliated with Google: connects Gemini.app (Task mode) and Gemini on the web to a command line and a stdio MCP server, with tasks shown in the Orca sidebar.",
   "author": {
     "name": "BryanYue",
     "url": "https://github.com/BryanYue"
@@ -29,7 +29,7 @@
     "panels": [
       {
         "id": "gemini-bridge-panel",
-        "title": "Gemini 任务",
+        "title": "Gemini Bridge",
         "icon": "bot",
         "entry": "src/panel.tsx",
         "ui": "components"
@@ -38,25 +38,25 @@
     "statusBarItems": [
       {
         "id": "gemini-bridge-status",
-        "text": "Gemini 空闲",
+        "text": "Gemini",
         "icon": "bot",
         "tone": "neutral",
-        "tooltip": "查看 Gemini 后台任务与审批状态",
+        "tooltip": "查看 Gemini 任务与审批 / View Gemini tasks and approvals",
         "command": "gemini-bridge.openPanel"
       }
     ],
     "commands": [
       {
         "id": "gemini-bridge.openPanel",
-        "title": "Gemini Bridge: 打开任务面板"
+        "title": "Gemini Bridge: 打开任务面板 / Open Task Panel"
       },
       {
         "id": "gemini-bridge.runDoctor",
-        "title": "Gemini Bridge: 运行环境自检"
+        "title": "Gemini Bridge: 运行环境自检 / Run Environment Check"
       },
       {
         "id": "gemini-bridge.focusGemini",
-        "title": "Gemini Bridge: 切到 Gemini.app 处理审批"
+        "title": "Gemini Bridge: 切去 Gemini 审批 / Open Gemini to Approve"
       }
     ],
     "mcpServers": [
@@ -70,68 +70,68 @@
       {
         "key": "language",
         "title": "界面语言 / Language",
-        "description": "控制插件面板、状态栏、通知与环境自检的显示语言（默认简体中文）。",
+        "description": "插件、命令行和 MCP 用的语言，默认简体中文；MCP 工具说明要新开会话才会变。Language of the plugin, the command line and MCP, Chinese by default. MCP tool descriptions change in a new agent session.",
         "type": "string",
         "enum": ["zh", "en"],
         "enumLabels": [
-          "简体中文（默认）",
+          "简体中文",
           "English"
         ],
         "default": "zh"
       },
       {
         "key": "defaultPermission",
-        "title": "默认权限档位",
-        "description": "决定桥接器是否代点 Gemini.app 的确认卡。默认全部人工确认（ask）；自动放行（safe_auto / full_access）需用户手动开启。派发参数只能降权。本设置不是沙箱，限制不了 Gemini.app 自身读写文件。",
+        "title": "默认权限档位 / Default permission",
+        "description": "决定桥接器替你点哪些 Gemini.app 确认卡。请求批准（默认）：都不点，由你确认。替我批准：点掉读写文件和文件夹授权的，备份失败也继续。完全访问：风险高，命令、联网、删除也点掉，不限目录。这不是沙箱，限制不了 Gemini.app 自己读写文件。Which Gemini.app confirmations the bridge clicks for you. Ask (default): none, you answer each one. Safe Auto: reads, edits and folder access, even when a backup fails. Full Access: high risk, also commands, network access and deletion, in any directory. This is not a sandbox: it cannot limit what Gemini.app reads or writes by itself.",
         "type": "string",
         "enum": ["ask", "safe_auto", "full_access"],
         "enumLabels": [
-          "请求批准（默认：全部人工确认）",
-          "替我批准（需手动开启：按工具名放行读写；备份失败时继续且不备份；文件夹弹窗只比对目录名）",
-          "完全访问（高风险，需手动开启：点掉识别到的确认卡，含命令、联网、删除；代码不限目录）"
+          "请求批准 / Ask",
+          "替我批准 / Safe Auto",
+          "完全访问 / Full Access"
         ],
         "default": "ask"
       },
       {
         "key": "defaultModel",
-        "title": "默认模型",
-        "description": "仅网页版生效，Gemini.app 不切换模型。通用语义档位（extract=Fast+中，implement=Fast+高，code=Pro+极高，review=Pro+极高；兼容 helium/carbon/neon 别名）。单次派发可传 work_type/model 覆盖。",
+        "title": "默认模型 / Default model",
+        "description": "仅网页版生效，Gemini.app 不切换模型。单次派发可用 work_type 或 model 覆盖。Web only: Gemini.app never switches models. A dispatch can override this with work_type or model.",
         "type": "string",
         "enum": ["auto", "fast", "thinking", "pro"],
         "enumLabels": [
-          "自动（按 Gemini 默认）",
-          "Fast / Flash（日常/提取/单测）",
-          "Thinking（推理/综合）",
-          "Pro（深度分析/代码）"
+          "自动 / Auto",
+          "快速 / Fast",
+          "思考 / Thinking",
+          "Pro"
         ],
         "default": "auto"
       },
       {
         "key": "defaultThinkingLevel",
-        "title": "默认思考等级",
-        "description": "仅网页版生效：尽力切换网页的思考等级（对应工作流 effort）。",
+        "title": "默认思考等级 / Thinking level",
+        "description": "仅网页版生效，尽力切换网页上的思考等级；极高按网页的「高」处理。Web only, on a best-effort basis. Extra high selects the High option of the page.",
         "type": "string",
         "enum": ["low", "medium", "high", "xhigh"],
         "enumLabels": [
-          "低（快速高效）",
-          "中（深度适中）",
-          "高（详尽分析）",
-          "极高（xhigh；网页版按「高」处理）"
+          "低 / Low",
+          "中 / Medium",
+          "高 / High",
+          "极高 / Extra high"
         ],
         "default": "medium"
       },
       {
         "key": "modelMenuKeywords",
-        "title": "网页模型菜单关键词映射（可选）",
-        "description": "当账号网页端显示自定义/预览模型名时优先按这里匹配，例如 fast=Flash,thinking=Thinking,pro=Pro（留空只用内置候选）。",
+        "title": "模型菜单关键词（可选） / Model menu keywords (optional)",
+        "description": "网页菜单里的模型名和内置的不一样时才填，例如 fast=Flash,pro=Pro。Fill this in only when the model names in the web menu differ from the built-in ones, for example fast=Flash,pro=Pro.",
         "type": "string",
-        "placeholder": "例如: fast=Flash,pro=Pro",
+        "placeholder": "例如 / e.g. fast=Flash,pro=Pro",
         "default": ""
       },
       {
         "key": "maxAppSlots",
-        "title": "Gemini.app 并发槽位上限",
-        "description": "单账号同时复用的桌面任务对话槽位数（支持 1-10，默认 5；App 与 Web 合计默认 10 槽）。",
+        "title": "App 并发槽位 / App slots",
+        "description": "Gemini.app 最多同时用几个槽位，1-10，默认 5。How many Gemini.app slots can be in use at once: 1 to 10, default 5.",
         "type": "integer",
         "minimum": 1,
         "maximum": 10,
@@ -139,8 +139,8 @@
       },
       {
         "key": "maxWebSlots",
-        "title": "Gemini 网页版并发槽位上限",
-        "description": "同时复用的 ego-browser 网页会话槽位数（支持 1-10，默认 5）。",
+        "title": "网页版并发槽位 / Web slots",
+        "description": "Gemini 网页版最多同时用几个槽位，1-10，默认 5。How many Gemini web slots can be in use at once: 1 to 10, default 5.",
         "type": "integer",
         "minimum": 1,
         "maximum": 10,
@@ -148,8 +148,8 @@
       },
       {
         "key": "approvalTimeoutMin",
-        "title": "待审批超时止损（分钟）",
-        "description": "设为 0 关闭自动止损（持续保留进度等待人工确认或手动停止，等待审批期间不计入任务超时）；设为 1-240 分钟则超时后任务记为失败，并尝试停止 Gemini.app 中的任务。",
+        "title": "审批超时（分钟） / Approval timeout (minutes)",
+        "description": "0 表示一直等你确认或手动停止；1-240 表示超时后任务记为失败，并尝试停止 Gemini.app 里的任务。At 0 the task waits until you answer or stop it. With 1 to 240, the task fails after that many minutes and the bridge tries to stop it in Gemini.app.",
         "type": "integer",
         "minimum": 0,
         "maximum": 240,
@@ -157,30 +157,30 @@
       },
       {
         "key": "webEnabled",
-        "title": "启用 Gemini 网页版载体",
-        "description": "通过 ego-browser 后台驱动 gemini.google.com，用于纯文本调研、评审、代码与方案讨论。",
+        "title": "启用网页版 / Use Gemini Web",
+        "description": "用 ego-browser 在后台操作 gemini.google.com，做调研、评审和方案讨论。Drives gemini.google.com in the background with ego-browser, for research, reviews and design discussions.",
         "type": "boolean",
         "default": true
       },
       {
         "key": "webAllowOverflow",
-        "title": "App 槽位满时允许溢出到网页版",
-        "description": "只对自动路由（target=auto）到 Gemini.app 的目录任务生效，且调用方须传 allow_web_fallback=true；显式 target=app 不溢出。溢出后网页版只收到任务书文本，不接触本地文件。两边之间没有故障自动切换。",
+        "title": "允许溢出到网页版 / Overflow to the Web",
+        "description": "自动路由的目录任务没有可用的 App 槽位时改走网页版，派发时还要传 allow_web_fallback=true。网页版只收到任务书，读不到本地文件。An auto-routed directory task can go to the Web when no App slot is free, if the dispatch also passes allow_web_fallback=true. The Web gets only the brief, not your files.",
         "type": "boolean",
         "default": true
       },
       {
         "key": "egoServerName",
-        "title": "ego-browser 实例名（可选）",
-        "description": "留空使用默认 ego-browser 实例；填写后所有网页任务都改用这一个实例。",
+        "title": "ego-browser 实例名（可选） / ego-browser instance (optional)",
+        "description": "留空用默认实例；填写后所有网页任务都用这一个。Leave empty for the default instance. If you name one, every web task uses it.",
         "type": "string",
-        "placeholder": "留空使用默认 ego-browser 实例",
+        "placeholder": "默认实例 / Default instance",
         "default": ""
       },
       {
         "key": "systemNotifications",
-        "title": "启用任务通知",
-        "description": "任务进入待审批、完成或失败（含超时中止）时发送 Orca 通知。手动停止的任务不发。",
+        "title": "启用任务通知 / Task notifications",
+        "description": "任务待审批、完成或失败（含超时中止）时发送 Orca 通知，手动停止的不发。Orca notifies you when a task needs approval, finishes or fails (timeouts included), not when you stop it yourself.",
         "type": "boolean",
         "default": true
       }

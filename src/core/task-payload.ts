@@ -5,6 +5,7 @@
 import { taskAttention, type TaskAttention } from './attention.ts'
 import { loadConfig } from './config.ts'
 import { readResultText } from './handoff.ts'
+import { t } from './i18n.ts'
 import { buildSnapshot, isActiveStatus } from './store.ts'
 import type { TaskRecord } from './types.ts'
 
@@ -51,14 +52,14 @@ export function buildTaskPayload(
     routed_reason: task.routedReason,
   }
   if (task.status === 'running' && surface === 'mcp') {
-    payload.message = '任务正在后台执行，请勿重派；稍后调用 status(task_id=...) 获取结果。'
+    payload.message = t(config.language).mcpTaskRunning
   }
   if (task.status === 'needs_approval') {
     payload.approval_prompt = task.approvalPrompt
     payload.approval_reason = task.approvalReason
     payload.approval_timeout_min = config.approvalTimeoutMin
     if (surface === 'cli') payload.approval_required_at = task.approvalRequiredAt
-    else payload.message = '任务在 Gemini.app 中等待人工审批，请在 Orca 侧边栏点击「切去 Gemini 审批」处理。'
+    else payload.message = t(config.language).mcpTaskNeedsApproval
   }
   if (task.error) payload.error = task.error
   if (task.reason) payload.reason = task.reason
