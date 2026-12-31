@@ -1,7 +1,8 @@
 // A Gemini tab in which a reply is being written, for the scripts that look at it and stop it. It does what the real
 // page was seen to do on 2027-01-01: in Task mode Stop only opens a dialog that asks again, Gemini writes on until that
-// is confirmed, and stopping then takes 2 to 6 seconds, in which no reply can be found on the page. Leaving the page
-// stops nothing. The dialog is the real one, in fixtures/stop-dialog-*.html, without its styling.
+// is confirmed, and stopping then takes 2 to 6 seconds, in which no reply can be found on the page. A reply that is
+// stopped before it began gets its element all the same, but no word. Leaving the page stops nothing. The dialog is the
+// real one, in fixtures/stop-dialog-*.html, without its styling.
 import { readFileSync, writeFileSync } from 'node:fs'
 import type { EgoCommandRunner } from '../../src/drivers/gemini-web-driver.ts'
 
@@ -20,15 +21,18 @@ export interface FakeTabOptions {
   language?: 'zh' | 'en'
   /** The label of the Stop button, when it is not the one the bridge knows. */
   stopLabel?: string
-  /** `thinking`: no word of the reply is there yet. `finished`: it has just been written to its end. */
-  reply?: 'writing' | 'thinking' | 'finished'
+  /**
+   * `thinking`: no word of the reply is there yet. `starting`: the page has no element for it either, only some text
+   * that could be one. `finished`: it has just been written to its end.
+   */
+  reply?: 'writing' | 'thinking' | 'starting' | 'finished'
   /** The dialogs that Stop opens, as HTML. The button that does not just close one stops Gemini. */
   dialogs?: string[]
   /** A dialog that is open already. */
   openBefore?: string
   /** How long Gemini goes on after it was told to stop. null: it never stops. */
   stopsAfter?: number | null
-  /** From when on the conversation can be read again after that. null: never. */
+  /** From when on the conversation can be read again after that, or a reply that was `starting` has its element. null: never. */
   readableAfter?: number | null
   /** What the page says where the conversation was, as long as that cannot be read. */
   loading?: string
@@ -184,6 +188,7 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
   const text = new El(content)
   const answer = new El(answered, {}, [text])
   const placeholder = new El('div', {}, [loading])
+  const notYet = new El('div', {}, ['Gemini has not begun.'])
   // Something the page keeps hidden for a reason of its own.
   const main = new El('main', {}, [new El('div', { 'aria-hidden': 'true' }, [new El('button', { 'aria-label': words.stop })])])
   const input = new El('div', { role: 'textbox', contenteditable: 'true', 'aria-label': 'Ask Gemini' })
@@ -193,16 +198,16 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
   const body = new El('body', {}, [app, overlay])
   /** `parts` is all that is in the middle of the page. */
   const show = (...parts: El[]) => {
-    for (const part of [composer, placeholder, question, answer]) part.remove()
+    for (const part of [composer, placeholder, question, notYet, answer]) part.remove()
     for (const part of [...parts, composer]) main.append(part)
   }
-  const showConversation = () => show(question, ...(tab.reply === 'thinking' ? [] : [answer]))
+  const showConversation = () => show(question, ...{ thinking: [], starting: [notYet], writing: [answer], finished: [answer] }[tab.reply])
 
   let last = time.clock
   let due: Array<{ at: number; run: () => void }> = []
   const after = (ms: number, run: () => void) => void due.push({ at: last + ms, run })
   const writeUntil = (at: number) => {
-    if (tab.writing && tab.reply !== 'thinking' && at > last) text.append('x'.repeat(Math.ceil((at - last) / 10)))
+    if (tab.writing && tab.reply === 'writing' && at > last) text.append('x'.repeat(Math.ceil((at - last) / 10)))
     last = Math.max(last, at)
   }
   /** What has happened up to now. */
@@ -239,10 +244,16 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
       after(stopsAfter, () => {
         tab.writing = false
         stop.remove()
-        if (tab.reply !== 'thinking') text.append(words.ended[mode])
+        // A reply that never began stays without a word, and this is next to it.
+        if (tab.reply !== 'thinking') (tab.reply === 'starting' ? answer : text).append(words.ended[mode])
       })
     }
-    if (mode === 'task' && readableAfter !== null) after(readableAfter, showConversation)
+    if ((mode === 'task' || tab.reply === 'starting') && readableAfter !== null) {
+      after(readableAfter, () => {
+        if (tab.reply === 'starting') tab.reply = 'writing'
+        showConversation()
+      })
+    }
   }
   let pressed = false
   const stop = new El('button', { 'aria-label': options.stopLabel ?? words.stop }, [], () => {
@@ -265,10 +276,11 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
     tab.open = true
     last = time.clock
     text.childNodes = []
+    answer.childNodes = [text]
     question.childNodes = []
     question.append(prompt)
     showConversation()
-    if (tab.reply !== 'thinking') text.append('The first words.')
+    if (tab.reply === 'writing' || tab.reply === 'finished') text.append('The first words.')
     if (tab.reply !== 'finished') {
       tab.writing = true
       composer.append(stop)

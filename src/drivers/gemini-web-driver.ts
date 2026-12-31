@@ -2620,9 +2620,9 @@ try {
     while (first.pressed && !stopped && Date.now() < until) {
       await wait(400);
       const now = await look(false);
-      // While Gemini stops, the page is drawn anew, and for a while the reply cannot be found where it was. If there
-      // was none yet, the question has to do.
-      stopped = !now.busy && (first.reply ? now.reply === first.reply : Boolean(now.reply || now.asked));
+      // While Gemini stops, the page is drawn anew, and for a while the reply cannot be found where it was. A reply
+      // that had not begun may get its element only now. If there was none yet, the question has to do.
+      stopped = !now.busy && (now.reply === 'selector' || (first.reply ? now.reply === first.reply : Boolean(now.reply || now.asked)));
     }
     console.log(MARKER + JSON.stringify({ stopped, pressed: first.pressed }));
   }
