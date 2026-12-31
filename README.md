@@ -151,6 +151,9 @@ gemini-bridge status --json
 gemini-bridge status --all --json
 gemini-bridge slots --json
 gemini-bridge prune --dry-run --json
+
+# Print the version (-v works too). orca-gemini-bridge and orca-gemini-bridge-mcp are the same commands under the package name
+orca-gemini-bridge --version
 ```
 
 `dispatch --background` skips only the wait after submission. The command still waits for a free slot (up to 60 s by default) and submits the brief before it returns. Without it, the CLI then waits up to 120 s for the result (`--wait-seconds`, max 160).
