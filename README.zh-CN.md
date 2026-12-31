@@ -35,7 +35,7 @@
 - **双载体自动路由**
   - 不带 `--dir` 的任务走 **Gemini 网页版**（`readonly_text` 或 `web_task`）。网页版不读写本地文件。
   - 网页版任务（不带 `--dir`，或 `target=web`）未显式指定 `mode` 且 `work_type` 为 `code` / `review` 时，默认走网页版「任务」模式（`web_task`）；显式传 `mode: "readonly_text"` 仍走普通对话。
-  - 带 `--dir` 时，自动路由选 **Gemini.app** 任务模式，除非 `mode` 是 `readonly_text` 或 `web_task`。App 路径只能在 macOS 上用。网页版被关闭时，带 `--dir` 的 `readonly_text` 任务也会进 App，而 App 能写文件。
+  - 带 `--dir` 时，自动路由选 **Gemini.app** 任务模式，除非 `mode` 是 `readonly_text` 或 `web_task`。App 路径只能在 macOS 上用。网页版被关闭时，带 `--dir` 的 `readonly_text` 任务直接报错 `web_disabled`，不会改派给能写文件的 App。
   - App 和网页版之间没有故障自动切换。唯一例外：自动路由的 `--dir` 任务遇到 App 槽位全忙，且调用方传了 `--allow-web-fallback`（MCP 为 `allow_web_fallback: true`）、溢出设置开着时，才改走网页版。显式 `target=app` 不会溢出。溢出的任务只带任务书文本。
 - **网页版 Markdown 保留与流式读取**
   - 直接从 Gemini 网页 DOM 序列化提取 Markdown：保留 GFM 表格（`| --- |`）、代码围栏语言与 4 空格缩进、标题、嵌套列表、行内代码、粗斜体和链接，自动剔除复制/导出等按钮文字。
@@ -57,9 +57,11 @@
   - `full_access`（完全访问，高风险、需手动开启）：识别到的确认卡全部点掉，包括执行命令、联网、删除类工具。代码不限制目录，只应在可信目录使用。
   - 档位只决定桥接器代点哪些确认卡，不是沙箱：桥接器限制不了 Gemini.app 读写什么，App 任务没有只读档。
   - 单次任务的 `permission_cap` 只能降权。能执行 shell 命令的 Agent 仍可用 `gemini-bridge config --set-permission` 改全局默认值。
+  - 追问的权限不会高于前一轮，即使你调高了全局默认值，或传了更高的 `permission_cap`。需要更高权限时请新派任务。
   - 文件夹授权卡只比较目录名，不比较完整路径。
   - 禁止将 `~/.orca/bots/`（含软链接绕行）作为 `target=app` 工作目录。
   - 取消待审批任务时先拒绝授权弹窗，再在短窗口内点击后续出现的「停止」按钮。
+  - 审批超时后，如果确认不了 Gemini.app 已停下，槽位会留在 `error`。请先检查对话，再到面板里释放槽位，或运行 `gemini-bridge slots --release <slot_id>`。
 - **Orca 右侧栏状态与跨会话跳转**
   - 点击底部状态栏（`Gemini 空闲` / `运行中` / `待审批`）自动打开右侧栏面板。
   - 只有任务进入待审批时发通知；完成和失败都不发。

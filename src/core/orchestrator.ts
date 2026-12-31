@@ -33,6 +33,7 @@ import { checkDirectoryAllowed } from './security.ts'
 import {
   appendEvent,
   ensureSlots,
+  isActiveStatus,
   loadDoctorCache,
   loadSlots,
   loadTask,
@@ -322,15 +323,31 @@ export class BridgeOrchestrator {
     )
   }
 
-  private async updateSlot(slotId: string, patch: Partial<SlotRecord>): Promise<void> {
-    await withLock(
+  /**
+   * Applies `patch` only if no task is using the slot, and returns the slot as stored afterwards.
+   * The status counts as well as the owner: cancel() ends the task first and keeps the slot busy
+   * until stopTask has returned.
+   */
+  private async updateFreeSlot(
+    slotId: string,
+    patch: Partial<SlotRecord> | null,
+  ): Promise<{ free: boolean; slot: SlotRecord | null }> {
+    return withLock(
       'slots',
       () => {
         const slots = loadSlots(this.stateDir)
         const slot = slots.find((s) => s.id === slotId)
-        if (!slot) return
-        Object.assign(slot, patch, { updatedAt: this.now() })
-        saveSlots(slots, this.stateDir)
+        if (!slot) return { free: false, slot: null }
+        const owner = slot.currentTaskId ? loadTask(slot.currentTaskId, this.stateDir) : null
+        const free =
+          slot.status !== 'busy' &&
+          slot.status !== 'needs_approval' &&
+          !(owner && isActiveStatus(owner.status))
+        if (free && patch) {
+          Object.assign(slot, patch, { updatedAt: this.now() })
+          saveSlots(slots, this.stateDir)
+        }
+        return { free, slot }
       },
       { stateDir: this.stateDir, label: `update-${slotId}` },
     )
@@ -423,6 +440,7 @@ export class BridgeOrchestrator {
     )
   }
 
+  /** Slots in use are skipped and returned as they are, so one running task does not block the rest. */
   async prepareAppSlots(options: { count?: number; mountDir: string }): Promise<SlotRecord[]> {
     const config = loadConfig(this.stateDir)
     const sec = checkDirectoryAllowed(options.mountDir)
@@ -431,11 +449,12 @@ export class BridgeOrchestrator {
     }
 
     const count = Math.min(config.maxAppSlots, Math.max(1, options.count ?? config.maxAppSlots))
-    const prepared: SlotRecord[] = []
+    const result: SlotRecord[] = []
 
     await withLock(
       'slots',
       () => {
+        reapDeadLeases(this.stateDir)
         ensureSlots(config, this.stateDir)
       },
       { stateDir: this.stateDir },
@@ -443,35 +462,28 @@ export class BridgeOrchestrator {
 
     for (let i = 1; i <= count; i++) {
       const slotId = `app-${i}`
-      if (this.appDriver.prepareSlot) {
-        const res = await this.appDriver.prepareSlot(i, sec.canonicalDir)
-        if (!res.ok) {
-          await this.updateSlot(slotId, {
+      let current = await this.updateFreeSlot(slotId, null)
+      if (current.free) {
+        const res = await this.appDriver.prepareSlot?.(i, sec.canonicalDir)
+        if (res && !res.ok) {
+          await this.updateFreeSlot(slotId, {
             status: 'error',
             lastError: res.error ?? '初始化槽位失败',
           })
           throw new BridgeError('prepare_slot_failed', res.error ?? `槽位 ${slotId} 初始化失败`)
         }
-        await this.updateSlot(slotId, {
+        current = await this.updateFreeSlot(slotId, {
           status: 'idle',
           mountDir: sec.canonicalDir,
-          convTitle: res.convTitle ?? `Bridge Slot ${i}`,
-          convId: res.convId ?? null,
-          lastError: null,
-        })
-      } else {
-        await this.updateSlot(slotId, {
-          status: 'idle',
-          mountDir: sec.canonicalDir,
-          convTitle: `Bridge Slot ${i}`,
+          convTitle: res?.convTitle ?? `Bridge Slot ${i}`,
+          ...(res ? { convId: res.convId ?? null } : {}),
           lastError: null,
         })
       }
-      const latest = loadSlots(this.stateDir).find((s) => s.id === slotId)
-      if (latest) prepared.push(latest)
+      if (current.slot) result.push(current.slot)
     }
 
-    return prepared
+    return result
   }
 
   async startTask(req: DispatchRequest): Promise<TaskRecord> {
@@ -553,8 +565,7 @@ export class BridgeOrchestrator {
 
       const prefersOverflowWebTask =
         overflowedFromApp &&
-        (resolvedTier.workType === 'code' || resolvedTier.workType === 'review') &&
-        req.mode !== 'readonly_text'
+        (resolvedTier.workType === 'code' || resolvedTier.workType === 'review')
       const resolvedWebMode: WebMode | null =
         chosenTarget === 'web'
           ? route.mode === 'web_task' || prefersOverflowWebTask
@@ -952,8 +963,9 @@ export class BridgeOrchestrator {
         const prevResultPath = fresh.resultPath
         const prevBriefPath = fresh.briefPath
 
-        const effectiveCap = req.permissionCap ?? fresh.permissionRequested ?? null
-        const perm = resolveEffectivePermission(latestConfig.defaultPermission, effectiveCap)
+        const previousRound = fresh.permissionEffective
+        const requested = req.permissionCap ?? fresh.permissionRequested ?? null
+        const perm = resolveEffectivePermission(latestConfig.defaultPermission, requested, previousRound)
         const resolvedTier = req.workType
           ? resolveModelAndThinking({
               workType: req.workType,
@@ -988,6 +1000,11 @@ export class BridgeOrchestrator {
         picked.updatedAt = now
         saveSlots(slots, this.stateDir)
 
+        // Stored together with `running`: from here on a poller may recompute the level from this record.
+        fresh.permissionRequested = requested
+        fresh.permissionPreviousRound = previousRound
+        fresh.permissionEffective = perm.effective
+        fresh.permissionClamped = perm.clamped
         fresh.status = 'running'
         fresh.slotId = picked.id
         fresh.workerPid = process.pid
@@ -1001,15 +1018,13 @@ export class BridgeOrchestrator {
           prevResultText,
           prevResultPath,
           prevBriefPath,
-          effectiveCap,
-          perm,
           resolvedTier,
         }
       },
       { stateDir: this.stateDir, label: `followup-reserve-${req.taskId}` },
     )
 
-    const { slot, task: activeTask, prevTaskState, prevResultText, prevResultPath, prevBriefPath, effectiveCap, perm, resolvedTier } = reserved
+    const { slot, task: activeTask, prevTaskState, prevResultText, prevResultPath, prevBriefPath, resolvedTier } = reserved
 
     try {
       const followupId = `fu-${activeTask.followups.length + 1}-${this.now()}`
@@ -1038,9 +1053,6 @@ export class BridgeOrchestrator {
       activeTask.resultPath = files.resultPath
       activeTask.resultPreview = ''
       activeTask.slotId = slot.id
-      activeTask.permissionRequested = effectiveCap
-      activeTask.permissionEffective = perm.effective
-      activeTask.permissionClamped = perm.clamped
       activeTask.model = resolvedTier.model
       activeTask.thinkingLevel = resolvedTier.thinkingLevel
       activeTask.workType = resolvedTier.workType
@@ -1360,7 +1372,11 @@ export class BridgeOrchestrator {
         ...slot,
         mountDir: slot.mountDir ?? task.mountDir,
       }
-      const livePerm = resolveEffectivePermission(config.defaultPermission, task.permissionRequested)
+      const livePerm = resolveEffectivePermission(
+        config.defaultPermission,
+        task.permissionRequested,
+        task.permissionPreviousRound,
+      )
       const pollRes = await this.appDriver.poll(
         pollSlot,
         livePerm.effective,

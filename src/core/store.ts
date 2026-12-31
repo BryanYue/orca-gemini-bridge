@@ -76,7 +76,7 @@ export interface PruneResult {
   keptTasks: number
 }
 
-function isActiveStatus(status: TaskRecord['status']): boolean {
+export function isActiveStatus(status: TaskRecord['status']): boolean {
   return status === 'queued' || status === 'running' || status === 'needs_approval'
 }
 
