@@ -92,5 +92,6 @@ export interface WebPollOutput {
 export interface WebDriver {
   dispatch(input: WebDispatchInput): Promise<WebDispatchOutput>
   poll(slot: SlotRecord, resultPath: string, egoServerName: string): Promise<WebPollOutput>
-  stopTask(slot: SlotRecord, egoServerName: string): Promise<boolean>
+  /** True only if Gemini was seen to stop, or if the round of `resultPath` has not been sent to it yet. */
+  stopTask(slot: SlotRecord, egoServerName: string, resultPath: string): Promise<boolean>
 }

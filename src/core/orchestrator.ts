@@ -467,7 +467,7 @@ export class BridgeOrchestrator {
       stopped =
         task.target === 'app'
           ? await this.appDriver.stopTask(slot)
-          : await this.webDriver.stopTask(slot, egoServerName)
+          : await this.webDriver.stopTask(slot, egoServerName, task.resultPath)
     } catch {
       stopped = false
     }
@@ -487,6 +487,37 @@ export class BridgeOrchestrator {
     const heldFor = stopped ? null : this.text.stopUnconfirmed[task.target]
     await this.releaseSlotInternal(slot.id, task.id, heldFor, ended)
     return ended
+  }
+
+  /**
+   * Stops a Web round that went out although it had been cancelled by then. The cancel may have come before there was
+   * anything to stop and given the slot back. Unless Gemini is seen to stop now, the slot is held after all.
+   */
+  private async stopLateRound(round: TaskRecord, slot: SlotRecord, egoServerName: string): Promise<TaskRecord> {
+    let stopped = false
+    try {
+      stopped = await this.webDriver.stopTask(slot, egoServerName, round.resultPath)
+    } catch {
+      stopped = false
+    }
+    if (stopped) return loadTask(round.id, this.stateDir) ?? round
+    return withLock(
+      'slots',
+      () => {
+        const heldFor = this.text.stopUnconfirmed.web
+        const slots = loadSlots(this.stateDir)
+        // Another task may have it by now, and that one keeps it.
+        const free = slots.find((s) => s.id === slot.id && s.status === 'idle')
+        if (free) {
+          endLease(free, this.now(), heldFor)
+          saveSlots(slots, this.stateDir)
+        }
+        const fresh = loadTask(round.id, this.stateDir) ?? round
+        if (fresh.resultPath !== round.resultPath || isActiveStatus(fresh.status)) return fresh
+        return saveTask({ ...fresh, error: fresh.error ?? heldFor, ...(free && { slotHeld: true }) }, this.stateDir)
+      },
+      { stateDir: this.stateDir, label: `late-round-${round.id}` },
+    )
   }
 
   async releaseSlot(slotId: string): Promise<SlotRecord> {
@@ -855,7 +886,7 @@ export class BridgeOrchestrator {
             return {
               task: freshTask ?? task,
               aborted: true,
-              stopSlot: res.ok && !res.done
+              stopSlot: (res.ok && !res.done) || res.maybeSent
                 ? { ...slot, taskSpaceName: res.taskSpaceName ?? slot.taskSpaceName }
                 : null,
             }
@@ -911,14 +942,9 @@ export class BridgeOrchestrator {
         },
         { stateDir: this.stateDir, label: `dispatch-commit-${task.id}` },
       )
-      if (webCommit.aborted && webCommit.stopSlot) {
-        try {
-          await this.webDriver.stopTask(webCommit.stopSlot, config.egoServerName)
-        } catch {
-          // best-effort stop after concurrent cancel
-        }
-      }
-      return webCommit.task
+      return webCommit.aborted && webCommit.stopSlot
+        ? await this.stopLateRound(task, webCommit.stopSlot, config.egoServerName)
+        : webCommit.task
     } catch (err) {
       if (
         savedTask &&
@@ -1249,7 +1275,7 @@ export class BridgeOrchestrator {
             return {
               task: freshTask ?? activeTask,
               aborted: true,
-              stopSlot: res.ok && !res.done
+              stopSlot: (res.ok && !res.done) || res.maybeSent
                 ? { ...slot, taskSpaceName: res.taskSpaceName ?? slot.taskSpaceName }
                 : null,
             }
@@ -1286,14 +1312,9 @@ export class BridgeOrchestrator {
         },
         { stateDir: this.stateDir, label: `followup-commit-${activeTask.id}` },
       )
-      if (webFuCommit.aborted && webFuCommit.stopSlot) {
-        try {
-          await this.webDriver.stopTask(webFuCommit.stopSlot, reserved.config.egoServerName)
-        } catch {
-          // best-effort stop after concurrent cancel
-        }
-      }
-      return webFuCommit.task
+      return webFuCommit.aborted && webFuCommit.stopSlot
+        ? await this.stopLateRound(activeTask, webFuCommit.stopSlot, reserved.config.egoServerName)
+        : webFuCommit.task
     } catch (err) {
       await withLock(
         'slots',
@@ -1872,7 +1893,7 @@ export class BridgeOrchestrator {
         if (result.task.target === 'app') {
           stopped = await this.appDriver.stopTask(result.ownedSlot)
         } else {
-          stopped = await this.webDriver.stopTask(result.ownedSlot, config.egoServerName)
+          stopped = await this.webDriver.stopTask(result.ownedSlot, config.egoServerName, result.task.resultPath)
         }
       } catch {
         stopped = false

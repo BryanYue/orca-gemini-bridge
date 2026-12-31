@@ -561,6 +561,8 @@ export function serializeGeminiMessageElement(root: any): string {
 export function inspectGeminiWebPage(doc: any, options?: any): any {
   var opts = options || {}
   var markTargets = Boolean(opts.markTargets)
+  // An open dialog marks the page behind it as hidden, but only for screen readers. With this, what is there counts.
+  var behindDialog = Boolean(opts.behindDialog)
   var skipTags: any = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1 }
 
   function getAttr(el: any, name: any): string {
@@ -668,7 +670,7 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
     var view = doc && doc.defaultView ? doc.defaultView : null
     while (cur && guard < 60) {
       if (cur.hidden) return false
-      if (getAttr(cur, 'aria-hidden') === 'true') return false
+      if (getAttr(cur, 'aria-hidden') === 'true' && !(behindDialog && getParent(cur) === rootNode)) return false
       if (cur.style && (cur.style.display === 'none' || cur.style.visibility === 'hidden')) return false
       if (view && typeof view.getComputedStyle === 'function') {
         try {
@@ -2543,70 +2545,90 @@ try {
 `.trim()
 }
 
-export function buildWebStopScript(taskSpaceName: string, marker = RESULT_MARKER): string {
+/** How long a stop script looks. In Task mode Gemini was seen to go on for up to 6 seconds after it was told to stop. */
+const WEB_STOP_MS = 15_000
+
+/**
+ * Says `stopped` only if Gemini was seen to stop: it is not busy, and its conversation can be read. The page is never
+ * left, because that stops nothing and takes the Stop button away from the user.
+ */
+export function buildWebStopScript(
+  taskSpaceName: string,
+  marker = RESULT_MARKER,
+  baseline?: WebBaselineState | null,
+): string {
   return `
 const NAME = ${JSON.stringify(taskSpaceName)};
 const MARKER = ${JSON.stringify(marker)};
+const BASELINE = ${JSON.stringify(baseline ?? null)};
 try {
   const spaces = await listTaskSpaces();
   const entry = spaces.find((s) => s.name === NAME);
   if (!entry) {
-    console.log(MARKER + JSON.stringify({ stopped: true }));
+    console.log(MARKER + JSON.stringify({ stopped: false, spaceMissing: true }));
   } else {
     const task = ${buildTaskSpaceAcquireJs(false)};
     const page = task.page("p1");
-    const res = await page.evaluate(() => {
-      const fn = ${inspectGeminiWebPage.toString()};
-      fn(document, { markTargets: true });
-      const findDeep = (root) => {
-        const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
-        for (const el of list) {
-          if (el.getAttribute && el.getAttribute('data-gb-stop') === '1') return el;
-          if (el.shadowRoot) {
-            const hit = findDeep(el.shadowRoot);
-            if (hit) return hit;
-          }
-        }
-        return null;
+    const until = Date.now() + ${WEB_STOP_MS};
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    // Says what the page shows. Either presses Stop, if it is there, or answers the dialog that Stop has opened.
+    const look = (pressStop) => page.evaluate(({ pressStop, base }) => {
+      const inspectFn = ${inspectGeminiWebPage.toString()};
+      const extractFn = ${extractGeminiWebState.toString()};
+      const info = inspectFn(document, { markTargets: pressStop, behindDialog: true });
+      const reply = extractFn(document, base);
+      const dialogs = Array.from(document.querySelectorAll('mat-dialog-container'));
+      if (pressStop) for (const el of dialogs) el.setAttribute('data-gb-dialog', 'before');
+      const opened = dialogs.filter((el) => el.getAttribute('data-gb-dialog') !== 'before');
+      const seen = {
+        pressed: false,
+        busy: Boolean(info.busy) || opened.length > 0,
+        reply: reply.responseCount > 0 ? reply.source : '',
+        text: reply.text,
+        asked: Boolean(document.querySelector('user-query, [data-test-id="user-query"], [data-testid="user-query"]')),
       };
-      const stopBtn = findDeep(document);
-      const attrs = ['data-gb-composer', 'data-gb-send', 'data-gb-picker', 'data-gb-task', 'data-gb-stop'];
-      const clear = (root) => {
-        const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
-        for (const el of list) {
-          for (const a of attrs) {
-            if (el.getAttribute && el.getAttribute(a)) el.removeAttribute(a);
-          }
-          if (el.shadowRoot) clear(el.shadowRoot);
+      if (!pressStop) {
+        const buttons = opened.length === 1 ? Array.from(opened[0].querySelectorAll('button')) : [];
+        if (buttons.length === 2 && !opened[0].hasAttribute('data-gb-dialog')) {
+          opened[0].setAttribute('data-gb-dialog', 'answered');
+          const label = (el) => String(el.innerText || el.textContent || '').trim();
+          (buttons.find((el) => label(el) === '是，取消') || buttons[1]).click();
         }
-      };
-      if (stopBtn && typeof stopBtn.click === 'function') {
-        stopBtn.click();
-        clear(document);
-        return { clicked: true, url: location.href };
+        return seen;
       }
-      clear(document);
-      return { clicked: false, url: location.href };
-    });
+      const all = (root) => Array.from(root.querySelectorAll('*')).flatMap((el) => [el, ...(el.shadowRoot ? all(el.shadowRoot) : [])]);
+      const marked = all(document);
+      const stopBtn = marked.find((el) => el.getAttribute('data-gb-stop') === '1');
+      for (const el of marked) {
+        for (const a of ['data-gb-composer', 'data-gb-send', 'data-gb-picker', 'data-gb-task', 'data-gb-stop']) {
+          if (el.hasAttribute(a)) el.removeAttribute(a);
+        }
+      }
+      if (stopBtn) {
+        stopBtn.click();
+        seen.pressed = true;
+      }
+      return seen;
+    }, { pressStop, base: BASELINE }).catch(() => ({ pressed: false, busy: true })); // Not seen to stop, so not stopped.
 
     let stopped = false;
-    if (res && res.clicked) {
-      await new Promise((r) => setTimeout(r, 400));
-      const check = await page.evaluate(() => {
-        const fn = ${inspectGeminiWebPage.toString()};
-        const info = fn(document, { markTargets: false });
-        return { busy: Boolean(info && info.busy), url: location.href };
-      }).catch(() => ({ busy: true, url: '' })); // Not seen to stop, so not stopped.
-      stopped = !check.busy;
-      if (!stopped && String(check.url || res.url || '').includes('/app/')) {
-        await page.goto("about:blank");
-        stopped = true;
-      }
-    } else if (String((res && res.url) || '').includes('/app/')) {
-      await page.goto("about:blank");
-      stopped = true;
+    let first = await look(true);
+    if (!first.pressed) {
+      // Either the reply has just been finished, or Stop is there and was not recognized. Then the reply goes on.
+      const earlier = first;
+      await wait(3000);
+      first = await look(true);
+      stopped = !first.pressed && !earlier.busy && !first.busy && Boolean(first.text) && first.text === earlier.text;
     }
-    console.log(MARKER + JSON.stringify({ stopped: Boolean(stopped) }));
+    while (first.pressed && !stopped && Date.now() < until) {
+      await wait(400);
+      const now = await look(false);
+      // While Gemini stops, the page is drawn anew, and for a while the reply cannot be found where it was. If there
+      // was none yet, the question has to do.
+      stopped = !now.busy && (first.reply ? now.reply === first.reply : Boolean(now.reply || now.asked));
+    }
+    console.log(MARKER + JSON.stringify({ stopped }));
   }
 } catch {
   console.log(MARKER + JSON.stringify({ stopped: false }));
@@ -2875,11 +2897,14 @@ export class GeminiWebDriver implements WebDriver {
     }
   }
 
-  async stopTask(slot: SlotRecord, egoServerName: string): Promise<boolean> {
+  async stopTask(slot: SlotRecord, egoServerName: string, resultPath: string): Promise<boolean> {
     const spaceName = slot.taskSpaceName || `gemini-bridge-web-${slot.index}`
-    const script = buildWebStopScript(spaceName)
-    const res = await this.runner.runScript(script, egoServerName, 15000)
-    const parsed = parseEgoFromStreams<{ stopped?: boolean }>(res.stdout, res.stderr)
+    const script = buildWebStopScript(spaceName, RESULT_MARKER, loadBaseline(resultPath))
+    const res = await this.runner.runScript(script, egoServerName, WEB_STOP_MS + 5000)
+    const parsed = parseEgoFromStreams<{ stopped?: boolean; spaceMissing?: boolean }>(res.stdout, res.stderr)
+    // Closing the tab does not stop Gemini. Without a tab there is nothing to stop only if this round has not been
+    // sent: the first of these files is there while it is being sent, the second once it has been.
+    if (parsed?.spaceMissing) return ![getStagePath(resultPath), getBaselinePath(resultPath)].some((file) => existsSync(file))
     return Boolean(parsed?.stopped)
   }
 }

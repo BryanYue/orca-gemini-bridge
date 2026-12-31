@@ -1673,6 +1673,23 @@ test('new x9f619 UI extracts model-response cleanly without content_copy/edit in
   assert.equal(tier2.text.includes('edit'), false)
 })
 
+test('the page behind an open dialog counts only for the one who asks for it', () => {
+  // Angular marks what is next to its overlay as hidden for as long as a dialog is open.
+  const doc = makeMockDoc([
+    mEl('chat-app', [mEl('main', [mEl('form', [
+      mEl('div', [], { attrs: { role: 'textbox', contenteditable: 'true' } }),
+      mEl('button', [], { attrs: { 'aria-label': '停止回答' } }),
+    ])])], { attrs: { 'aria-hidden': 'true' } }),
+  ])
+  const seen = (options?: object) => {
+    const { composerFound, stopFound, busy } = inspectGeminiWebPage(doc, options)
+    return [composerFound, stopFound, busy]
+  }
+  // A dispatch does not type into a page that has a dialog in front of it.
+  assert.deepEqual(seen(), [false, false, false])
+  assert.deepEqual(seen({ behindDialog: true }), [true, true, true])
+})
+
 test('v0.1.3 hardening: CSP-safe scripts, side-nav exclusion inside main, toolbar stability, and cross-process poll persistence', async () => {
   // 1. Zero eval() in all generated browser scripts
   const dScript = buildWebDispatchScript({ taskSpaceName: 's1', prompt: 'hi', isFollowup: false, webMode: 'task', stagePath: '/tmp/unused/.web-stage.json' })
@@ -1681,7 +1698,8 @@ test('v0.1.3 hardening: CSP-safe scripts, side-nav exclusion inside main, toolba
   assert.equal(dScript.includes('eval('), false)
   assert.equal(pScript.includes('eval('), false)
   assert.equal(sScript.includes('eval('), false)
-  assert.equal(sScript.includes('about:blank'), true)
+  // Leaving the page stops nothing, and takes the Stop button away from the user.
+  assert.equal(/goto|about:blank/.test(sScript), false)
 
   // 2. side-nav inside <main> is completely excluded from baseline and Tier 2 extraction
   const sideNavPre = makeMockDoc([

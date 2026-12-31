@@ -35,43 +35,6 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as
   ...args: string[]
 ) => (...vals: unknown[]) => Promise<void>
 
-export interface FakeStopOptions {
-  url?: string
-  /** false: there is no Stop button. */
-  stopFound?: boolean
-  /** What a look at the page brings after the click. `lost`: it cannot be looked at. */
-  then?: 'idle' | 'busy' | 'lost'
-  /** false: the page cannot be left. */
-  leaves?: boolean
-}
-
-/** Executes a whole stop script, without real waiting. Returns what it printed and whether it left the page. */
-export async function runStopScript(
-  script: string,
-  { url = 'https://gemini.google.com/app/c0ffee', stopFound = true, then = 'idle', leaves = true }: FakeStopOptions,
-): Promise<{ lines: string[]; left: boolean }> {
-  const run = { lines: [] as string[], left: false }
-  const page = {
-    evaluate: async (fn: unknown) => {
-      if (String(fn).includes('stopBtn.click()')) return { clicked: stopFound, url }
-      if (then === 'lost') throw new Error('Execution context was destroyed')
-      return { busy: then === 'busy', url }
-    },
-    goto: async () => {
-      if (!leaves) throw new Error('page gone')
-      run.left = true
-    },
-  }
-  const name = JSON.parse(script.match(/^const NAME = (".*");$/m)![1]) as string
-  await new AsyncFunction('listTaskSpaces', 'useTaskSpace', 'setTimeout', 'console', script)(
-    async () => [{ name, ownership: 'agent' }],
-    async () => ({ page: () => page }),
-    (fn: () => void) => setImmediate(fn),
-    { log: (line: string) => run.lines.push(line) },
-  )
-  return run
-}
-
 /** Executes a whole dispatch script against a stateful fake page, without real waiting. */
 export async function runDispatchScript(
   script: string,

@@ -235,6 +235,7 @@ orca-gemini-bridge --version
 - **追问。** 网页版开新对话，带上任务标题和最近一次回答的前 4000 个字符；上一轮失败、没有回答时，带的是更早那一次的。Gemini.app 在原对话里继续。
 - **模型设置（仅网页版）。** `--model auto|fast|thinking|pro`、`--effort low|medium|high|xhigh`，或用 `--work-type` 预设：`extract`（fast、medium）、`implement`（fast、high）、`code` 和 `review`（pro、xhigh）。`xhigh` 对应页面上的「高」。Gemini.app 忽略这三个参数。账号的模型菜单用的是别的名字时，用 `orca-gemini-bridge config --set-model-keywords "fast=2.5 Flash,pro=2.5 Pro"` 对应上，引号里换成你菜单上的名字（键是 `fast`、`thinking`、`pro`）。
 - **槽位。** 默认 App 5 个、网页版 5 个，各自可设 1–10。
+- **停止网页任务。** 取消或超时后，桥接器会点「停止」，Gemini 弹框再问一次时替你确认，然后看着它停下，最长约 20 秒。没看到它停下，就让标签页留在那条对话上，方便你手动停，槽位留在 `error`，等你释放。关掉标签页停不下 Gemini。
 - **结果。** 网页版回答边生成边写进 `result.md`，保留表格和代码块。
 - **焦点。** 只有你主动要求时（点插件里的「切去 Gemini 审批」），桥接器才把 Gemini.app 切到前台。
 - **Orca 通知。** 任务需要审批、完成或失败时插件会发通知；你自己取消的不发，插件启动时已经结束的任务也不补发。
