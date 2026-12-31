@@ -36,6 +36,7 @@ orca-gemini-bridge doctor
 - `all` 会跳过还没有配置文件的工具。想为它新建配置，就点名指定，例如 `--agent codex`。
 - 在 Agent 里开一个新会话，新配置才会生效。
 - 语言设置只影响 `doctor`、`setup-agent` 和路由报错；`--help` 和部分提示始终是中文。
+- 装了 [Orca 插件](#orca-插件可选)的话，语言要在插件设置里改。
 
 ## 跑通第一个任务
 
@@ -134,6 +135,8 @@ orca plugin install https://github.com/BryanYue/orca-gemini-bridge
 ```
 
 命令会停在 `approval_required`，列出插件要的权限，并给出带 `--approve` 的重跑命令。插件更新后要重新批准。插件 worker 以 `trusted-worker` 方式运行，拥有你的用户权限；权限清单不是沙箱。
+
+**装了插件以后，设置要在 Orca 设置 → 插件 → Gemini Bridge (Unofficial) 里改：** 插件每次启动都会用自己的 12 项设置覆盖 `config.json`，用 `orca-gemini-bridge config` 改过的会丢。插件默认中文，想要英文就把 `界面语言 / Language` 选成 `English`。只在命令行调低过的权限档位，也会回到插件里更高的那一档，所以要调低权限，在插件的 `默认权限档位` 里调。Claude Code 和 Codex 装插件就有桥接工具，Antigravity 没有，要单独运行 `orca-gemini-bridge setup-agent --agent antigravity`。
 
 ## 能依赖什么
 
