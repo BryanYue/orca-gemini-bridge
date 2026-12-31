@@ -378,6 +378,7 @@ export function toTaskView(
     ...(attention ? { attention } : {}),
     overflowedFromApp: task.overflowedFromApp,
     routedReason: task.routedReason,
+    workspaceChanged: task.workspace?.changed ?? null,
   }
 }
 

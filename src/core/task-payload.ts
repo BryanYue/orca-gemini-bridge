@@ -16,6 +16,15 @@ export interface TaskPayloadOptions {
   stateDir?: string
 }
 
+/**
+ * What every reply says about the working tree: an App task that has ended has the field, others do not.
+ * Gemini.app writes files by itself. null is "not known".
+ */
+function workspaceReport(task: TaskRecord): { workspace_changed?: boolean | null } {
+  if (task.target !== 'app' || isActiveStatus(task.status)) return {}
+  return { workspace_changed: task.workspace?.changed ?? null }
+}
+
 export function buildTaskPayload(
   task: TaskRecord,
   { surface, includeResult, stateDir }: TaskPayloadOptions,
@@ -55,6 +64,7 @@ export function buildTaskPayload(
   if (task.reason) payload.reason = task.reason
   const attention = taskAttention(task, config.language)
   if (attention) payload.attention = attention
+  Object.assign(payload, workspaceReport(task))
   if (includeResult) {
     payload.result = readResultText(task.resultPath)
   } else if (task.resultPreview) {
@@ -64,15 +74,17 @@ export function buildTaskPayload(
 }
 
 /**
- * `status` without a task ID. The tasks are the stored records, only the active ones unless `showAll`, or
- * copies where there is an `attention` to add: what is stored never has one.
+ * `status` without a task ID. The tasks are the stored records, only the active ones unless `showAll`, with
+ * what a single reply works out from them: `attention`, which is never stored, and `workspace_changed` in
+ * place of the stored `workspace`, whose hash is the bridge's own business.
  */
 export function buildTaskListPayload(showAll: boolean, stateDir?: string) {
   const snap = buildSnapshot(stateDir)
   const listed = showAll ? snap.tasks : snap.tasks.filter((task) => isActiveStatus(task.status))
-  const tasks = listed.map((task): TaskRecord & { attention?: TaskAttention } => {
-    const attention = taskAttention(task, snap.config.language)
-    return attention ? { ...task, attention } : task
+  const tasks = listed.map((task) => {
+    const { workspace, ...record } = task
+    const attention: TaskAttention | undefined = taskAttention(task, snap.config.language)
+    return { ...record, ...(attention ? { attention } : {}), ...workspaceReport(task) }
   })
   return { counts: snap.counts, tasks, slots: snap.slots }
 }

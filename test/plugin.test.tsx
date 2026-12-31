@@ -72,6 +72,7 @@ function sampleState(withApproval: boolean): BridgeStateView {
         reason: null,
         overflowedFromApp: false,
         routedReason: '自动路由至 Gemini.app',
+        workspaceChanged: null,
       },
     ],
     slots: [

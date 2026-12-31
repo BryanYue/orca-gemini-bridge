@@ -75,6 +75,8 @@ export interface BridgeTaskView {
   attention?: TaskAttention
   overflowedFromApp: boolean
   routedReason: string
+  /** null: not an App task, not ended, or not known. */
+  workspaceChanged: boolean | null
 }
 
 export interface BridgeSlotView {
