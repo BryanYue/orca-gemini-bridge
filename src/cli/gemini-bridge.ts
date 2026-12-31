@@ -6,6 +6,7 @@ import { captureCallerContext } from '../core/caller.ts'
 import { isPermissionLevel, knownConfig, loadConfig, saveConfig } from '../core/config.ts'
 import { isBridgeLanguage } from '../core/i18n.ts'
 import { runDoctor } from '../core/doctor.ts'
+import { carrierLines, formatRedacted, redactDoctorReport } from '../core/doctor-redact.ts'
 import { readResultText } from '../core/handoff.ts'
 import {
   isGeminiModelInput,
@@ -15,7 +16,6 @@ import {
   type WorkType,
 } from '../core/model-tier.ts'
 import { BridgeError, BridgeOrchestrator, formatTaskSummary } from '../core/orchestrator.ts'
-import { ensureStateDirs } from '../core/paths.ts'
 import { decideRoute } from '../core/router.ts'
 import {
   bindPollerPidLocked,
@@ -245,7 +245,8 @@ function printUsage(): void {
   slots           查看或释放槽位
     [--release <slot_id>] [--json]
 
-  doctor          运行环境体检 [--json]
+  doctor          运行环境体检（网页版与 Gemini.app 分开判断，任一可用即通过）
+    [--target <web|app>] [--redact（脱敏，可贴进 issue）] [--json]
   config          查看或更新配置
     [--set-language <zh|en>] [--set-permission <level>] [--set-model <auto|fast|thinking|pro>] [--set-effort <low|medium|high|xhigh>]
     [--set-model-keywords <fast=...,pro=...>] [--set-app-slots <1-10>] [--set-web-slots <1-10>] [--set-approval-timeout <0-240>] [--json]
@@ -265,8 +266,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
     return 0
   }
 
-  ensureStateDirs()
-
+  // No state directory is made here: whatever writes state creates it itself.
   if (cmd === 'help' || cmd === '--help' || cmd === '-h') {
     printUsage()
     return 0
@@ -285,8 +285,22 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
     }
 
     if (cmd === 'doctor') {
-      const report = runDoctor()
-      if (asJson) {
+      const targetRaw = strFlag(flags, 'target')
+      if (targetRaw !== undefined && targetRaw !== 'web' && targetRaw !== 'app') {
+        throw new BridgeError('invalid_params', `非法 target: ${targetRaw}（doctor 可选 web|app）`)
+      }
+      // A mistyped value must not fall through to the full report.
+      if (flags.redact !== undefined && !boolFlag(flags, 'redact')) {
+        throw new BridgeError('invalid_params', '--redact 不接收取值')
+      }
+      const redact = flags.redact !== undefined
+      const report = runDoctor({ target: targetRaw, cache: !redact })
+      const lang = loadConfig().language
+      if (redact) {
+        const redacted = redactDoctorReport(report)
+        if (asJson) printJson(redacted)
+        else process.stdout.write(formatRedacted(redacted, lang))
+      } else if (asJson) {
         printJson(report)
       } else {
         for (const item of report.items) {
@@ -296,6 +310,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
             process.stdout.write(`    ${step}\n`)
           }
         }
+        process.stdout.write(`${carrierLines(report.carriers!, lang).join('\n')}\n`)
       }
       return report.ok ? 0 : 1
     }

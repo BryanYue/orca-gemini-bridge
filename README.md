@@ -79,7 +79,7 @@ Coding Agents (Claude Code / Codex CLI / Antigravity / Terminal)
 - **Platforms**: macOS. Windows is experimental and unverified. Linux is not supported for now (`ego-browser` has no official Linux build).
 - **Gemini Web mode**: `ego-browser` (`ego lite`) signed in to `https://gemini.google.com/app`.
 - **Gemini.app Task mode** (macOS only, optional): macOS 15+ Apple Silicon, official `Gemini.app`, and **Orca** (`>= 1.4.276`) with Accessibility permission for `orca computer`.
-- `gemini-bridge doctor` does not prove that the Web carrier works: a missing `ego-browser` is only a warning and Web slots are still counted. On macOS without `Gemini.app` it reports a failure even if you only use the Web.
+- `gemini-bridge doctor` judges Gemini Web and `Gemini.app` separately and passes (exit 0) if either one is usable; `--target web|app` checks one side. Without `ego-browser` the Web carrier has 0 slots. It cannot check whether the browser is signed in to Gemini, so a pass does not prove that a Web task will run.
 
 ## Quick Start
 
@@ -171,7 +171,7 @@ orca-gemini-bridge --version
 
 - Drives the official **Gemini.app** (via macOS Accessibility through `orca computer`) and **Gemini Web** (via user-authenticated `ego-browser`) on your own machine.
 - Performs **no** private API reverse engineering, **no** credential extraction, **no** CAPTCHA/anti-bot bypassing, and **no** automated account switching.
-- On macOS, `gemini-bridge doctor` reads `~/Library/Preferences/com.google.GeminiMacOS.plist` and `~/Library/Application Support/com.google.GeminiMacOS/account_config` **read-only** to list your connected folders. It does not modify them or send them over the network. It writes the result, including the account alias and folder paths, to `doctor.json` in the state directory and shows it in `doctor` output and the panel. Redact it before sharing.
+- On macOS, `gemini-bridge doctor` reads `~/Library/Preferences/com.google.GeminiMacOS.plist` and `~/Library/Application Support/com.google.GeminiMacOS/account_config` **read-only** to list your connected folders. It does not modify them or send them over the network. It writes the result, including the account alias and folder paths, to `doctor.json` in the state directory and shows it in `doctor` output and the panel. To share a report, use `gemini-bridge doctor --redact`: it prints only versions, states and counts, and saves nothing.
 - Users are responsible for complying with Google's and their organization's terms of service, data handling policies, and rate limits.
 
 ## Development & Verification

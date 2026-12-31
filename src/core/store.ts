@@ -17,6 +17,7 @@ import {
   getDoctorCachePath,
   getEventsPath,
   getSlotsPath,
+  getStateDir,
   getTaskFilesRoot,
   getTaskPath,
   getTasksDir,
@@ -403,7 +404,8 @@ export function appendEvent(event: BridgeEvent, stateDir?: string): void {
 }
 
 export function pruneHistory(options: PruneOptions = {}): PruneResult {
-  const root = ensureStateDirs(options.stateDir)
+  // A preview only reads, so it must not create the state directory.
+  const root = options.dryRun ? getStateDir(options.stateDir) : ensureStateDirs(options.stateDir)
   const maxAgeDays = options.maxAgeDays ?? DEFAULT_PRUNE_MAX_AGE_DAYS
   const maxTerminalTasks = options.maxTerminalTasks ?? DEFAULT_PRUNE_MAX_TERMINAL
   const now = options.now ?? Date.now()
@@ -557,6 +559,8 @@ export function pruneHistory(options: PruneOptions = {}): PruneResult {
 }
 
 export async function pruneHistoryLocked(options: PruneOptions = {}): Promise<PruneResult> {
+  // Taking the lock would create the state directory, and a preview has nothing to protect.
+  if (options.dryRun) return pruneHistory(options)
   return withLock('slots', () => pruneHistory(options), {
     stateDir: options.stateDir,
     label: 'prune-history',

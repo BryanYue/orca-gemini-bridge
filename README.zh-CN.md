@@ -79,7 +79,7 @@
 - **平台**：macOS。Windows 为实验性、未验证。Linux 暂不支持（`ego-browser` 没有官方 Linux 版本）。
 - **Gemini 网页版模式**：`ego-browser`（`ego lite`）并登录 `https://gemini.google.com/app`。
 - **Gemini.app 任务模式（仅 macOS，可选）**：macOS 15+ Apple Silicon、官方 `Gemini.app`、**Orca**（`>= 1.4.276`）并授权辅助功能。
-- `gemini-bridge doctor` 通过不代表网页版可用：缺少 `ego-browser` 只记为警告，网页版槽位照样计数。macOS 上没装 `Gemini.app` 时，即使只用网页版也会报失败。
+- `gemini-bridge doctor` 把网页版和 `Gemini.app` 分开判断，任一可用即通过（退出码 0）；`--target web|app` 只查一边。没有 `ego-browser` 时网页版是 0 个槽。它查不出浏览器是否已登录 Gemini，通过不代表网页版任务一定能跑。
 
 ## 快速开始
 
@@ -171,7 +171,7 @@ orca-gemini-bridge --version
 
 - 本工具在你自己的电脑上，通过官方桌面客户端（macOS 辅助功能 / `orca computer`）与你已登录的 `ego-browser` 会话调用 Gemini。
 - 不包含任何私有 API 逆向、凭证抓取、CAPTCHA/反爬绕过或账号自动切换功能。
-- 在 macOS 上，`gemini-bridge doctor` 会**只读**读取 `~/Library/Preferences/com.google.GeminiMacOS.plist` 与 `~/Library/Application Support/com.google.GeminiMacOS/account_config` 以列出已关联文件夹。不修改这两个文件，也不经网络发送。结果（含账号别名和目录路径）会写入状态目录的 `doctor.json`，并显示在 `doctor` 输出和面板里，对外分享前请打码。
+- 在 macOS 上，`gemini-bridge doctor` 会**只读**读取 `~/Library/Preferences/com.google.GeminiMacOS.plist` 与 `~/Library/Application Support/com.google.GeminiMacOS/account_config` 以列出已关联文件夹。不修改这两个文件，也不经网络发送。结果（含账号别名和目录路径）会写入状态目录的 `doctor.json`，并显示在 `doctor` 输出和面板里。对外分享请用 `gemini-bridge doctor --redact`：只输出版本、状态和计数，且不保存。
 - 请自行确认遵守 Google 服务条款与所在组织的数据合规要求。
 
 ## 开发与校验
