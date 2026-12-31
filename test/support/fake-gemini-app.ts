@@ -277,7 +277,8 @@ export class FakeGeminiApp implements OrcaComputerRunner {
       this.log.push(`scroll:to ${value}`)
       this.topRow = Math.min(1, Math.max(0, Number(value))) * this.lastTopRow
       this.atTop = AT_TOP
-      if (this.topRow === this.lastTopRow) this.loadedRows *= 2
+      // Ten steps of 0.1 end a hair before 1, which shows the last row all the same.
+      if (this.lastTopRow - this.topRow < 0.01) this.loadedRows *= 2
       // Orca compares what it wrote with what it reads back, and the top does not read as 0.
       return Number(value) === 0 ? { ok: false, error: 'set-value did not take effect' } : { ok: true }
     }
