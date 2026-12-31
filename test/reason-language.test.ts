@@ -63,9 +63,9 @@ function createLab(stateDir: string, language: BridgeLanguage) {
       language: configured,
       runner: {
         runScript: async (script) => {
-          if (script.includes('\nconst BASELINE = ')) return web.poll()
+          if (script.includes('JSON.stringify({ stopped')) return web.stop()
           const stagePath = script.match(/^const STAGE_PATH = (".*");$/m)?.[1]
-          if (!stagePath) return web.stop()
+          if (!stagePath) return web.poll()
           const early = web.beforeSend?.(JSON.parse(stagePath) as string)
           return early ?? { ok: true, stdout: (await runDispatchScript(script, web.page)).lines.join('\n'), stderr: '' }
         },

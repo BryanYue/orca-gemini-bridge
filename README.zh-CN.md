@@ -235,6 +235,7 @@ orca-gemini-bridge --version
 - **追问。** 网页版开新对话，带上任务标题和最近一次回答的前 4000 个字符；上一轮失败、没有回答时，带的是更早那一次的。Gemini.app 在原对话里继续。
 - **模型设置（仅网页版）。** `--model auto|fast|thinking|pro`、`--effort low|medium|high|xhigh`，或用 `--work-type` 预设：`extract`（fast、medium）、`implement`（fast、high）、`code` 和 `review`（pro、xhigh）。`xhigh` 对应页面上的「高」。Gemini.app 忽略这三个参数。账号的模型菜单用的是别的名字时，用 `orca-gemini-bridge config --set-model-keywords "fast=2.5 Flash,pro=2.5 Pro"` 对应上，引号里换成你菜单上的名字（键是 `fast`、`thinking`、`pro`）。
 - **槽位。** 默认 App 5 个、网页版 5 个，各自可设 1–10。
+- **停止网页任务。** 取消或超时后，桥接器会点「停止」，Gemini 弹框再问一次时替你确认，然后看着它停下，最长约 20 秒。没看到它停下，就让标签页留在那条对话上，方便你手动停，槽位留在 `error`，等你释放。这个标签页在 ego lite 里，所在的 Space 按槽位取名，比如 `gemini-bridge-web-1`；还没写完的对话，在别的标签页里打开是空的。关掉标签页停不下 Gemini。
 - **结果。** 网页版回答边生成边写进 `result.md`，保留表格和代码块。
 - **焦点。** 只有你主动要求时（点插件里的「切去 Gemini 审批」），桥接器才把 Gemini.app 切到前台。
 - **Orca 通知。** 任务需要审批、完成或失败时插件会发通知；你自己取消的不发，插件启动时已经结束的任务也不补发。
@@ -255,8 +256,8 @@ Claude Code / Codex / Antigravity / 终端
 ## 排查问题
 
 - **`needs_login`：** 在 ego lite 里重新登录 <https://gemini.google.com/app>。报错里说了没有发给 Gemini，才直接再发一次；没这么说，就先到 Gemini 里找这条任务，因为消息发出后登录也可能失效。
-- **`maybe_sent`：** 发送中途断了，或没法确认发没发出去。先到 Gemini 里看那条对话，不要直接重派；看完再释放槽位。
-- **槽位一直是 `error`：** 先检查对话，再运行 `orca-gemini-bridge slots --release <slot_id>`，或在面板里释放。
+- **`maybe_sent`：** 发送中途断了，或没法确认发没发出去。先找到那条对话看一眼，不要直接重派；网页版任务先看桥接器自己的标签页（见上面的「停止网页任务」）。看完再释放槽位。
+- **槽位一直是 `error`：** 先确认对话停了，网页版任务也是看那个标签页，再运行 `orca-gemini-bridge slots --release <slot_id>`，或在面板里释放。
 - **`orca computer` 不可用：** 在「系统设置 → 隐私与安全性 → 辅助功能」里给 Orca 授权。
 - **`npm install` 报 `EEXIST`：** 已经有别的包占了 `gemini-bridge` 或 `gemini-bridge-mcp` 这个命令名。用 `npm ls -g` 找出来，不需要就卸掉。
 - **跑的不是想要的那份：** `orca-gemini-bridge doctor` 会显示 `PATH` 里每个命令名指向哪里。

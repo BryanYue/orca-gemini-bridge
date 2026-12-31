@@ -501,8 +501,8 @@ export function createMcpHandler(options: McpHandlerOptions) {
         }
         const { language } = loadConfig(stateDir)
         const code = err instanceof BridgeError ? err.code : 'internal_error'
-        const heldSlot = err instanceof BridgeError ? err.details.heldSlot : undefined
-        const attention = stage ? errorAttention(code, stage, language, heldSlot) : undefined
+        const about = err instanceof BridgeError ? err.details : undefined
+        const attention = stage ? errorAttention(code, stage, language, about) : undefined
         if (code === 'invalid_params') {
           const message = (err as BridgeError).message
           return { jsonrpc: '2.0', id, error: { code: -32602, message, ...(attention ? { data: { attention } } : {}) } }

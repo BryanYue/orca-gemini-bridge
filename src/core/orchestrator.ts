@@ -1,4 +1,4 @@
-import { t, type BridgeLanguage } from './i18n.ts'
+import { t, type BridgeLanguage, type StepsAbout } from './i18n.ts'
 import type { GeminiModel, ThinkingLevel, WebMode, WorkType } from './model-tier.ts'
 import type {
   PermissionLevel,
@@ -9,7 +9,7 @@ import type {
   TaskMode,
   TaskRecord,
 } from './types.ts'
-import type { AppDriver, WebDriver } from '../drivers/driver.ts'
+import type { AppDriver, StopOutcome, WebDriver } from '../drivers/driver.ts'
 import { existsSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { atomicWriteFile, loadConfig, resolveEffectivePermission } from './config.ts'
@@ -54,14 +54,12 @@ import { readWorkspaceState, workspaceChanged } from './workspace-state.ts'
  */
 const REAP_INTERVAL_MS = 5000
 
-/** `heldSlot`: what the call needs is a slot that stays in `error` until the user releases it. */
-type BridgeErrorDetails = { heldSlot?: string; target?: TargetKind }
-
 export class BridgeError extends Error {
   readonly code: string
-  readonly details: BridgeErrorDetails
+  /** `heldSlot`: what the call needs is that slot, which stays in `error` until the user releases it. */
+  readonly details: StepsAbout
 
-  constructor(code: string, message: string, details: BridgeErrorDetails = {}) {
+  constructor(code: string, message: string, details: StepsAbout = {}) {
     super(message)
     this.name = 'BridgeError'
     this.code = code
@@ -445,7 +443,8 @@ export class BridgeOrchestrator {
         const slots = loadSlots(this.stateDir)
         const slot = slots.find((s) => s.id === slotId)
         if (slot?.currentTaskId !== expectedTaskId || (laterRound && fresh?.slotId === slotId)) return
-        endLease(slot, this.now(), heldFor)
+        // A send that the cancel came too late for may have added to the record since.
+        endLease(slot, this.now(), fresh?.status === 'cancelled' && !laterRound ? fresh.error : heldFor)
         saveSlots(slots, this.stateDir)
       },
       { stateDir: this.stateDir, label: `release-${slotId}` },
@@ -467,7 +466,7 @@ export class BridgeOrchestrator {
       stopped =
         task.target === 'app'
           ? await this.appDriver.stopTask(slot)
-          : await this.webDriver.stopTask(slot, egoServerName)
+          : (await this.webDriver.stopTask(slot, egoServerName, task.resultPath)) !== false
     } catch {
       stopped = false
     }
@@ -487,6 +486,53 @@ export class BridgeOrchestrator {
     const heldFor = stopped ? null : this.text.stopUnconfirmed[task.target]
     await this.releaseSlotInternal(slot.id, task.id, heldFor, ended)
     return ended
+  }
+
+  /**
+   * Adds to an ended round how stopping it went. Returns null if there is a later one. A cancel and a send it came too
+   * late for both do this, in either order, so that Gemini was seen to stop outlasts that it was not.
+   */
+  private noteStop(round: TaskRecord, outcome: StopOutcome): TaskRecord | null {
+    const fresh = loadTask(round.id, this.stateDir)
+    if (!fresh || fresh.resultPath !== round.resultPath || isActiveStatus(fresh.status)) return null
+    if (outcome === true && fresh.status === 'cancelled') Object.assign(fresh, { error: null, slotHeld: false })
+    if (outcome === false && fresh.slotHeld !== false) fresh.error ??= this.text.stopUnconfirmed[fresh.target]
+    return saveTask(fresh, this.stateDir)
+  }
+
+  /**
+   * Stops a Web round that went out although it had been cancelled by then. The cancel may have come before there was
+   * anything to stop: it then gave the slot back, or held it because it could not tell. This one can.
+   */
+  private async stopLateRound(round: TaskRecord, slot: SlotRecord, egoServerName: string): Promise<TaskRecord> {
+    let stopped = false
+    try {
+      stopped = (await this.webDriver.stopTask(slot, egoServerName, round.resultPath)) === true
+    } catch {
+      stopped = false
+    }
+    return withLock(
+      'slots',
+      () => {
+        const task = this.noteStop(round, stopped)
+        const slots = loadSlots(this.stateDir)
+        const now = slots.find((s) => s.id === slot.id)
+        // A task that has used the slot since may have left it to the user, and one that has it now keeps it.
+        const usedSince = (t: TaskRecord) =>
+          t.id !== round.id && t.slotId === slot.id && (t.finishedAt ?? Infinity) > task!.finishedAt!
+        if (stopped || task?.slotHeld === false) {
+          if (now?.status === 'error' && task?.status === 'cancelled' && !loadTasks(this.stateDir, 0).some(usedSince)) {
+            endLease(now, this.now())
+          }
+        } else if (now?.status === 'idle') {
+          endLease(now, this.now(), this.text.stopUnconfirmed.web)
+          if (task) saveTask(Object.assign(task, { slotHeld: true }), this.stateDir)
+        }
+        saveSlots(slots, this.stateDir)
+        return task ?? loadTask(round.id, this.stateDir) ?? round
+      },
+      { stateDir: this.stateDir, label: `late-round-${round.id}` },
+    )
   }
 
   async releaseSlot(slotId: string): Promise<SlotRecord> {
@@ -855,7 +901,7 @@ export class BridgeOrchestrator {
             return {
               task: freshTask ?? task,
               aborted: true,
-              stopSlot: res.ok && !res.done
+              stopSlot: (res.ok && !res.done) || res.maybeSent
                 ? { ...slot, taskSpaceName: res.taskSpaceName ?? slot.taskSpaceName }
                 : null,
             }
@@ -911,14 +957,9 @@ export class BridgeOrchestrator {
         },
         { stateDir: this.stateDir, label: `dispatch-commit-${task.id}` },
       )
-      if (webCommit.aborted && webCommit.stopSlot) {
-        try {
-          await this.webDriver.stopTask(webCommit.stopSlot, config.egoServerName)
-        } catch {
-          // best-effort stop after concurrent cancel
-        }
-      }
-      return webCommit.task
+      return webCommit.aborted && webCommit.stopSlot
+        ? await this.stopLateRound(task, webCommit.stopSlot, config.egoServerName)
+        : webCommit.task
     } catch (err) {
       if (
         savedTask &&
@@ -996,11 +1037,10 @@ export class BridgeOrchestrator {
 
         // A slot in `error` never frees itself, so that it is busy would be the wrong thing to say.
         const refusal = (): BridgeError => {
-          const held = slots.some((s) => s.id === fresh.slotId && s.status === 'error')
-          const slotId = fresh.slotId ?? ''
-          return held
-            ? new BridgeError('busy', this.text.followupSlotHeld(slotId), { heldSlot: slotId })
-            : new BridgeError('busy', this.text.followupSlotBusy(slotId))
+          const held = slots.find((s) => s.id === fresh.slotId && s.status === 'error')
+          if (!held) return new BridgeError('busy', this.text.followupSlotBusy(fresh.slotId ?? ''))
+          const about = { heldSlot: held.id, target: held.target, space: held.taskSpaceName }
+          return new BridgeError('busy', this.text.followupSlotHeld(held.id), about)
         }
 
         let picked: SlotRecord | undefined
@@ -1124,6 +1164,7 @@ export class BridgeOrchestrator {
       activeTask.resultPath = files.resultPath
       activeTask.resultPreview = ''
       activeTask.slotId = slot.id
+      activeTask.taskSpaceName = slot.taskSpaceName
       activeTask.model = resolvedTier.model
       activeTask.thinkingLevel = resolvedTier.thinkingLevel
       activeTask.workType = resolvedTier.workType
@@ -1249,7 +1290,7 @@ export class BridgeOrchestrator {
             return {
               task: freshTask ?? activeTask,
               aborted: true,
-              stopSlot: res.ok && !res.done
+              stopSlot: (res.ok && !res.done) || res.maybeSent
                 ? { ...slot, taskSpaceName: res.taskSpaceName ?? slot.taskSpaceName }
                 : null,
             }
@@ -1286,14 +1327,9 @@ export class BridgeOrchestrator {
         },
         { stateDir: this.stateDir, label: `followup-commit-${activeTask.id}` },
       )
-      if (webFuCommit.aborted && webFuCommit.stopSlot) {
-        try {
-          await this.webDriver.stopTask(webFuCommit.stopSlot, reserved.config.egoServerName)
-        } catch {
-          // best-effort stop after concurrent cancel
-        }
-      }
-      return webFuCommit.task
+      return webFuCommit.aborted && webFuCommit.stopSlot
+        ? await this.stopLateRound(activeTask, webFuCommit.stopSlot, reserved.config.egoServerName)
+        : webFuCommit.task
     } catch (err) {
       await withLock(
         'slots',
@@ -1867,32 +1903,26 @@ export class BridgeOrchestrator {
     )
 
     if (result.ownedSlot) {
-      let stopped = false
+      let outcome: StopOutcome = false
       try {
         if (result.task.target === 'app') {
-          stopped = await this.appDriver.stopTask(result.ownedSlot)
+          outcome = await this.appDriver.stopTask(result.ownedSlot)
         } else {
-          stopped = await this.webDriver.stopTask(result.ownedSlot, config.egoServerName)
+          outcome = await this.webDriver.stopTask(result.ownedSlot, config.egoServerName, result.task.resultPath)
         }
       } catch {
-        stopped = false
+        outcome = false
       }
-      const unconfirmed = stopped ? null : this.text.stopUnconfirmed[result.task.target]
-      if (unconfirmed) {
-        await withLock(
-          'slots',
-          () => {
-            const freshTask = loadTask(taskId, this.stateDir)
-            // The user may have released the slot and followed up meanwhile.
-            if (freshTask?.status !== 'cancelled' || freshTask.resultPath !== result.task.resultPath) return
-            freshTask.error = unconfirmed
-            saveTask(freshTask, this.stateDir)
-            result.task = freshTask
-          },
-          { stateDir: this.stateDir, label: `cancel-unconfirmed-${taskId}` },
-        )
-      }
-      await this.releaseSlotInternal(result.ownedSlot.id, taskId, unconfirmed, result.task)
+      await withLock(
+        'slots',
+        () => {
+          // The user may have released the slot and followed up meanwhile.
+          result.task = this.noteStop(result.task, outcome) ?? result.task
+        },
+        { stateDir: this.stateDir, label: `cancel-stop-${taskId}` },
+      )
+      const heldFor = outcome === false ? this.text.stopUnconfirmed[result.task.target] : null
+      await this.releaseSlotInternal(result.ownedSlot.id, taskId, heldFor, result.task)
     }
     return result.task
   }

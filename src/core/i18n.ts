@@ -225,11 +225,7 @@ export interface UiStrings {
   nextStepsLabel: string
   /** Opens the steps whenever it is certain that Gemini got nothing. */
   nothingSent: string
-  /** `heldSlot`: the slot that stays in `error` until the user releases it. `target`: where the task was going. */
-  nextSteps: Record<
-    AttentionCode,
-    (about: { unsent: boolean; heldSlot?: string | null; target?: TargetKind }) => string[]
-  >
+  nextSteps: Record<AttentionCode, (about: { unsent: boolean } & StepsAbout) => string[]>
 
   // Worker status bar / notifications / messages
   statusBarApproval: (count: number) => string
@@ -270,7 +266,35 @@ export interface UiStrings {
   workerFocusFailed: (err: string) => string
 }
 
+export interface StepsAbout {
+  /** The slot that stays in `error` until the user releases it. */
+  heldSlot?: string | null
+  /** Where the task was going, if that is known. */
+  target?: TargetKind
+  /** What ego lite calls the Space with the tab of a Web task. */
+  space?: string | null
+}
+
 const releaseCommand = (slotId: string) => `\`orca-gemini-bridge slots --release ${slotId}\``
+
+/**
+ * A Web chat that is still being written can be seen only in the tab it was sent from: any other shows an empty one.
+ * So that tab comes first. By now it may be closed, or show what was sent in it since.
+ */
+const WEB_ZH = {
+  tab: (space?: string | null) => (space ? `ego lite 里名为「${space}」的 Space ` : 'ego lite 里桥接器自己的标签页'),
+  stopIt: (space?: string | null) =>
+    `到 ${WEB_ZH.tab(space)}看这条对话停了没有，没停就手动停。标签页关了或换成了别的对话，就等它写完再到 Gemini 里看，写完自然就停了。`,
+  readIt: (space?: string | null) =>
+    `到 ${WEB_ZH.tab(space)}看这条对话，结果以那边为准。标签页关了或换成了别的对话，就等它写完再到 Gemini 里看。`,
+}
+const WEB_EN = {
+  tab: (space?: string | null) => (space ? `the Space "${space}" in ego lite` : "the bridge's own tab in ego lite"),
+  stopIt: (space?: string | null) =>
+    `Look at this conversation in ${WEB_EN.tab(space)}, and stop it there if it is still going. If the tab is closed or shows another one, wait until Gemini has finished before you look in Gemini: by then it has stopped.`,
+  readIt: (space?: string | null) =>
+    `Look at this conversation in ${WEB_EN.tab(space)}: what it shows there is the result. If the tab is closed or shows another one, wait until Gemini has finished before you look in Gemini.`,
+}
 
 const EGO_ZH = { notFound: '未找到 ego-browser', install: '安装并启动 ego lite 浏览器后，登录 https://gemini.google.com/app。' }
 const EGO_EN = {
@@ -487,28 +511,35 @@ const ZH_STRINGS: UiStrings = {
             '还不行就运行 `orca-gemini-bridge doctor --target web`。',
           ]
         : ['确认 Gemini.app 已打开并登录，再发一次。', '还不行就运行 `orca-gemini-bridge doctor --target app`。'],
-    maybe_sent: ({ heldSlot }) => [
-      '先到 Gemini 里看有没有这条任务，不要直接重发。',
-      '有，就在那边看结果；没有，再发一次。',
+    maybe_sent: ({ heldSlot, target, space }) => [
+      target === 'web'
+        ? `先到 ${WEB_ZH.tab(space)}看这条任务发出去没有，不要直接重发。`
+        : '先到 Gemini 里看有没有这条任务，不要直接重发。',
+      target === 'app'
+        ? '有，就在那边看结果；没有，再发一次。'
+        : '有，就在那边看结果；没有，过几分钟再到 Gemini 里找一次，还是没有才再发。网页版还没写完的对话，在别的标签页里可能看不到。',
       ...(heldSlot ? [`看完运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
     ],
-    timed_out: ({ heldSlot }) => [
-      '到 Gemini 里看那条对话停了没有，没停就手动停。',
+    timed_out: ({ heldSlot, target, space }) => [
+      target === 'web' ? WEB_ZH.stopIt(space) : '到 Gemini 里看那条对话停了没有，没停就手动停。',
       ...(heldSlot ? [`然后运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
       '已有的内容在 result.md。要接着做就追问这个任务，不要重新派发。',
     ],
-    tracking_lost: ({ heldSlot }) => [
+    tracking_lost: ({ heldSlot, target, space }) => [
       'Gemini 可能还在做。',
-      '到 Gemini 里看这条对话，结果以那边为准。',
+      target === 'web' ? WEB_ZH.readIt(space) : '到 Gemini 里看这条对话，结果以那边为准。',
       ...(heldSlot ? [`确认停下后运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
     ],
-    stop_unconfirmed: ({ heldSlot }) => [
-      '到 Gemini 里看它停了没有，没停就手动停。',
+    stop_unconfirmed: ({ heldSlot, target, space }) => [
+      target === 'web' ? WEB_ZH.stopIt(space) : '到 Gemini 里看它停了没有，没停就手动停。',
       ...(heldSlot ? [`然后运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
     ],
-    busy: ({ heldSlot }) =>
+    busy: ({ heldSlot, target, space }) =>
       heldSlot
-        ? ['到 Gemini 里看那条对话停了没有，没停就手动停。', `然后运行 ${releaseCommand(heldSlot)}，再追问。`]
+        ? [
+            target === 'web' ? WEB_ZH.stopIt(space) : '到 Gemini 里看那条对话停了没有，没停就手动停。',
+            `然后运行 ${releaseCommand(heldSlot)}，再追问。`,
+          ]
         : [
             '等前面的任务结束，再发一次。',
             '显示 `error` 的槽位不会自己空出来：先到 Gemini 里看过，再手动释放。',
@@ -782,29 +813,39 @@ const EN_STRINGS: UiStrings = {
             'Check that Gemini.app is open and signed in, then send it again.',
             'If it still fails, run `orca-gemini-bridge doctor --target app`.',
           ],
-    maybe_sent: ({ heldSlot }) => [
-      'Look for this task in Gemini first. Do not send it again right away.',
-      'If you find it, read the result there. If not, send it again.',
+    maybe_sent: ({ heldSlot, target, space }) => [
+      target === 'web'
+        ? `Look for this task in ${WEB_EN.tab(space)} first. Do not send it again right away.`
+        : 'Look for this task in Gemini first. Do not send it again right away.',
+      target === 'app'
+        ? 'If you find it, read the result there. If not, send it again.'
+        : 'If you find it, read the result there. If not, look in Gemini again in a few minutes before you send it again: a Web chat that is still being written may not show in other tabs.',
       ...(heldSlot ? [`Then run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
     ],
-    timed_out: ({ heldSlot }) => [
-      'Check in Gemini whether the conversation has stopped, and stop it there if not.',
+    timed_out: ({ heldSlot, target, space }) => [
+      target === 'web'
+        ? WEB_EN.stopIt(space)
+        : 'Check in Gemini whether the conversation has stopped, and stop it there if not.',
       ...(heldSlot ? [`Then run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
       'What there is so far is in result.md. To go on, follow up on this task instead of dispatching it again.',
     ],
-    tracking_lost: ({ heldSlot }) => [
+    tracking_lost: ({ heldSlot, target, space }) => [
       'Gemini may still be working.',
-      'Open the conversation in Gemini. What it shows there is the result.',
+      target === 'web'
+        ? WEB_EN.readIt(space)
+        : 'Open the conversation in Gemini. What it shows there is the result.',
       ...(heldSlot ? [`Once it has stopped, run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
     ],
-    stop_unconfirmed: ({ heldSlot }) => [
-      'Check in Gemini whether it has stopped, and stop it there if not.',
+    stop_unconfirmed: ({ heldSlot, target, space }) => [
+      target === 'web' ? WEB_EN.stopIt(space) : 'Check in Gemini whether it has stopped, and stop it there if not.',
       ...(heldSlot ? [`Then run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
     ],
-    busy: ({ heldSlot }) =>
+    busy: ({ heldSlot, target, space }) =>
       heldSlot
         ? [
-            'Check in Gemini whether the conversation has stopped, and stop it there if not.',
+            target === 'web'
+              ? WEB_EN.stopIt(space)
+              : 'Check in Gemini whether the conversation has stopped, and stop it there if not.',
             `Then run ${releaseCommand(heldSlot)} and follow up again.`,
           ]
         : [

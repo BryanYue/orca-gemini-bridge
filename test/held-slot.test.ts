@@ -50,6 +50,18 @@ const ENDINGS: Array<[name: string, target: TargetKind, code: string, end: (brid
 const commandsIn = (steps: string[]) =>
   steps.flatMap((step) => [...step.matchAll(/`orca-gemini-bridge ([^`]+)`/g)].map((found) => found[1].split(' ')))
 
+/**
+ * A Web chat that is still being written opens as an empty one in any other tab. So a Web task first names the tab it
+ * was sent from, as ego lite does, and only then Gemini, for when that tab is gone. Gemini.app never speaks of it.
+ */
+function assertLooksInOwnTab(steps: string[], target: TargetKind, space: string) {
+  const all = steps.join('\n')
+  const [ownTab, gemini] = [all.indexOf('ego lite'), all.search(/到 Gemini 里|in Gemini/)]
+  if (target === 'app') return assert.equal(ownTab, -1, all)
+  assert.ok(ownTab >= 0 && ownTab < gemini && all.includes(space), all)
+  for (const step of steps) assert.ok((step.match(/。|\.(?= |$)/g) ?? []).length <= 2, `more than two sentences: ${step}`)
+}
+
 for (const language of LANGUAGES)
   for (const [name, target, code, end] of ENDINGS)
     test(`a task that ${name}: what it says leads to a follow-up that is taken (${target}, ${language})`, async (tc) => {
@@ -68,6 +80,7 @@ for (const language of LANGUAGES)
         // Only a task that ran out of time offers a follow-up, and that comes after the release.
         const [released, followedUp] = [/--release/, /追问|follow up/].map((what) => steps.findIndex((step) => what.test(step)))
         assert.ok(code === 'timed_out' ? followedUp > released : followedUp === -1, steps.join('\n'))
+        assertLooksInOwnTab(steps, target, 'gemini-bridge-web-1')
 
         // The same in every place.
         const plain = (await runQuietly(tc, ['status', '--task-id', id])).text
@@ -81,6 +94,7 @@ for (const language of LANGUAGES)
         assert.deepEqual([refused.attention.code, refused.attention.phase, refused.attention.retry_safe], ['busy', 'before_send', true])
         const way = refused.attention.next_steps
         assert.deepEqual(commandsIn(way), [release])
+        assertLooksInOwnTab(way, target, 'gemini-bridge-web-1')
         for (const step of t(language).nextSteps.busy({ unsent: true })) assert.ok(!way.includes(step), step)
         const said = [
           (await runQuietly(tc, ['followup', '--task-id', id, '--text', 'more'])).text,
@@ -104,7 +118,8 @@ for (const language of LANGUAGES)
       await timeOut(bridge, task)
       assert.equal(bridge.slot('web-1').status, 'idle')
       const { attention } = (await runJson(tc, 'status', '--task-id', task.id)) as Reply
-      assert.deepEqual(attention.next_steps, t(language).nextSteps.timed_out({ unsent: false }))
+      const where = { target: 'web', space: 'gemini-bridge-web-1' } as const
+      assert.deepEqual(attention.next_steps, t(language).nextSteps.timed_out({ unsent: false, ...where }))
       assert.deepEqual(commandsIn(attention.next_steps), [])
 
       await bridge.start('web')
@@ -153,6 +168,40 @@ test('a follow-up that threw: the task speaks of its slot only while that waits 
       assert.deepEqual(commandsIn(attention!.next_steps), released ? [] : [['slots', '--release', 'web-1']])
     })
 })
+
+for (const language of LANGUAGES)
+  test(`nobody sends a message again because they cannot see it in Gemini yet (${language})`, async () => {
+    await withStateSandbox(async (stateDir) => {
+      const bridge = createBridge(stateDir, { language, maxWebSlots: 2 })
+      const task = await bridge.start('web')
+      await timeOut(bridge, task)
+      // web-1 waits for the user, so this goes out in web-2, whether it is seen to or not.
+      for (const send of [
+        async () => ({ ok: false, maybeSent: true }),
+        async () => { throw new Error('boom') },
+      ]) {
+        bridge.gemini.send = send
+        await bridge.orch.startFollowup({ taskId: task.id, text: 'more' }).catch(() => {})
+        const { slotId, status } = bridge.task(task.id)
+        const { attention } = toTaskView(bridge.task(task.id))
+        assert.equal(status, 'failed')
+        assertLooksInOwnTab(attention!.next_steps, 'web', `gemini-bridge-${slotId}`)
+        await bridge.orch.releaseSlot('web-2')
+      }
+
+      const steps = (over: Partial<TaskRecord>) =>
+        toTaskView({ ...bridge.task(task.id), status: 'failed', reason: 'maybe_sent', ...over }).attention!.next_steps
+      const later = /几分钟|few minutes/
+      assert.ok(steps({}).some((step) => later.test(step)))
+      const app = steps({ target: 'app', slotId: 'app-1', taskSpaceName: null })
+      assertLooksInOwnTab(app, 'app', '')
+      assert.ok(!app.some((step) => later.test(step)), app.join('\n'))
+      // A record without the name still says where.
+      const unnamed = steps({ taskSpaceName: null })
+      assertLooksInOwnTab(unnamed, 'web', '')
+      assert.ok(!unnamed.join().includes('null'), unnamed.join('\n'))
+    })
+  })
 
 test('replies carry the steps and not the field they come from', async (tc) => {
   await withStateSandbox(async (stateDir) => {
