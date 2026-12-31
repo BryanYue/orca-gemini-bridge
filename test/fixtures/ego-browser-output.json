@@ -1,0 +1,26 @@
+{
+  "cli": "ego lite 0.6.6.28 on macOS",
+  "capturedAt": "2026-12-31",
+  "killedByTimeout": {
+    "how": "Blank page in a throwaway task space: log a marker at 464 ms, write a file, keep working, let DefaultEgoRunner time out at 6000 ms.",
+    "stdout": "",
+    "stderr": "",
+    "fileWrittenByScriptSurvives": true,
+    "scriptOutlivesTimeoutByMs": 1
+  },
+  "finished": {
+    "stdout": "PROBE_CLEANUP:{\"existed\":true,\"left\":false}\n[20 \"probe\" closed]\n",
+    "stderr": ""
+  },
+  "cannotConnect": {
+    "how": "Real CLI inside a macOS sandbox that blocks service lookup and process launch, so the running browser is untouched.",
+    "exitCode": 4,
+    "stdout": "",
+    "stderr": "Failed to start ego lite.\nAgent note: ask the user to open ego lite if it is closed (do not launch it yourself). A sandbox can also block access to a running browser.\n"
+  },
+  "unknownServerName": {
+    "how": "Same sandbox with --ego-server-name set to a service that does not exist: no output and no exit within 20 s.",
+    "stdout": "",
+    "stderr": ""
+  }
+}
