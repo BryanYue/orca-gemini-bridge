@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { type CommandInfo, INSTALL_COMMAND, inspectCommands, PLUGIN_MCP_COMMAND } from './command-check.ts'
 import { loadConfig } from './config.ts'
-import type { BridgeLanguage } from './i18n.ts'
+import { type BridgeLanguage, t } from './i18n.ts'
 import { findBinaryInPath, resolveOrcaBin } from './paths.ts'
 import { loadSlots, saveDoctorCache } from './store.ts'
 import type {
@@ -331,7 +331,7 @@ function carrierReason(code: CarrierReasonCode, isEn: boolean): string {
       'Linux is not supported for now (ego-browser has no official Linux build)',
     ],
     web_disabled: ['已在设置中关闭网页版载体', 'The Web carrier is disabled in settings'],
-    no_ego_browser: ['未找到 ego-browser', 'ego-browser was not found'],
+    no_ego_browser: [t('zh').egoBrowserNotFound, t('en').egoBrowserNotFound],
     not_macos: ['Gemini.app 只支持 macOS', 'Gemini.app runs on macOS only'],
     not_installed: ['未安装 Gemini.app', 'Gemini.app is not installed'],
     orca_computer_unavailable: ['orca computer 不可用', 'orca computer is unavailable'],
@@ -597,14 +597,7 @@ export function runDoctor(options?: DoctorOptions): ScopedDoctorReport {
             : isEn
               ? 'ego-browser CLI not found'
               : '未检测到 ego-browser CLI',
-      steps:
-        isLinux || !config.webEnabled || egoBrowserPath
-          ? []
-          : [
-              isEn
-                ? 'Install and launch ego lite browser, then sign in to https://gemini.google.com/app.'
-                : '安装并启动 ego lite 浏览器后，登录 https://gemini.google.com/app。',
-            ],
+      steps: isLinux || !config.webEnabled || egoBrowserPath ? [] : [t(isEn ? 'en' : 'zh').installEgoLite],
     })
   }
 

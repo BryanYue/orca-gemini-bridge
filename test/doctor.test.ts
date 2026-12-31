@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { inspectCommands } from '../src/core/command-check.ts'
 import { DEFAULT_CONFIG } from '../src/core/config.ts'
 import { runDoctor } from '../src/core/doctor.ts'
+import { t } from '../src/core/i18n.ts'
 import { snapshotToView } from '../src/worker.ts'
 import { buildSnapshot, saveSlots } from '../src/core/store.ts'
 import type { BridgeConfig, SlotRecord } from '../src/core/types.ts'
@@ -120,6 +121,15 @@ test('reasons name what is missing, and a found ego-browser is never reported as
   assert.match(run(MAC, { language: 'en' }).web!.note!, /cannot check.*signed in/i)
   assert.match(run({ ...MAC, platform: 'win32' }).web!.note!, /实验性、未验证/)
   assert.equal(run({ ...MAC, ego: false }).web!.note, null)
+})
+
+test('doctor and a failed dispatch describe a missing ego-browser in the same words', () => {
+  for (const language of ['zh', 'en'] as const) {
+    const report = inWorld({ ...MAC, ego: false }, ({ stateDir }) => runDoctor({ stateDir, config: config({ language }) }))
+    const dispatched = t(language).egoBrowserMissing
+    assert.ok(dispatched.includes(report.carriers!.web!.reason!), dispatched)
+    assert.ok(dispatched.includes(report.items.find((item) => item.id === 'ego_browser')!.steps[0]), dispatched)
+  }
 })
 
 function slot(target: 'app' | 'web', index: number, status: SlotRecord['status']): SlotRecord {
