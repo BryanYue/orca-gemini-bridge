@@ -231,7 +231,7 @@ orca-gemini-bridge --version
 
 - **模式。** `--mode workspace` 通过 Gemini.app 在目录里干活，`readonly_text` 是网页版普通对话，`web_task` 是网页自带的「任务」模式。
 - **路由。** 不带 `--dir` 走网页版。带 `--dir` 走 Gemini.app，除非 `--mode` 是 `readonly_text` 或 `web_task`；`--target app` 不能和这两个模式同时用。App 和网页版不会互相兜底，只有一个例外：自动路由的 `--dir` 任务在没有可用的 App 槽位时（都在忙，或空闲的绑定了别的目录）可以改走网页版，前提是你传了 `--allow-web-fallback`，且溢出设置开着（默认开）。这时网页版只收到任务书。
-- **追问。** 网页版开新对话，带上任务标题和上一轮结果的前 4000 个字符。Gemini.app 在原对话里继续。
+- **追问。** 网页版开新对话，带上任务标题和最近一次回答的前 4000 个字符；上一轮失败、没有回答时，带的是更早那一次的。Gemini.app 在原对话里继续。
 - **模型设置（仅网页版）。** `--model auto|fast|thinking|pro`、`--effort low|medium|high|xhigh`，或用 `--work-type` 预设：`extract`（fast、medium）、`implement`（fast、high）、`code` 和 `review`（pro、xhigh）。`xhigh` 对应页面上的「高」。Gemini.app 忽略这三个参数。账号的模型菜单用的是别的名字时，用 `orca-gemini-bridge config --set-model-keywords "fast=2.5 Flash,pro=2.5 Pro"` 对应上，引号里换成你菜单上的名字（键是 `fast`、`thinking`、`pro`）。
 - **槽位。** 默认 App 5 个、网页版 5 个，各自可设 1–10。
 - **结果。** 网页版回答边生成边写进 `result.md`，保留表格和代码块。

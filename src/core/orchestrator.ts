@@ -418,7 +418,8 @@ export class BridgeOrchestrator {
 
   /**
    * `ended` is a task the bridge has just ended and asked the carrier to stop. Its working tree is judged
-   * here, and only if the stop was confirmed, which is when there is nothing to hold the slot for.
+   * here, and only if the stop was confirmed, which is when there is nothing to hold the slot for. Stopping takes
+   * seconds, in which the user may have released the slot and followed up: what they did then stands.
    */
   private async releaseSlotInternal(
     slotId: string,
@@ -432,16 +433,18 @@ export class BridgeOrchestrator {
     await withLock(
       'slots',
       () => {
-        const fresh = after ? loadTask(expectedTaskId, this.stateDir) : null
-        // Every round has a result file of its own, and a later round is not judged by this reading.
-        if (fresh?.workspace && fresh.resultPath === ended!.resultPath) {
+        const fresh = ended ? loadTask(expectedTaskId, this.stateDir) : null
+        // Every round has a result file of its own, which a follow-up gets a moment after it has set out.
+        const laterRound =
+          fresh !== null && (fresh.resultPath !== ended!.resultPath || isActiveStatus(fresh.status))
+        if (after && fresh?.workspace && !laterRound) {
           fresh.workspace.changed = workspaceChanged(fresh.workspace.before, after)
           saveTask(fresh, this.stateDir)
           ended!.workspace = fresh.workspace
         }
         const slots = loadSlots(this.stateDir)
         const slot = slots.find((s) => s.id === slotId)
-        if (!slot || (slot.currentTaskId !== null && slot.currentTaskId !== expectedTaskId)) return
+        if (slot?.currentTaskId !== expectedTaskId || (laterRound && fresh?.slotId === slotId)) return
         endLease(slot, this.now(), heldFor)
         saveSlots(slots, this.stateDir)
       },
@@ -657,6 +660,10 @@ export class BridgeOrchestrator {
           ? findMatchingConnectedFolder(canonicalDir, this.stateDir)
           : null
 
+      // Can take seconds in a large repository. Once the record below is saved the task can be cancelled, and from
+      // there on nothing may come between that and the sending.
+      const before = chosenTarget === 'app' ? await readWorkspaceState(canonicalDir!) : null
+
       const now = this.now()
       const task: TaskRecord = {
         id: taskId,
@@ -729,7 +736,6 @@ export class BridgeOrchestrator {
           task.mountDir,
           taskId,
         )
-        const before = await readWorkspaceState(task.projectDir!)
         const res = await this.appDriver.dispatch({
           taskId,
           slot,
@@ -1018,7 +1024,13 @@ export class BridgeOrchestrator {
           ...fresh,
           followups: fresh.followups.map((item) => ({ ...item })),
         }
-        const prevResultText = readResultText(fresh.resultPath) || fresh.resultPreview || ''
+        // A round that failed may have brought nothing, and then the answer before it is the one to go on from.
+        const prevResultText =
+          [
+            readResultText(fresh.resultPath),
+            fresh.resultPreview,
+            ...fresh.followups.map((round) => readResultText(round.resultPath)).reverse(),
+          ].find((answer) => answer?.trim()) ?? ''
         const prevResultPath = fresh.resultPath
         const prevBriefPath = fresh.briefPath
 
@@ -1143,6 +1155,9 @@ export class BridgeOrchestrator {
           files.resultPath,
         )
         const before = await readWorkspaceState(activeTask.projectDir!)
+        // That can take seconds, and a round that was cancelled meanwhile is not sent.
+        const latest = loadTask(activeTask.id, this.stateDir)
+        if (latest?.status !== 'running' || latest.resultPath !== activeTask.resultPath) return latest ?? activeTask
         const res = await this.appDriver.dispatch({
           taskId: activeTask.id,
           slot,
@@ -1868,7 +1883,8 @@ export class BridgeOrchestrator {
           'slots',
           () => {
             const freshTask = loadTask(taskId, this.stateDir)
-            if (freshTask?.status !== 'cancelled') return
+            // The user may have released the slot and followed up meanwhile.
+            if (freshTask?.status !== 'cancelled' || freshTask.resultPath !== result.task.resultPath) return
             freshTask.error = unconfirmed
             saveTask(freshTask, this.stateDir)
             result.task = freshTask

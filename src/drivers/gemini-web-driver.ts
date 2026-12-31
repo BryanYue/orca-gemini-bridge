@@ -2596,7 +2596,7 @@ try {
         const fn = ${inspectGeminiWebPage.toString()};
         const info = fn(document, { markTargets: false });
         return { busy: Boolean(info && info.busy), url: location.href };
-      }).catch(() => ({ busy: false, url: '' }));
+      }).catch(() => ({ busy: true, url: '' })); // Not seen to stop, so not stopped.
       stopped = !check.busy;
       if (!stopped && String(check.url || res.url || '').includes('/app/')) {
         await page.goto("about:blank");
