@@ -409,7 +409,7 @@ const ZH_STRINGS: UiStrings = {
   unknownError: '未知错误',
   maybeSentError: (cause) => `可能已经发出，请先到 Gemini 里看一眼，不要直接重派。原因：${cause}`,
   prepareSkippedHeld: (slotId) =>
-    `${slotId}: error，已跳过：不确定 Gemini 是否还在这条对话里运行。请先到 Gemini 里看一眼，确认停下后运行 gemini-bridge slots --release ${slotId}`,
+    `${slotId}: error，已跳过：不确定 Gemini 是否还在这条对话里运行。请先到 Gemini 里看一眼，确认停下后运行 orca-gemini-bridge slots --release ${slotId}`,
 
   statusBarApproval: (n) => `Gemini 待审批 (${n})`,
   statusBarApprovalTooltip: (n) => `有 ${n} 个任务等待在 Gemini 中确认，点击打开任务面板`,
@@ -631,7 +631,7 @@ const EN_STRINGS: UiStrings = {
   maybeSentError: (cause) =>
     `This may already have been sent. Check Gemini first, and do not send it again right away. Cause: ${cause}`,
   prepareSkippedHeld: (slotId) =>
-    `${slotId}: error, skipped: Gemini may still be running in this conversation. Check Gemini first. Once it has stopped, run gemini-bridge slots --release ${slotId}`,
+    `${slotId}: error, skipped: Gemini may still be running in this conversation. Check Gemini first. Once it has stopped, run orca-gemini-bridge slots --release ${slotId}`,
 
   statusBarApproval: (n) => `Gemini Approval (${n})`,
   statusBarApprovalTooltip: (n) =>

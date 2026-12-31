@@ -17,17 +17,19 @@
 - Node.js 20.10 或更高版本。
 - [ego lite](https://github.com/citrolabs/ego-lite)，它自带 `ego-browser`。装好并打开，在里面登录 <https://gemini.google.com/app>。Gemini.app 任务[另有要求](#平台支持)。
 
+命令是 `orca-gemini-bridge`。`gemini-bridge` 是它的短名，但如果装过旧版，或装过别人的同名包，短名可能启动的是另一份，所以文档里都用长名。
+
 ```bash
 npm install -g orca-gemini-bridge
-gemini-bridge config --set-language zh   # 默认就是中文；想看英文把 zh 换成 en
-gemini-bridge setup-agent --agent all --dry-run
+orca-gemini-bridge config --set-language zh   # 默认就是中文；想看英文把 zh 换成 en
+orca-gemini-bridge setup-agent --agent all --dry-run
 ```
 
 预览不会写任何文件，只显示要给 Claude Code、Codex、Antigravity 加什么。确认没问题，去掉 `--dry-run` 再跑一次，然后自检：
 
 ```bash
-gemini-bridge setup-agent --agent all
-gemini-bridge doctor
+orca-gemini-bridge setup-agent --agent all
+orca-gemini-bridge doctor
 ```
 
 - 一定先全局安装。`setup-agent` 不能通过 `npx` 运行，因为 npx 的临时目录随时可能被清掉。
@@ -40,7 +42,7 @@ gemini-bridge doctor
 确认 ego lite 开着、已登录：
 
 ```bash
-gemini-bridge dispatch --brief-text "用三句话解释 TCP 和 UDP 的区别。" --target web --mode readonly_text --json
+orca-gemini-bridge dispatch --brief-text "用三句话解释 TCP 和 UDP 的区别。" --target web --mode readonly_text --json
 ```
 
 它在 Gemini 网页版开一个普通对话，发出这句话和桥接器附加的一小段格式要求，不读也不写你的任何文件。通常 1–3 分钟出结果。
@@ -48,7 +50,7 @@ gemini-bridge dispatch --brief-text "用三句话解释 TCP 和 UDP 的区别。
 命令最多等 120 秒。返回 `"status": "done"` 时，回答就在 `result` 里。返回 `"status": "running"` 时不要重派，用输出里的 `task_id` 取结果：
 
 ```bash
-gemini-bridge status --task-id <task_id> --json
+orca-gemini-bridge status --task-id <task_id> --json
 ```
 
 回答同时存成一个 Markdown 文件，路径就是输出里的 `result_path`。
@@ -86,7 +88,7 @@ gemini-bridge status --task-id <task_id> --json
 **这些档位不是沙箱。** 桥接器限制不了 Gemini.app 读写什么；选 `ask` 也不代表 App 每次改文件前都会问。不认识的确认卡，任何档位都留给你处理。
 
 - `--permission-cap <档位>` 只能把单个任务降权；追问的权限不会高于前一轮。
-- 能执行 shell 命令的 Agent，仍可以用 `gemini-bridge config --set-permission <档位>` 改默认档位。
+- 能执行 shell 命令的 Agent，仍可以用 `orca-gemini-bridge config --set-permission <档位>` 改默认档位。
 - `~/.orca/bots/` 不能作为 App 的工作目录，经软链接绕过去也不行。
 
 ## 平台支持
@@ -102,7 +104,7 @@ gemini-bridge status --task-id <task_id> --json
 
 `ego-browser` 没有官方 Linux 版本，ego lite 把 Linux 列在路线图里。它提供 Windows 安装包，但本项目还没在真实的 Windows 机器上跑过。非 macOS 系统上，凡是要用到 App 的请求都会报 `app_unsupported`。
 
-`gemini-bridge doctor` 把两个载体分开判断，任一可用就通过（退出码 0）；`--target web|app` 只查一边。它查不出浏览器是否已登录，所以通过了不代表网页版任务一定能跑。
+`orca-gemini-bridge doctor` 把两个载体分开判断，任一可用就通过（退出码 0）；`--target web|app` 只查一边。它查不出浏览器是否已登录，所以通过了不代表网页版任务一定能跑。
 
 ## 在 Agent 里使用
 
@@ -160,43 +162,43 @@ orca plugin install https://github.com/BryanYue/orca-gemini-bridge
 ```bash
 # 把 task.md 里写的要求发给网页版评审。不传 --mode 时，code 和 review 类任务
 # 用 Gemini 网页自带的「任务」模式（web_task）
-gemini-bridge dispatch --brief task.md --target web --work-type review --json
+orca-gemini-bridge dispatch --brief task.md --target web --work-type review --json
 
 # Gemini.app 任务；目录要先在 Gemini.app 里关联
-gemini-bridge dispatch --brief task.md --dir /path/to/repo --target app --json
+orca-gemini-bridge dispatch --brief task.md --dir /path/to/repo --target app --json
 
 # 对已结束的任务追问
-gemini-bridge followup --task-id <task_id> --text "再比较一下边界情况" --json
+orca-gemini-bridge followup --task-id <task_id> --text "再比较一下边界情况" --json
 
 # 查看和清理
-gemini-bridge status --json
-gemini-bridge status --all --json
-gemini-bridge cancel --task-id <task_id> --json
-gemini-bridge slots --json
-gemini-bridge slots --release <slot_id>
-gemini-bridge prune --dry-run --json
+orca-gemini-bridge status --json
+orca-gemini-bridge status --all --json
+orca-gemini-bridge cancel --task-id <task_id> --json
+orca-gemini-bridge slots --json
+orca-gemini-bridge slots --release <slot_id>
+orca-gemini-bridge prune --dry-run --json
 
-gemini-bridge --version
+orca-gemini-bridge --version
 ```
 
-`dispatch --background` 只省掉投递之后的等待：命令仍要先等到空槽（默认最长 60 秒），把任务书发出去才返回。`--wait-seconds` 默认 120，最大 160。全部参数见 `gemini-bridge --help`。
+`dispatch --background` 只省掉投递之后的等待：命令仍要先等到空槽（默认最长 60 秒），把任务书发出去才返回。`--wait-seconds` 默认 120，最大 160。全部参数见 `orca-gemini-bridge --help`。
 
 ## 运行机制
 
 - **模式。** `--mode workspace` 通过 Gemini.app 在目录里干活，`readonly_text` 是网页版普通对话，`web_task` 是网页自带的「任务」模式。
-- **路由。** 不带 `--dir` 走网页版。带 `--dir` 走 Gemini.app，除非 `--mode` 是 `readonly_text` 或 `web_task`；`--target app` 不能和这两个模式同时用。App 和网页版不会互相兜底，只有一个例外：自动路由的 `--dir` 任务在 App 槽位全忙时可以改走网页版，前提是你传了 `--allow-web-fallback`，且溢出设置开着（默认开）。这时网页版只收到任务书。
+- **路由。** 不带 `--dir` 走网页版。带 `--dir` 走 Gemini.app，除非 `--mode` 是 `readonly_text` 或 `web_task`；`--target app` 不能和这两个模式同时用。App 和网页版不会互相兜底，只有一个例外：自动路由的 `--dir` 任务在没有可用的 App 槽位时（都在忙，或空闲的绑定了别的目录）可以改走网页版，前提是你传了 `--allow-web-fallback`，且溢出设置开着（默认开）。这时网页版只收到任务书。
 - **追问。** 网页版开新对话，带上任务标题和上一轮结果的前 4000 个字符。Gemini.app 在原对话里继续。
-- **模型设置（仅网页版）。** `--model auto|fast|thinking|pro`、`--effort low|medium|high|xhigh`，或用 `--work-type` 预设：`extract`（fast、medium）、`implement`（fast、high）、`code` 和 `review`（pro、xhigh）。`xhigh` 对应页面上的「高」。Gemini.app 忽略这三个参数。账号的模型菜单用的是别的名字时，用 `gemini-bridge config --set-model-keywords "fast=2.5 Flash,pro=2.5 Pro"` 对应上，引号里换成你菜单上的名字（键是 `fast`、`thinking`、`pro`）。
+- **模型设置（仅网页版）。** `--model auto|fast|thinking|pro`、`--effort low|medium|high|xhigh`，或用 `--work-type` 预设：`extract`（fast、medium）、`implement`（fast、high）、`code` 和 `review`（pro、xhigh）。`xhigh` 对应页面上的「高」。Gemini.app 忽略这三个参数。账号的模型菜单用的是别的名字时，用 `orca-gemini-bridge config --set-model-keywords "fast=2.5 Flash,pro=2.5 Pro"` 对应上，引号里换成你菜单上的名字（键是 `fast`、`thinking`、`pro`）。
 - **槽位。** 默认 App 5 个、网页版 5 个，各自可设 1–10。
 - **结果。** 网页版回答边生成边写进 `result.md`，保留表格和代码块。
 - **焦点。** 只有你主动要求时（点插件里的「切去 Gemini 审批」），桥接器才把 Gemini.app 切到前台。
 - **Orca 通知。** 只在任务需要审批时发。
-- **清理。** Orca 插件运行时每 6 小时清一次：超过 14 天或超出 200 条的已结束任务，连结果目录一起删。没装插件时手动运行 `gemini-bridge prune`。
+- **清理。** Orca 插件运行时每 6 小时清一次：超过 14 天或超出 200 条的已结束任务，连结果目录一起删。没装插件时手动运行 `orca-gemini-bridge prune`。
 
 ```text
 Claude Code / Codex / Antigravity / 终端
               │
-  gemini-bridge（命令行） ·  gemini-bridge-mcp（stdio MCP）
+  orca-gemini-bridge（命令行） ·  orca-gemini-bridge-mcp（stdio MCP）
               │
   路由 · 槽位锁 · 权限档位 ── ~/.local/state/gemini-bridge/
               │
@@ -209,11 +211,11 @@ Claude Code / Codex / Antigravity / 终端
 
 - **`needs_login`：** 在 ego lite 里重新登录 <https://gemini.google.com/app>，再试。
 - **`maybe_sent`：** 发送中途断了，或没法确认发没发出去。先到 Gemini 里看那条对话，不要直接重派；看完再释放槽位。
-- **槽位一直是 `error`：** 先检查对话，再运行 `gemini-bridge slots --release <slot_id>`，或在面板里释放。
+- **槽位一直是 `error`：** 先检查对话，再运行 `orca-gemini-bridge slots --release <slot_id>`，或在面板里释放。
 - **`orca computer` 不可用：** 在「系统设置 → 隐私与安全性 → 辅助功能」里给 Orca 授权。
 - **`npm install` 报 `EEXIST`：** 已经有别的包占了 `gemini-bridge` 或 `gemini-bridge-mcp` 这个命令名。用 `npm ls -g` 找出来，不需要就卸掉。
-- **跑的不是想要的那份：** `gemini-bridge doctor` 会显示 `PATH` 里每个命令名指向哪里。
-- **报问题：** 附 `gemini-bridge doctor --redact` 的输出，不要贴完整的 `doctor` 输出。命令行会忽略拼错的参数，贴之前先确认输出开头写着「已脱敏」。
+- **跑的不是想要的那份：** `orca-gemini-bridge doctor` 会显示 `PATH` 里每个命令名指向哪里。
+- **报问题：** 附 `orca-gemini-bridge doctor --redact` 的输出，不要贴完整的 `doctor` 输出。命令行会忽略拼错的参数，贴之前先确认输出开头写着「已脱敏」。
 
 ## 从源码安装
 
@@ -231,7 +233,7 @@ node scripts/install.mjs
 ## 卸载
 
 ```bash
-gemini-bridge setup-agent --agent all --uninstall
+orca-gemini-bridge setup-agent --agent all --uninstall
 npm uninstall -g orca-gemini-bridge
 ```
 

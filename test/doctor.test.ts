@@ -527,7 +527,7 @@ test('host profile advice names the setup-agent command', () => {
   inWorld(MAC, ({ home, stateDir }) => {
     writeFileSync(path.join(home, '.claude.json'), '{}')
     const item = runDoctor({ stateDir, config: config() }).items.find((i) => i.id === 'host_profiles')!
-    assert.match(item.steps.join('\n'), /gemini-bridge setup-agent --agent all/)
+    assert.match(item.steps.join('\n'), /orca-gemini-bridge setup-agent --agent all/)
   })
 })
 

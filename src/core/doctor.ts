@@ -318,8 +318,8 @@ export function checkHostProfilesSync(home = os.homedir(), lang: BridgeLanguage 
     detail: isEn ? `Unsynced configs found: ${detail}` : `存在未同步配置：${detail}`,
     steps: [
       isEn
-        ? 'For standalone CLIs outside Orca, run: gemini-bridge setup-agent --agent all'
-        : '若需在 Orca 外部的独立 CLI 中使用，运行 gemini-bridge setup-agent --agent all 同步本地配置（Orca 内由插件 manifest 自动注册 MCP）',
+        ? 'For standalone CLIs outside Orca, run: orca-gemini-bridge setup-agent --agent all'
+        : '若需在 Orca 外部的独立 CLI 中使用，运行 orca-gemini-bridge setup-agent --agent all 同步本地配置（Orca 内由插件 manifest 自动注册 MCP）',
     ],
   }
 }
@@ -337,8 +337,8 @@ function carrierReason(code: CarrierReasonCode, isEn: boolean): string {
     orca_computer_unavailable: ['orca computer 不可用', 'orca computer is unavailable'],
     no_connected_folder: ['Gemini.app 尚未关联任何文件夹', 'No folder is connected in Gemini.app'],
     all_slots_error: [
-      '全部槽位处于 error 状态，用 gemini-bridge slots --release <槽位> 释放',
-      'Every slot is in error; free one with gemini-bridge slots --release <slot>',
+      '全部槽位处于 error 状态，用 orca-gemini-bridge slots --release <槽位> 释放',
+      'Every slot is in error; free one with orca-gemini-bridge slots --release <slot>',
     ],
   }
   return texts[code][isEn ? 1 : 0]

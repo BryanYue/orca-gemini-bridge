@@ -209,7 +209,7 @@ function packageVersion(): string {
 }
 
 function printUsage(): void {
-  const text = `用法: gemini-bridge <命令> [选项]
+  const text = `用法: orca-gemini-bridge <命令> [选项]
 
 命令:
   dispatch        派发新任务（自动路由 Gemini.app / 网页版对话 / 网页版任务）

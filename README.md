@@ -17,17 +17,19 @@ You need:
 - Node.js 20.10 or later.
 - [ego lite](https://github.com/citrolabs/ego-lite), which provides `ego-browser`. Install it, open it and sign in to <https://gemini.google.com/app> in it. Gemini.app tasks [need more](#platforms).
 
+The command is `orca-gemini-bridge`. `gemini-bridge` is a short name for it, but if you installed an older version, or someone else's package with that name, the short name can start a different copy. These docs use the long name.
+
 ```bash
 npm install -g orca-gemini-bridge
-gemini-bridge config --set-language en   # output is Chinese by default
-gemini-bridge setup-agent --agent all --dry-run
+orca-gemini-bridge config --set-language en   # output is Chinese by default
+orca-gemini-bridge setup-agent --agent all --dry-run
 ```
 
 The dry run writes nothing and shows what would be added for Claude Code, Codex and Antigravity. If it looks right, run it again without `--dry-run` and check your setup:
 
 ```bash
-gemini-bridge setup-agent --agent all
-gemini-bridge doctor
+orca-gemini-bridge setup-agent --agent all
+orca-gemini-bridge doctor
 ```
 
 - Install globally first. `setup-agent` refuses to run through `npx`, whose temporary directory can disappear.
@@ -40,7 +42,7 @@ gemini-bridge doctor
 With ego lite running and signed in:
 
 ```bash
-gemini-bridge dispatch --brief-text "Explain the difference between TCP and UDP in three sentences." --target web --mode readonly_text --json
+orca-gemini-bridge dispatch --brief-text "Explain the difference between TCP and UDP in three sentences." --target web --mode readonly_text --json
 ```
 
 This opens a plain chat on Gemini Web. It sends your sentence, with a short instruction the bridge appends, and reads or writes none of your files. It usually takes 1–3 minutes.
@@ -48,7 +50,7 @@ This opens a plain chat on Gemini Web. It sends your sentence, with a short inst
 The command waits up to 120 seconds. With `"status": "done"`, the answer is in `result`. With `"status": "running"`, do not send it again. Fetch it with the `task_id` from the output:
 
 ```bash
-gemini-bridge status --task-id <task_id> --json
+orca-gemini-bridge status --task-id <task_id> --json
 ```
 
 The answer is also saved as a Markdown file, at the `result_path` shown in the output.
@@ -86,7 +88,7 @@ The permission level decides which Gemini.app confirmation cards the bridge clic
 **These levels are not a sandbox.** The bridge cannot limit what Gemini.app reads or writes, and `ask` does not make the app ask before every change. A card the bridge does not recognize is left to you at every level.
 
 - `--permission-cap <level>` can only lower the level for one task, and a follow-up never runs higher than the round before it.
-- An agent that can run shell commands can still change the default with `gemini-bridge config --set-permission <level>`.
+- An agent that can run shell commands can still change the default with `orca-gemini-bridge config --set-permission <level>`.
 - The bridge refuses `~/.orca/bots/` as an App directory, including through symlinks.
 
 ## Platforms
@@ -102,7 +104,7 @@ To connect a folder, open Gemini.app settings (⌘,) and go to Tasks → Connect
 
 `ego-browser` has no official Linux build: ego lite lists Linux on its roadmap. It does publish a Windows build, but this bridge has not been run on a real Windows machine. Off macOS, anything that needs the App fails with `app_unsupported`.
 
-`gemini-bridge doctor` judges the two carriers separately and passes (exit 0) if either one is usable; `--target web|app` checks one. It cannot tell whether the browser is signed in, so a pass does not prove that a Web task will run.
+`orca-gemini-bridge doctor` judges the two carriers separately and passes (exit 0) if either one is usable; `--target web|app` checks one. It cannot tell whether the browser is signed in, so a pass does not prove that a Web task will run.
 
 ## Use it from your agent
 
@@ -160,43 +162,43 @@ The command stops with `approval_required`, lists the access the plugin asks for
 ```bash
 # Web review of the request written in task.md. With no --mode, code and review
 # tasks use the Gemini web page's own Task mode (web_task)
-gemini-bridge dispatch --brief task.md --target web --work-type review --json
+orca-gemini-bridge dispatch --brief task.md --target web --work-type review --json
 
 # Gemini.app task; the folder must be connected in Gemini.app
-gemini-bridge dispatch --brief task.md --dir /path/to/repo --target app --json
+orca-gemini-bridge dispatch --brief task.md --dir /path/to/repo --target app --json
 
 # Follow up on a finished task
-gemini-bridge followup --task-id <task_id> --text "Compare edge cases" --json
+orca-gemini-bridge followup --task-id <task_id> --text "Compare edge cases" --json
 
 # Look and clean up
-gemini-bridge status --json
-gemini-bridge status --all --json
-gemini-bridge cancel --task-id <task_id> --json
-gemini-bridge slots --json
-gemini-bridge slots --release <slot_id>
-gemini-bridge prune --dry-run --json
+orca-gemini-bridge status --json
+orca-gemini-bridge status --all --json
+orca-gemini-bridge cancel --task-id <task_id> --json
+orca-gemini-bridge slots --json
+orca-gemini-bridge slots --release <slot_id>
+orca-gemini-bridge prune --dry-run --json
 
-gemini-bridge --version
+orca-gemini-bridge --version
 ```
 
-`dispatch --background` skips only the wait after submission: the command still waits for a free slot (up to 60 seconds by default) and sends the brief before it returns. `--wait-seconds` defaults to 120, at most 160. `gemini-bridge --help` lists every option.
+`dispatch --background` skips only the wait after submission: the command still waits for a free slot (up to 60 seconds by default) and sends the brief before it returns. `--wait-seconds` defaults to 120, at most 160. `orca-gemini-bridge --help` lists every option.
 
 ## How it behaves
 
 - **Modes.** `--mode workspace` works in a folder through Gemini.app, `readonly_text` is a plain Web chat, and `web_task` is the Web page's own Task mode.
-- **Routing.** Without `--dir`, a task goes to the Web. With `--dir`, it goes to Gemini.app unless `--mode` is `readonly_text` or `web_task`. `--target app` cannot be combined with those two modes. The App and the Web do not back each other up. The one exception: an auto-routed `--dir` task may use the Web when every App slot is busy, if you passed `--allow-web-fallback` and the overflow setting (on by default) is on. It then gets the brief text only.
+- **Routing.** Without `--dir`, a task goes to the Web. With `--dir`, it goes to Gemini.app unless `--mode` is `readonly_text` or `web_task`. `--target app` cannot be combined with those two modes. The App and the Web do not back each other up. The one exception: an auto-routed `--dir` task may use the Web when no App slot is available (each one is in use, or the free ones are bound to another directory), if you passed `--allow-web-fallback` and the overflow setting (on by default) is on. It then gets the brief text only.
 - **Follow-ups.** On the Web, a new chat gets the task title and up to 4,000 characters of the previous result. In Gemini.app, the task continues in its own conversation.
-- **Model settings (Web only).** `--model auto|fast|thinking|pro` and `--effort low|medium|high|xhigh`, or a `--work-type` preset: `extract` (fast, medium), `implement` (fast, high), `code` and `review` (pro, xhigh). `xhigh` selects the page's High option. Gemini.app ignores all three. If your account's model menu uses other names, map them with `gemini-bridge config --set-model-keywords "fast=2.5 Flash,pro=2.5 Pro"`, putting in your menu's names (keys: `fast`, `thinking`, `pro`).
+- **Model settings (Web only).** `--model auto|fast|thinking|pro` and `--effort low|medium|high|xhigh`, or a `--work-type` preset: `extract` (fast, medium), `implement` (fast, high), `code` and `review` (pro, xhigh). `xhigh` selects the page's High option. Gemini.app ignores all three. If your account's model menu uses other names, map them with `orca-gemini-bridge config --set-model-keywords "fast=2.5 Flash,pro=2.5 Pro"`, putting in your menu's names (keys: `fast`, `thinking`, `pro`).
 - **Slots.** 5 App and 5 Web by default, 1–10 each.
 - **Results.** Web answers are written to `result.md` as they arrive, keeping tables and code blocks.
 - **Focus.** The bridge brings Gemini.app to the front only when you ask, with **Open Gemini to Approve** in the plugin.
 - **Orca notifications.** Sent only when a task needs approval.
-- **Retention.** While the Orca plugin runs, it removes finished tasks older than 14 days or beyond 200, with their result folders, every 6 hours. Without the plugin, run `gemini-bridge prune`.
+- **Retention.** While the Orca plugin runs, it removes finished tasks older than 14 days or beyond 200, with their result folders, every 6 hours. Without the plugin, run `orca-gemini-bridge prune`.
 
 ```text
 Claude Code / Codex / Antigravity / terminal
               │
-  gemini-bridge (CLI)  ·  gemini-bridge-mcp (stdio MCP)
+  orca-gemini-bridge (CLI)  ·  orca-gemini-bridge-mcp (stdio MCP)
               │
   routing · slot locks · permission level ── ~/.local/state/gemini-bridge/
               │
@@ -209,11 +211,11 @@ Claude Code / Codex / Antigravity / terminal
 
 - **`needs_login`:** sign in to <https://gemini.google.com/app> in ego lite, then retry.
 - **`maybe_sent`:** the send was cut off or could not be confirmed. Look at the conversation in Gemini before you dispatch again, then release the slot.
-- **A slot stuck in `error`:** check the conversation, then `gemini-bridge slots --release <slot_id>` or use the panel.
+- **A slot stuck in `error`:** check the conversation, then `orca-gemini-bridge slots --release <slot_id>` or use the panel.
 - **`orca computer` unavailable:** give Orca Accessibility permission in System Settings → Privacy & Security → Accessibility.
 - **`npm install` stops with `EEXIST`:** another package already owns a command named `gemini-bridge` or `gemini-bridge-mcp`. Find it with `npm ls -g` and remove it if you do not need it.
-- **The wrong copy runs:** `gemini-bridge doctor` shows where each command name on `PATH` points.
-- **Reporting a bug:** attach `gemini-bridge doctor --redact`, never the full `doctor` output. The CLI ignores a misspelled option, so check that the output says it is redacted.
+- **The wrong copy runs:** `orca-gemini-bridge doctor` shows where each command name on `PATH` points.
+- **Reporting a bug:** attach `orca-gemini-bridge doctor --redact`, never the full `doctor` output. The CLI ignores a misspelled option, so check that the output says it is redacted.
 
 ## Install from source
 
@@ -231,7 +233,7 @@ This links the four commands into `~/.local/bin`, which must be in your `PATH`. 
 ## Uninstall
 
 ```bash
-gemini-bridge setup-agent --agent all --uninstall
+orca-gemini-bridge setup-agent --agent all --uninstall
 npm uninstall -g orca-gemini-bridge
 ```
 

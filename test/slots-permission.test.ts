@@ -290,8 +290,8 @@ test('CLI prepare-slots says which slots were skipped and which task holds them'
 })
 
 for (const [language, text] of [
-  ['zh', /^- app-1: error，已跳过：.*Gemini.*还在.*gemini-bridge slots --release app-1$/],
-  ['en', /^- app-1: error, skipped: Gemini may still .*gemini-bridge slots --release app-1$/],
+  ['zh', /^- app-1: error，已跳过：.*Gemini.*还在.*orca-gemini-bridge slots --release app-1$/],
+  ['en', /^- app-1: error, skipped: Gemini may still .*orca-gemini-bridge slots --release app-1$/],
 ] as const) {
   test(`CLI prepare-slots says which slot has to be released by hand, why and how (${language})`, async (t) => {
     await withStateSandbox(async (stateDir) => {
