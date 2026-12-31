@@ -686,7 +686,7 @@ export class GeminiAppDriver implements AppDriver {
         return {
           ok: false,
           maybeSent: true,
-          error: `发送点击返回异常（可能已发出，禁止自动重发）：${sendClick.error ?? '未知错误'}`,
+          error: `发送点击返回异常：${sendClick.error ?? '未知错误'}`,
         }
       }
 
@@ -713,7 +713,7 @@ export class GeminiAppDriver implements AppDriver {
         return {
           ok: false,
           maybeSent: true,
-          error: '已点击发送但未确认输入框清空或出现停止按钮（MAYBE_SENT），为防重复发送已停止重试',
+          error: '已点击发送，但没有看到输入框清空或停止按钮',
         }
       }
 

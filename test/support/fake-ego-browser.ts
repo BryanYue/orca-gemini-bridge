@@ -1,6 +1,6 @@
 // Stand-in for the ego-browser CLI, run as a real child process by DefaultEgoRunner.
 // The server name picks the scenario because it is the only per-dispatch value the runner forwards:
-//   "<cut point>.<throw|timeout|truncate>", "connect_fail" or "stage_denied".
+//   "<cut point>.<throw|timeout|truncate|killed>", "connect_fail" or "stage_denied".
 // Like the real CLI (ego-browser-output.json), it prints nothing until the script has ended.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
@@ -33,6 +33,7 @@ if (scenario === 'connect_fail') {
       cutAt: cutAt as CutPoint,
       onCut: () => {
         saveLog()
+        if (how === 'killed') process.kill(process.pid, 'SIGKILL')
         if (how !== 'timeout') throw new Error(`cut at ${cutAt}`)
         setInterval(() => {}, 1000)
         return new Promise<never>(() => {})

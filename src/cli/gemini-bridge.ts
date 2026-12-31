@@ -528,6 +528,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
         } else {
           process.stdout.write(`${formatTaskSummary(task)}\n`)
           if (task.approvalPrompt) process.stdout.write(`待审批: ${task.approvalPrompt}\n`)
+          if (task.reason === 'maybe_sent') process.stdout.write(`${task.error}\n`)
           if (task.resultPath) process.stdout.write(`result: ${task.resultPath}\n`)
         }
         return 0

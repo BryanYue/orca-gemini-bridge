@@ -159,6 +159,7 @@ gemini-bridge prune --dry-run --json
 - **Live streaming cap while running**: During `running`, the panel's live view refreshes the first `64 KB` from offset 0. Longer outputs remain fully readable via streaming pagination once the task finishes.
 - **Chat-only caller jump**: Orca's Host API provides `terminal.focus` for terminal sessions and `orca bot chats open --focus` for Bot branch chats; ordinary chat sessions fall back to opening their workspace (`打开所在工作区`).
 - **Gemini Web sign-in**: If a task fails with `needs_login`, sign in once to `https://gemini.google.com/app` inside `ego lite` and retry.
+- **`maybe_sent`**: The bridge was cut off while sending, or could not confirm the send, so Gemini may have received the message. Look at the conversation in Gemini before you dispatch again. The slot stays in `error` until you release it in the panel or with `gemini-bridge slots --release <slot_id>`.
 - **Gemini.app Accessibility**: If `doctor` reports `orca computer` unavailable on macOS, grant Accessibility permission to Orca in System Settings → Privacy & Security → Accessibility.
 - **Permission caution**: `defaultPermission` defaults to `ask` (the bridge clicks no confirmation card). Only opt in to `safe_auto` or `full_access` if you explicitly accept automated confirmation clicking on trusted directories.
 
