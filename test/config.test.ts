@@ -52,27 +52,49 @@ function unknownPart(config: object): Record<string, unknown> {
   return Object.fromEntries(Object.entries(config).filter(([key]) => !Object.hasOwn(DEFAULT_CONFIG, key)))
 }
 
-/** Runs the real plugin worker against a minimal host, so settings reach config.json the way Orca sends them. */
+/**
+ * Runs the real plugin worker against a minimal host, so settings reach config.json the way Orca sends them.
+ * `settings` is what Orca stores: pass the same object again to restart the plugin.
+ */
 async function withWorker(
   settings: Record<string, unknown>,
   run: (worker: {
     changeSetting: (key: string, value: unknown) => Promise<void>
-    changeAllSettings: (values: Record<string, unknown>) => Promise<void>
     request: (name: string, input?: unknown) => Promise<unknown>
+    /** The settings the worker itself has written, in order. */
+    written: string[]
+    logs: string[]
   }) => Promise<void>,
+  refused: string[] = [],
 ): Promise<void> {
   const requests = new Map<string, (input?: unknown) => Promise<unknown>>()
-  const waiting: Array<() => void> = []
-  let onSettingsChange: (change: unknown) => void = () => {}
+  const written: string[] = []
+  const logs: string[] = []
+  let onSettingsChange: (change: { key: string }) => void = () => {}
+  // The worker posts its state once after the start and once after each settings change.
+  let due = 1
+  let posted = 0
+  let wake = () => {}
+  const settled = async () => {
+    while (posted < due) await new Promise<void>((resolve) => (wake = resolve))
+  }
+  const change = (key: string, value: unknown) => {
+    settings[key] = value
+    due += 1
+    onSettingsChange({ key })
+  }
   const disposable = { dispose() {} }
   const orca = {
-    log() {},
+    log: (message: string) => logs.push(message),
     settings: {
       get: async (key?: string) => (key ? settings[key] : { ...settings }),
+      // Orca reports the worker's own writes back to it, before set() resolves.
       set: async (key: string, value: unknown) => {
-        settings[key] = value
+        if (refused.includes(key)) throw new Error('refused')
+        written.push(key)
+        change(key, value)
       },
-      onDidChange: (listener: (change: unknown) => void) => {
+      onDidChange: (listener: typeof onSettingsChange) => {
         onSettingsChange = listener
         return disposable
       },
@@ -83,38 +105,115 @@ async function withWorker(
         return disposable
       },
       post: () => {
-        for (const resolve of waiting.splice(0)) resolve()
+        posted += 1
+        wake()
       },
     },
     commands: { register: () => disposable },
     host: { call: async () => ({}) },
   }
-  // The worker posts its state once a settings sync has reached the disk.
-  const synced = () => new Promise<void>((resolve) => waiting.push(resolve))
 
-  const activated = synced()
   activateWorker(orca as unknown as Parameters<typeof activateWorker>[0])
   try {
-    await activated
+    await settled()
     await run({
       changeSetting: async (key, value) => {
-        settings[key] = value
-        const done = synced()
-        onSettingsChange({ key })
-        await done
-      },
-      changeAllSettings: async (values) => {
-        Object.assign(settings, values)
-        const done = synced()
-        onSettingsChange(undefined)
-        await done
+        change(key, value)
+        await settled()
       },
       request: async (name, input) => requests.get(name)!(input),
+      written,
+      logs,
     })
   } finally {
     await deactivate()
   }
 }
+
+/** What someone chose on the command line. The plugin still has PLUGIN_SETTINGS or its own older values. */
+const CLI_CHOICES: Partial<BridgeConfig> = {
+  language: 'en',
+  defaultPermission: 'ask',
+  modelMenuKeywords: 'fast=2.5 Flash',
+  defaultThinkingLevel: 'high',
+}
+const STALE_SETTINGS = {
+  ...PLUGIN_SETTINGS,
+  language: 'zh',
+  defaultPermission: 'full_access',
+  modelMenuKeywords: '',
+  defaultThinkingLevel: 'medium',
+}
+
+test('the plugin starts without touching config.json and brings its own settings in line with it', async () => {
+  await withStateSandbox(async (stateDir) => {
+    saveConfig({ ...PLUGIN_SETTINGS, ...CLI_CHOICES, ...FUTURE_KEYS }, stateDir)
+    const before = readFileSync(configPath(stateDir), 'utf8')
+    const settings: Record<string, unknown> = { ...STALE_SETTINGS }
+
+    await withWorker(settings, async (worker) => {
+      assert.equal(readFileSync(configPath(stateDir), 'utf8'), before)
+      assert.deepEqual(settings, { ...PLUGIN_SETTINGS, ...CLI_CHOICES })
+      assert.deepEqual([...worker.written].sort(), Object.keys(CLI_CHOICES).sort())
+    })
+    await withWorker(settings, async (worker) => {
+      assert.equal(readFileSync(configPath(stateDir), 'utf8'), before)
+      assert.deepEqual(settings, { ...PLUGIN_SETTINGS, ...CLI_CHOICES })
+      assert.deepEqual(worker.written, [])
+    })
+  })
+})
+
+test('without a readable config.json the plugin writes one from its settings', async () => {
+  for (const broken of [null, '', '{"language":"en"']) {
+    await withStateSandbox(async (stateDir) => {
+      if (broken !== null) writeConfigText(stateDir, broken)
+      await withWorker({ ...STALE_SETTINGS, notOurs: 1 }, async (worker) => {
+        const { updatedAt, ...config } = readConfigFile(stateDir)
+        const { updatedAt: _default, ...defaults } = DEFAULT_CONFIG
+        assert.deepEqual(config, { ...defaults, ...STALE_SETTINGS })
+        assert.ok(Number(updatedAt) > 0)
+        assert.deepEqual(worker.written, [])
+      })
+    })
+  }
+})
+
+test('a change on the settings page reaches config.json alone', async () => {
+  await withStateSandbox(async (stateDir) => {
+    saveConfig({ ...PLUGIN_SETTINGS, ...CLI_CHOICES, ...FUTURE_KEYS }, stateDir)
+    await withWorker({ ...STALE_SETTINGS }, async (worker) => {
+      // The command line changes something else meanwhile; the settings page does not know yet.
+      const { updatedAt: _before, ...config } = saveConfig({ modelMenuKeywords: 'pro=2.5 Pro' }, stateDir)
+      await worker.changeSetting('maxWebSlots', 3)
+      const { updatedAt: _after, ...changed } = readConfigFile(stateDir)
+      assert.deepEqual(changed, { ...config, maxWebSlots: 3 })
+    })
+  })
+})
+
+test('a setting Orca refuses at startup is logged, and nothing else is held up', async () => {
+  await withStateSandbox(async (stateDir) => {
+    saveConfig({ ...PLUGIN_SETTINGS, ...CLI_CHOICES }, stateDir)
+    const before = readFileSync(configPath(stateDir), 'utf8')
+    for (const refused of [['language'], Object.keys(PLUGIN_SETTINGS)]) {
+      const settings: Record<string, unknown> = { ...STALE_SETTINGS }
+      await withWorker(
+        settings,
+        async (worker) => {
+          assert.equal(readFileSync(configPath(stateDir), 'utf8'), before)
+          assert.equal(settings.language, 'zh')
+          assert.equal(settings.defaultPermission, refused.includes('defaultPermission') ? 'full_access' : 'ask')
+          assert.match(worker.logs.join('\n'), /language.*refused/)
+          const state = (await worker.request('bridge.getState')) as { config: BridgeConfig }
+          assert.equal(state.config.language, 'en')
+          assert.equal(state.config.defaultPermission, 'ask')
+        },
+        refused,
+      )
+    }
+  })
+})
 
 test('unknown config keys survive load, save and plugin settings sync with their values unchanged', async () => {
   await withStateSandbox(async (stateDir) => {
@@ -130,15 +229,11 @@ test('unknown config keys survive load, save and plugin settings sync with their
 
     await withWorker({ ...PLUGIN_SETTINGS }, async (worker) => {
       assert.deepEqual(unknownPart(readConfigFile(stateDir)), FUTURE_KEYS)
-      assert.equal(readConfigFile(stateDir).maxAppSlots, 4)
+      assert.equal(readConfigFile(stateDir).maxAppSlots, 3)
 
       await worker.changeSetting('maxAppSlots', 6)
       assert.deepEqual(unknownPart(readConfigFile(stateDir)), FUTURE_KEYS)
       assert.equal(readConfigFile(stateDir).maxAppSlots, 6)
-
-      await worker.changeAllSettings({ maxAppSlots: 7, language: 'zh' })
-      assert.deepEqual(unknownPart(readConfigFile(stateDir)), FUTURE_KEYS)
-      assert.equal(readConfigFile(stateDir).maxAppSlots, 7)
 
       await worker.request('bridge.setPermission', { permission: 'safe_auto' })
       assert.deepEqual(unknownPart(readConfigFile(stateDir)), FUTURE_KEYS)
@@ -210,7 +305,9 @@ test('a __proto__ key in config.json stays data and never reaches a prototype', 
     }
     check(loadConfig(stateDir))
     check(saveConfig({ maxAppSlots: 3 }, stateDir))
-    await withWorker({ ...PLUGIN_SETTINGS }, async () => {
+    await withWorker({ ...PLUGIN_SETTINGS }, async (worker) => {
+      check(loadConfig(stateDir))
+      await worker.changeSetting('maxAppSlots', 6)
       check(loadConfig(stateDir))
     })
     assert.match(readFileSync(configPath(stateDir), 'utf8'), /"__proto__": \{\s+"polluted": true/)
