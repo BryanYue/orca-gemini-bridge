@@ -9,6 +9,10 @@ Planned as 0.2.0. It contains everything since 0.1.3. There was no separate 0.1.
 ### Upgrade notes
 
 - **Install the npm package before you update the Orca plugin** (`npm install -g orca-gemini-bridge`), or run the source install again (`git pull && npm ci && node scripts/install.mjs`). The plugin now starts `orca-gemini-bridge-mcp`, looked up on `PATH`, which a 0.1.x install did not create. If you installed only the old names, you have to install again, or sessions that were not configured separately lose the bridge tools.
+- **If you installed 0.1.x from source**, you have `gemini-bridge` and `gemini-bridge-mcp` links in `~/.local/bin`. That directory is often ahead of npm's on `PATH`, so after `npm install -g` the short name can still start the old copy. The old copy has no `setup-agent` and ignores `--redact`, so `doctor --redact` prints the full report. Type `orca-gemini-bridge`; `orca-gemini-bridge doctor` shows where each name points. Then either update the old folder and run the source install again (command above), or move to npm:
+  1. If Claude Code, Codex or Antigravity was set up with the old install, run `orca-gemini-bridge setup-agent --agent all` again. The old entries start the link in `~/.local/bin` and stop connecting once it is gone. 0.1.0 also added that entry to Orca's own Claude and Codex profiles; `setup-agent` does not change those, so remove it there by hand.
+  2. Check where the two links point: `ls -l ~/.local/bin/gemini-bridge ~/.local/bin/gemini-bridge-mcp`
+  3. Only if both lead into your old `orca-gemini-bridge` folder, delete them: `rm ~/.local/bin/gemini-bridge ~/.local/bin/gemini-bridge-mcp`. If one points somewhere else, leave that one.
 - A copy in `~/.local/bin` counts only if that directory is on `PATH`. `doctor` now reports the command as missing otherwise.
 - Orca asks you to approve the updated plugin again.
 - Some results change. See **Changed** below.
@@ -17,7 +21,7 @@ Planned as 0.2.0. It contains everything since 0.1.3. There was no separate 0.1.
 
 - Command names that match the package: `orca-gemini-bridge` and `orca-gemini-bridge-mcp`. The old names still work. (#14)
 - `--version` and `-v`. (#14)
-- `gemini-bridge setup-agent` registers the MCP server and the Skill with Claude Code, Codex and Antigravity, and prints a snippet for Cursor. It has `--dry-run` and `--uninstall`, keeps a backup, and restores every file if a write fails. `scripts/setup-hosts.mjs` now forwards to it. (#17)
+- `orca-gemini-bridge setup-agent` registers the MCP server and the Skill with Claude Code, Codex and Antigravity, and prints a snippet for Cursor. It has `--dry-run` and `--uninstall`, keeps a backup, and restores every file if a write fails. `scripts/setup-hosts.mjs` now forwards to it. (#17)
 - `doctor` reports Gemini Web and Gemini.app separately. New: `--target web|app`, `--redact`, and a check of where each command name on `PATH` points. (#16)
 - When the plugin's command is missing, `doctor` and the panel show how to install it, and the panel has a **Copy Install Command** button. (#19)
 - A bug report form, this changelog and a rewritten README.
@@ -49,6 +53,9 @@ Planned as 0.2.0. It contains everything since 0.1.3. There was no separate 0.1.
 - Gemini.app: the sidebar returns to the top after a search, every waiting task reports its approval, and an approval stays reported until it is seen to be given. (#12, #18)
 - Windows directory paths such as `C:\…` and `\\server\share` are accepted. Windows remains experimental and unverified. (#15)
 - A build starts from an empty `dist/`, so output of deleted sources is not packaged. (#14)
+- Gemini.app: after the background process exits unexpectedly, the next task is no longer sent into an old conversation.
+- Gemini.app: a `Bridge Slot N` title is checked for duplicates across the whole sidebar, not only the part on screen. With a duplicate, the task is refused and nothing is sent.
+- Lowering the number of slots keeps a slot that may not have stopped until you release it.
 
 ### Internal
 

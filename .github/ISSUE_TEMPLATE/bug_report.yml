@@ -7,7 +7,7 @@ body:
         This issue is public. / 这个 issue 是公开的。
 
         Do not paste / 不要贴：
-        - `gemini-bridge doctor` output without `--redact` (it holds your account alias and folder paths) / 不带 `--redact` 的 `doctor` 输出（里面有账号别名和目录路径）
+        - `orca-gemini-bridge doctor` output without `--redact` (it holds your account alias and folder paths) / 不带 `--redact` 的 `doctor` 输出（里面有账号别名和目录路径）
         - task text or Gemini answers / 任务书正文或 Gemini 的回答
         - screenshots that show personal information / 带个人信息的截图
 
@@ -17,14 +17,14 @@ body:
     id: version
     attributes:
       label: Version / 版本
-      description: 'Output of `gemini-bridge --version` / `gemini-bridge --version` 的输出'
+      description: 'Output of `orca-gemini-bridge --version` / `orca-gemini-bridge --version` 的输出'
     validations:
       required: true
   - type: textarea
     id: doctor
     attributes:
       label: Redacted doctor report / 脱敏后的自检报告
-      description: 'Output of `gemini-bridge doctor --redact` / `gemini-bridge doctor --redact` 的输出'
+      description: 'Output of `orca-gemini-bridge doctor --redact` / `orca-gemini-bridge doctor --redact` 的输出'
       render: text
     validations:
       required: true
