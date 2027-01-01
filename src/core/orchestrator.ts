@@ -9,7 +9,7 @@ import type {
   TaskMode,
   TaskRecord,
 } from './types.ts'
-import type { AppDriver, StopOutcome, WebDriver } from '../drivers/driver.ts'
+import type { AppDriver, StopOutcome, WebDispatchInput, WebDispatchOutput, WebDriver } from '../drivers/driver.ts'
 import { existsSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { atomicWriteFile, loadConfig, resolveEffectivePermission } from './config.ts'
@@ -413,6 +413,28 @@ export class BridgeOrchestrator {
       },
       { stateDir: this.stateDir, label: `update-${slotId}` },
     )
+  }
+
+  /**
+   * Dispatches on the Web, and keeps in the slot which tab that took, however it went. A task that has been given the
+   * slot since knows its own.
+   */
+  private async dispatchWeb(input: WebDispatchInput): Promise<WebDispatchOutput> {
+    const res = await this.webDriver.dispatch(input)
+    const { pageLabel, spaceId } = res
+    if (!pageLabel || (pageLabel === input.slot.pageLabel && spaceId === input.slot.spaceId)) return res
+    await withLock(
+      'slots',
+      () => {
+        const slots = loadSlots(this.stateDir)
+        const slot = slots.find((s) => s.id === input.slot.id)
+        if (!slot || (slot.currentTaskId ?? input.taskId) !== input.taskId) return
+        Object.assign(slot, { pageLabel, spaceId })
+        saveSlots(slots, this.stateDir)
+      },
+      { stateDir: this.stateDir, label: `tab-${input.taskId}` },
+    )
+    return res
   }
 
   /**
@@ -873,7 +895,7 @@ export class BridgeOrchestrator {
       // Web carrier (chat or task mode)
       const webPrompt = buildWebInitialPrompt(briefText)
       const timeoutSec = Math.max(60, Math.round((req.timeoutMin ?? 45) * 60))
-      const res = await this.webDriver.dispatch({
+      const res = await this.dispatchWeb({
         taskId,
         slot,
         prompt: webPrompt,
@@ -1263,7 +1285,7 @@ export class BridgeOrchestrator {
 
       // Web followup ALWAYS opens a fresh clean session with prior context to avoid Gemini Web multi-turn SPA stalls.
       const webPrompt = buildWebFollowupPrompt(activeTask.title, prevResultText, text)
-      const res = await this.webDriver.dispatch({
+      const res = await this.dispatchWeb({
         taskId: activeTask.id,
         slot,
         prompt: webPrompt,

@@ -12,7 +12,7 @@ import {
   type ThinkingLevel,
   type WebMode,
 } from '../core/model-tier.ts'
-import type { SlotRecord } from '../core/types.ts'
+import type { SlotRecord, WebTab } from '../core/types.ts'
 import type { StopOutcome, WebDispatchInput, WebDispatchOutput, WebDriver, WebPollOutput } from './driver.ts'
 
 export interface EgoCommandResult {
@@ -27,7 +27,8 @@ export interface EgoCommandRunner {
   runScript(script: string, serverName: string, timeoutMs: number): Promise<EgoCommandResult>
 }
 
-export interface WebBaselineState {
+/** With the tab the round was sent from. */
+export interface WebBaselineState extends WebTab {
   prevCount: number
   prevLastText: string
   promptFirstLine?: string
@@ -79,6 +80,15 @@ function saveBaseline(resultPath: string, state: WebBaselineState): void {
   }
 }
 
+/** The tab a round is being sent from, as its script has left it there. */
+function loadStage(resultPath: string): WebTab | null {
+  try {
+    return JSON.parse(readFileSync(getStagePath(resultPath), 'utf8')) as WebTab
+  } catch {
+    return null
+  }
+}
+
 function loadBaseline(resultPath: string): WebBaselineState | null {
   try {
     const p = getBaselinePath(resultPath)
@@ -89,6 +99,8 @@ function loadBaseline(resultPath: string): WebBaselineState | null {
         prevCount: raw.prevCount,
         prevLastText: raw.prevLastText,
       }
+      if (typeof raw.pageLabel === 'string') state.pageLabel = raw.pageLabel
+      if (typeof raw.spaceId === 'number') state.spaceId = raw.spaceId
       if (typeof raw.promptFirstLine === 'string') state.promptFirstLine = raw.promptFirstLine
       if (typeof raw.promptLastLine === 'string') state.promptLastLine = raw.promptLastLine
       if (typeof raw.promptSnippet === 'string') state.promptSnippet = raw.promptSnippet
@@ -1922,6 +1934,8 @@ function buildTaskSpaceAcquireJs(createIfMissing: boolean): string {
 
 export function buildWebDispatchScript(params: {
   taskSpaceName: string
+  /** The tab the slot had last. */
+  tab?: WebTab
   prompt: string
   isFollowup: boolean
   webMode?: WebMode
@@ -1947,6 +1961,8 @@ export function buildWebDispatchScript(params: {
 
   return `
 const NAME = ${JSON.stringify(params.taskSpaceName)};
+const PAGE_LABEL = ${JSON.stringify(params.tab?.pageLabel ?? 'p1')};
+const SPACE_ID = ${JSON.stringify(params.tab?.spaceId ?? null)};
 const PROMPT = ${JSON.stringify(params.prompt)};
 const PROMPT_ANCHOR = ${JSON.stringify(anchor)};
 const IS_FOLLOWUP = ${JSON.stringify(params.isFollowup)};
@@ -1971,9 +1987,11 @@ const TEXT = ${JSON.stringify({
 
 // The only judge of whether anything was pressed: every failure below reports it as maybeSent.
 let sendStarted = false;
+// Which tab this is in. Whoever looks at the round later has to look there.
+let tab = {};
 
 function emit(obj) {
-  console.log(MARKER + JSON.stringify(obj));
+  console.log(MARKER + JSON.stringify({ ...obj, ...tab }));
 }
 
 // Must finish before any action that can send. No stage file, no send.
@@ -1981,7 +1999,7 @@ async function markSending() {
   if (sendStarted) return;
   try {
     const { writeFileSync } = await import("node:fs");
-    writeFileSync(STAGE_PATH, '{"stage":"sending"}\\n', { mode: 0o600 });
+    writeFileSync(STAGE_PATH, JSON.stringify({ stage: "sending", ...tab }) + "\\n", { mode: 0o600 });
   } catch (err) {
     throw new Error(TEXT.stageFileFailed.replace("{cause}", () => String((err && err.code) || err)));
   }
@@ -2310,7 +2328,12 @@ try {
   const entry = spaces.find((s) => s.name === NAME);
   const task = ${buildTaskSpaceAcquireJs(true)};
 
-  const page = task.page("p1");
+  // A new Space comes with p1. In one that was there before, the tab of the slot may have been closed, or another Space
+  // of this name may have been made since, where the label may be that of a tab of the user. Then this gets a new tab.
+  const isSameSpace = entry && (SPACE_ID === null || SPACE_ID === task.spaceId);
+  const isOpen = isSameSpace && (await task.pages()).some((one) => one.label === PAGE_LABEL);
+  const page = !entry ? task.page("p1") : isOpen ? task.page(PAGE_LABEL) : await task.newPage();
+  tab = { pageLabel: page.label, spaceId: task.spaceId };
   const curUrl = await page.evaluate(() => location.href).catch(() => "");
   if (IS_FOLLOWUP) {
     if (CONV_URL && curUrl !== CONV_URL && CONV_URL.startsWith("https://gemini.google.com/app/")) {
@@ -2492,6 +2515,7 @@ export function buildWebPollScript(
   taskSpaceName: string,
   marker = RESULT_MARKER,
   baseline?: WebBaselineState | null,
+  tab: WebTab = baseline ?? {},
 ): string {
   return `
 const NAME = ${JSON.stringify(taskSpaceName)};
@@ -2509,7 +2533,7 @@ try {
     emit({ reachable: false, busy: false, done: false, spaceMissing: true });
   } else {
     const task = ${buildTaskSpaceAcquireJs(false)};
-    const page = task.page("p1");
+    const page = task.page(${JSON.stringify(tab.pageLabel ?? 'p1')});
     const url = await page.evaluate(() => location.href);
     if (url.includes("accounts.google.com")) {
       emit({ reachable: true, busy: false, done: false, needsLogin: true });
@@ -2550,25 +2574,28 @@ const WEB_STOP_MS = 15_000
 
 /**
  * Says `stopped` only if Gemini was seen to stop: it is not busy, and its conversation can be read. The page is never
- * left, because that stops nothing and takes the Stop button away from the user.
+ * left, because that stops nothing and takes the Stop button away from the user. In another Space of the same name there
+ * is nothing to stop but the tasks that came after.
  */
 export function buildWebStopScript(
   taskSpaceName: string,
   marker = RESULT_MARKER,
   baseline?: WebBaselineState | null,
+  tab: WebTab = baseline ?? {},
 ): string {
   return `
 const NAME = ${JSON.stringify(taskSpaceName)};
+const SPACE_ID = ${JSON.stringify(tab.spaceId ?? null)};
 const MARKER = ${JSON.stringify(marker)};
 const BASELINE = ${JSON.stringify(baseline ?? null)};
 try {
   const spaces = await listTaskSpaces();
-  const entry = spaces.find((s) => s.name === NAME);
+  const entry = spaces.find((s) => s.name === NAME && (SPACE_ID === null || s.id === SPACE_ID));
   if (!entry) {
     console.log(MARKER + JSON.stringify({ stopped: false, spaceMissing: true }));
   } else {
     const task = ${buildTaskSpaceAcquireJs(false)};
-    const page = task.page("p1");
+    const page = task.page(${JSON.stringify(tab.pageLabel ?? 'p1')});
     const until = Date.now() + ${WEB_STOP_MS};
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -2656,6 +2683,7 @@ export class GeminiWebDriver implements WebDriver {
     rmSync(stagePath, { force: true })
     const script = buildWebDispatchScript({
       taskSpaceName: spaceName,
+      tab: input.slot,
       prompt: input.prompt,
       isFollowup: input.isFollowup,
       webMode: input.webMode ?? 'chat',
@@ -2669,6 +2697,7 @@ export class GeminiWebDriver implements WebDriver {
     const res = await this.runner.runScript(script, input.egoServerName, Math.min(60000, input.timeoutSec * 1000))
     // Only a file: that is what the script writes there.
     const sendStarted = statSync(stagePath, { throwIfNoEntry: false })?.isFile() ?? false
+    const stage = loadStage(input.resultPath)
     try {
       rmSync(stagePath, { force: true })
     } catch {
@@ -2677,12 +2706,15 @@ export class GeminiWebDriver implements WebDriver {
     const parsed = parseEgoFromStreams<
       WebDispatchOutput & { prevCount?: number; prevLastText?: string; prevBlockSignatures?: string[] }
     >(res.stdout, res.stderr)
+    const { pageLabel, spaceId } = parsed ?? stage ?? {}
     // Either one is enough to doubt it, and it takes both to rule it out.
     const maybeSent = !parsed?.ok && (sendStarted || Boolean(parsed?.maybeSent))
     // Also for a send nobody saw: to stop it, the question has to be told from the reply.
     if (parsed?.ok || maybeSent) {
       const anchor = makePromptAnchor(input.prompt)
       saveBaseline(input.resultPath, {
+        pageLabel,
+        spaceId,
         prevCount: typeof parsed?.prevCount === 'number' ? parsed.prevCount : 0,
         prevLastText: typeof parsed?.prevLastText === 'string' ? parsed.prevLastText : '',
         promptFirstLine: anchor.promptFirstLine,
@@ -2701,6 +2733,8 @@ export class GeminiWebDriver implements WebDriver {
       return {
         ok: parsed.ok,
         taskSpaceName: parsed.taskSpaceName,
+        pageLabel,
+        spaceId,
         convUrl: parsed.convUrl,
         appliedModeLabel: cleanAppliedModeLabel(parsed.appliedModeLabel),
         responseText: parsed.responseText,
@@ -2715,6 +2749,8 @@ export class GeminiWebDriver implements WebDriver {
     // that file nothing is proven either: the script may still be running when it is looked for.
     return {
       ok: false,
+      pageLabel,
+      spaceId,
       maybeSent,
       notSent: res.started === false,
       error: res.stderr.trim() || res.stdout.trim() || this.text.webUnreadableReply,
@@ -2724,7 +2760,7 @@ export class GeminiWebDriver implements WebDriver {
   async poll(slot: SlotRecord, resultPath: string, egoServerName: string): Promise<WebPollOutput> {
     const spaceName = slot.taskSpaceName || `gemini-bridge-web-${slot.index}`
     const baseline = loadBaseline(resultPath)
-    const script = buildWebPollScript(spaceName, RESULT_MARKER, baseline)
+    const script = buildWebPollScript(spaceName, RESULT_MARKER, baseline, baseline ?? slot)
     const res = await this.runner.runScript(script, egoServerName, 25000)
     const parsed = parseEgoFromStreams<{
       reachable: boolean
@@ -2898,7 +2934,7 @@ export class GeminiWebDriver implements WebDriver {
   async stopTask(slot: SlotRecord, egoServerName: string, resultPath: string): Promise<StopOutcome> {
     const spaceName = slot.taskSpaceName || `gemini-bridge-web-${slot.index}`
     const baseline = loadBaseline(resultPath)
-    const script = buildWebStopScript(spaceName, RESULT_MARKER, baseline)
+    const script = buildWebStopScript(spaceName, RESULT_MARKER, baseline, baseline ?? loadStage(resultPath) ?? slot)
     const res = await this.runner.runScript(script, egoServerName, WEB_STOP_MS + 5000)
     const parsed = parseEgoFromStreams<{ stopped?: boolean; pressed?: boolean; spaceMissing?: boolean }>(
       res.stdout,

@@ -7,7 +7,7 @@ import { loadConfig } from './config.ts'
 import { readResultText } from './handoff.ts'
 import { t } from './i18n.ts'
 import { buildSnapshot, isActiveStatus, loadSlots } from './store.ts'
-import type { TaskRecord } from './types.ts'
+import type { SlotRecord, TaskRecord } from './types.ts'
 
 export interface TaskPayloadOptions {
   /** The two replies differ: only MCP has a `message`, only the command line has `approval_required_at`. */
@@ -87,5 +87,10 @@ export function buildTaskListPayload(showAll: boolean, stateDir?: string) {
     const attention: TaskAttention | undefined = taskAttention(task, snap.config.language, snap.slots)
     return { ...record, ...(attention ? { attention } : {}), ...workspaceReport(task) }
   })
-  return { counts: snap.counts, tasks, slots: snap.slots }
+  return { counts: snap.counts, tasks, slots: snap.slots.map(publicSlot) }
+}
+
+/** A slot as it is stored, without the tab, which is the bridge's own business. */
+export function publicSlot({ pageLabel, spaceId, ...slot }: SlotRecord) {
+  return slot
 }

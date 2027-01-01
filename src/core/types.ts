@@ -134,7 +134,18 @@ export interface TaskRecord {
   workspace?: { before: string; changed: boolean | null }
 }
 
-export interface SlotRecord {
+/**
+ * A tab of the bridge in ego lite: its label, and the Space the label counts in. In a Space that was closed and made
+ * anew, labels start from p1 again, and the same one may be a tab of the user. Earlier versions always used p1 and kept
+ * neither.
+ */
+export interface WebTab {
+  pageLabel?: string
+  spaceId?: number
+}
+
+/** Of a Web slot it also says which tab was used last. That is for the bridge itself: see `publicSlot`. */
+export interface SlotRecord extends WebTab {
   id: string
   target: TargetKind
   index: number

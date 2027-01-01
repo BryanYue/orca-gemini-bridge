@@ -1,5 +1,5 @@
 import type { GeminiModel, ThinkingLevel, WebMode } from '../core/model-tier.ts'
-import type { PermissionLevel, SlotRecord } from '../core/types.ts'
+import type { PermissionLevel, SlotRecord, WebTab } from '../core/types.ts'
 
 export interface AppDispatchInput {
   taskId: string
@@ -65,7 +65,8 @@ export interface WebDispatchInput {
   timeoutSec: number
 }
 
-export interface WebDispatchOutput {
+/** With the tab that was used, as soon as there was one. */
+export interface WebDispatchOutput extends WebTab {
   ok: boolean
   taskSpaceName?: string
   convUrl?: string | null

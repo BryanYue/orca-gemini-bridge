@@ -1,0 +1,80 @@
+[
+  {
+    "what": "a new Space has p1",
+    "script": [
+      "const task = await createTaskSpace(\"ogb-v031-probe\"); const all = async () => JSON.stringify((await task.pages()).map((p) => [p.label, p.openedBy]));",
+      "console.log(task.spaceId, await all());"
+    ],
+    "printed": [
+      "88 [[\"p1\",\"agent\"]]"
+    ]
+  },
+  {
+    "what": "p1 is closed: the Space stays, without a Page",
+    "script": [
+      "const task = await useTaskSpace(\"ogb-v031-probe\"); const all = async () => JSON.stringify((await task.pages()).map((p) => [p.label, p.openedBy])); const why = (e) => e.message;",
+      "await task.page(\"p1\").close();",
+      "console.log(await all());",
+      "console.log(await task.page(\"p1\").evaluate(() => location.href).catch(why));"
+    ],
+    "printed": [
+      "[]",
+      "page p1 was closed"
+    ]
+  },
+  {
+    "what": "a later script: p1 can still be asked for, and fails at whatever it is asked to do",
+    "script": [
+      "const entry = (await listTaskSpaces()).find((s) => s.name === \"ogb-v031-probe\"); const why = (e) => e.message;",
+      "console.log(entry.id, entry.ownership);",
+      "const task = await useTaskSpace(\"ogb-v031-probe\"); const all = async () => JSON.stringify((await task.pages()).map((p) => [p.label, p.openedBy]));",
+      "console.log(task.spaceId, await all(), Boolean(task.page(\"p1\")), task.page(\"p1\").label);",
+      "console.log(await task.page(\"p1\").evaluate(() => location.href).catch(why));",
+      "console.log(await task.page(\"p1\").goto(\"about:blank\").catch(why));",
+      "console.log(await task.page(\"p9\").evaluate(() => location.href).catch(why));"
+    ],
+    "printed": [
+      "88 agent",
+      "88 [] true p1",
+      "page p1 was closed",
+      "page p1 was closed",
+      "page label not found: p9. Managed Pages in task space \"ogb-v031-probe\": none. task.page(label) only refers to an existing Page; create one with await task.newPage()"
+    ]
+  },
+  {
+    "what": "a new Page gets a label that was never used",
+    "script": [
+      "const task = await useTaskSpace(\"ogb-v031-probe\"); const all = async () => JSON.stringify((await task.pages()).map((p) => [p.label, p.openedBy]));",
+      "const page = await task.newPage();",
+      "console.log(page.label, await page.evaluate(() => location.href), await all());"
+    ],
+    "printed": [
+      "p2 about:blank [[\"p2\",\"agent\"]]"
+    ]
+  },
+  {
+    "what": "and keeps it",
+    "script": [
+      "const task = await useTaskSpace(\"ogb-v031-probe\"); const all = async () => JSON.stringify((await task.pages()).map((p) => [p.label, p.openedBy]));",
+      "console.log(await all(), await task.page(\"p2\").evaluate(() => location.href));",
+      "await task.finish({ keep: [] });"
+    ],
+    "printed": [
+      "[[\"p2\",\"agent\"]] about:blank"
+    ]
+  },
+  {
+    "what": "a Space of the same name made after that is another one, and counts from the start",
+    "script": [
+      "console.log((await listTaskSpaces()).filter((s) => s.name === \"ogb-v031-probe\").length);",
+      "const task = await createTaskSpace(\"ogb-v031-probe\"); const all = async () => JSON.stringify((await task.pages()).map((p) => [p.label, p.openedBy]));",
+      "await task.newPage();",
+      "console.log(task.spaceId, await all());",
+      "await task.finish({ keep: [] });"
+    ],
+    "printed": [
+      "0",
+      "89 [[\"p1\",\"agent\"],[\"p2\",\"agent\"]]"
+    ]
+  }
+]

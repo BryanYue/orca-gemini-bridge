@@ -33,7 +33,7 @@ import {
   pruneHistoryLocked,
   reapDeadLeasesLocked,
 } from '../core/store.ts'
-import { buildTaskListPayload, buildTaskPayload } from '../core/task-payload.ts'
+import { buildTaskListPayload, buildTaskPayload, publicSlot } from '../core/task-payload.ts'
 import type { PermissionLevel, TargetRequest, TaskMode, TaskRecord, TaskStatus } from '../core/types.ts'
 import { GeminiAppDriver } from '../drivers/gemini-app-driver.ts'
 import { GeminiWebDriver } from '../drivers/gemini-web-driver.ts'
@@ -356,13 +356,13 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       const releaseId = strFlag(flags, 'release')
       if (releaseId) {
         const released = await orch.releaseSlot(releaseId)
-        if (asJson) printJson(released)
+        if (asJson) printJson(publicSlot(released))
         else process.stdout.write(`${say().slotReleased(released.id, released.status)}\n`)
         return 0
       }
       const slots = await ensureSlotsLocked(loadConfig())
       if (asJson) {
-        printJson(slots)
+        printJson(slots.map(publicSlot))
       } else {
         for (const s of slots) {
           process.stdout.write(
