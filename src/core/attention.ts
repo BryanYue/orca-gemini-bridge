@@ -16,6 +16,7 @@ export type AttentionCode =
   | 'timed_out'
   | 'tracking_lost'
   | 'stop_unconfirmed'
+  | 'no_reply'
   | 'busy'
   | 'rejected'
 
@@ -90,6 +91,8 @@ export function taskAttention(
     case 'web_unreachable':
     case 'slot_missing':
       return attention('tracking_lost', 'after_send', language, { ...its, heldSlot })
+    case 'no_reply':
+      return attention('no_reply', 'after_send', language)
     case 'maybe_sent':
       return attention('maybe_sent', 'sending', language, its)
   }

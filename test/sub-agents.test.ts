@@ -4,11 +4,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { BridgeOrchestrator } from '../src/core/orchestrator.ts'
+import { reasonText } from '../src/core/reasons.ts'
 import { GeminiWebDriver } from '../src/drivers/gemini-web-driver.ts'
 import { withOutside, type Outside } from './support/outside.ts'
 
 const AT_WORK = 'research, the sub-agents are at work'
 const THEY_ARE_DONE = 'research, the sub-agents are done'
+const GAVE_UP = 'research, the turn after the opening has failed'
+const OPENING = 'I have split this up by country. Three agents are on their way.\n'
 const REPORT = '# Lighthouses in three countries\n\nNorway leaves most of them to volunteers.\n\nJapan and Chile pay keepers.\n'
 
 /** Every look at the page is made by the test, and is not waited for. */
@@ -48,14 +51,77 @@ test('a research is done when its report is written, and not before', async (t) 
   })
 })
 
-test('a research whose next turn has failed is not done: there is no report', async () => {
+for (const language of ['zh', 'en'] as const)
+  test(`a research whose next turn has failed is not done: there is no report, and the user is told so (${language})`, async (t) => {
+    await withOutside({ language }, async (world) => {
+      const { lite, cli, slot, task } = world
+      lite.answersAtOnce = false
+      const { task_id: id } = await cli(t, 'dispatch', '--target', 'web', '--mode', 'web_task', '--brief-text', 'Lighthouses', '--background')
+      lite.showMoment(AT_WORK)
+      while (!task(id).resultPreview) await new Promise((resolve) => setTimeout(resolve, 20))
+      lite.showMoment(GAVE_UP)
+      const { code, status, reason, error, result, attention } = await cli(t, 'wait', '--task-id', id, '--wait-seconds', '30')
+      assert.deepEqual([code, status, reason, error], [1, 'failed', 'no_reply', reasonText(language).webNoReply])
+      assert.deepEqual([attention.code, attention.phase, attention.retry_safe], ['no_reply', 'after_send', false])
+      // The opening is kept, and is not passed off as the result.
+      assert.equal(result, OPENING)
+      assert.ok(attention.next_steps.some((step: string) => step.includes('result.md')), JSON.stringify(attention))
+
+      assert.deepEqual([slot('web-1').status, slot('web-1').currentTaskId], ['idle', null])
+      lite.answersAtOnce = true
+      assert.equal((await cli(t, 'dispatch', '--target', 'web', '--brief-text', 'Fog signals', '--wait-seconds', '30')).status, 'done')
+    })
+  })
+
+test('a turn has failed when two looks in a row say so', async () => {
   await withOutside({}, async (world) => {
     const { lite, slot } = world
     const orch = byHand(world)
     const { id } = await orch.startTask({ briefText: 'Lighthouses', target: 'web', mode: 'web_task' })
-    lite.showMoment('research, the turn after the opening has failed')
+    const look = async () => (await orch.pollOnce(id))?.status
+    lite.showMoment(GAVE_UP)
+    assert.equal(await look(), 'running')
+    // The user has Gemini try again.
+    lite.showMoment('research, the page has begun the next turn by itself')
+    assert.equal(await look(), 'running')
+    lite.showMoment(GAVE_UP)
+    assert.deepEqual([await look(), slot('web-1').status], ['running', 'busy'])
+    assert.deepEqual([await look(), slot('web-1').status], ['failed', 'idle'])
+  })
+})
+
+// A research was seen to have an empty turn of which Gemini did not say that it had failed. The report came in the next.
+test('a turn without a word has not failed unless Gemini says so', async () => {
+  await withOutside({}, async (world) => {
+    const { lite, slot } = world
+    const orch = byHand(world)
+    const { id } = await orch.startTask({ briefText: 'Lighthouses', target: 'web', mode: 'web_task' })
+    lite.showMoment(GAVE_UP, 'user-notice')
     for (let look = 0; look < 6; look += 1) assert.equal((await orch.pollOnce(id))?.status, 'running')
-    assert.equal(slot('web-1').status, 'busy')
+    lite.showMoment('research, the report is written')
+    await orch.pollOnce(id)
+    assert.deepEqual([(await orch.pollOnce(id))?.status, slot('web-1').status], ['done', 'idle'])
+  })
+})
+
+test('a follow-up goes on from the last answer, not from the opening of a research that has failed', async () => {
+  await withOutside({}, async (world) => {
+    const { lite, task } = world
+    const orch = byHand(world)
+    const { id } = await orch.startTask({ briefText: 'Fog signals', target: 'web' })
+    for (let look = 0; look < 2; look += 1) await orch.pollOnce(id)
+    assert.equal(task(id).status, 'done')
+
+    await orch.startFollowup({ taskId: id, text: 'and the lighthouses' })
+    lite.showMoment(AT_WORK)
+    await orch.pollOnce(id)
+    lite.showMoment(GAVE_UP)
+    for (let look = 0; look < 2; look += 1) await orch.pollOnce(id)
+    assert.deepEqual([task(id).status, task(id).resultPreview], ['failed', OPENING])
+
+    await orch.startFollowup({ taskId: id, text: 'once more' })
+    const [asked] = lite.conversations.at(-1)!.asked
+    assert.ok(asked.includes('once more') && asked.includes('The answer 1 to its end.') && !asked.includes(OPENING.trim()), asked)
   })
 })
 

@@ -1115,12 +1115,13 @@ export class BridgeOrchestrator {
           ...fresh,
           followups: fresh.followups.map((item) => ({ ...item })),
         }
-        // A round that failed may have brought nothing, and then the answer before it is the one to go on from.
+        // A round that failed may have brought nothing, or no more than an opening, and then the answer before it is the
+        // one to go on from.
+        const earlier = fresh.followups.filter((round) => round.resultPath !== fresh.resultPath).reverse()
         const prevResultText =
           [
-            readResultText(fresh.resultPath),
-            fresh.resultPreview,
-            ...fresh.followups.map((round) => readResultText(round.resultPath)).reverse(),
+            ...(fresh.reason === 'no_reply' ? [] : [readResultText(fresh.resultPath), fresh.resultPreview]),
+            ...earlier.map((round) => readResultText(round.resultPath)),
           ].find((answer) => answer?.trim()) ?? ''
         const prevResultPath = fresh.resultPath
         const prevBriefPath = fresh.briefPath
@@ -1737,6 +1738,18 @@ export class BridgeOrchestrator {
             { ts: now, taskId, kind: 'task_done', message: this.text.eventTaskDone(freshTask.title, 'web') },
             this.stateDir,
           )
+          return freshTask
+        }
+        if (webRes.gaveUp) {
+          freshTask.resultPreview = this.readPreview(freshTask.resultPath)
+          freshTask.status = 'failed'
+          freshTask.reason = 'no_reply'
+          freshTask.error = this.text.webNoReply
+          freshTask.finishedAt = now
+          saveTask(freshTask, this.stateDir)
+          endLease(freshSlot, now)
+          saveSlots(freshSlots, this.stateDir)
+          appendEvent({ ts: now, taskId, kind: 'task_failed', message: freshTask.error }, this.stateDir)
           return freshTask
         }
         if (webRes.error && !webRes.reachable) {

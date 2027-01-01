@@ -97,6 +97,8 @@ export interface WebPollOutput {
   reachable: boolean
   busy: boolean
   done: boolean
+  /** Gemini has ended the round without a word, and says itself that it failed. */
+  gaveUp?: boolean
   responseText?: string | null
   convUrl?: string | null
   needsLogin?: boolean

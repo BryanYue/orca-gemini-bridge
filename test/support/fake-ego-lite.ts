@@ -39,7 +39,7 @@ interface Conversation {
  * The page at one moment of a real task, as it was recorded on 2027-01-02, once a second: its elements are real, what
  * they say is made up. `stop` says whether the Stop button was there.
  */
-const MOMENTS = parse(readFileSync(new URL('../fixtures/web-turns.html', import.meta.url), 'utf8')).children
+const MOMENTS = readFileSync(new URL('../fixtures/web-turns.html', import.meta.url), 'utf8')
 
 interface Tab {
   label: string
@@ -114,9 +114,10 @@ export class FakeEgoLite {
     this.spaces = this.spaces.filter((space) => space.name !== name)
   }
 
-  /** Lets the page of the last conversation look as it did at that moment. */
-  showMoment(name: string): void {
-    const moment = MOMENTS.find((one) => one.getAttribute('name') === name)!
+  /** Lets the page of the last conversation look as it did at that moment, but for the element `without`. */
+  showMoment(name: string, without?: string): void {
+    const moment = parse(MOMENTS).children.find((one) => one.getAttribute('name') === name)!
+    if (without) moment.querySelector(without)!.remove()
     Object.assign(this.conversations.at(-1)!, { turns: moment.children, writing: moment.getAttribute('stop') === 'yes' })
   }
 

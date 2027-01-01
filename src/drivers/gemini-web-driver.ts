@@ -1658,15 +1658,17 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     }
     // The toolbar comes when a turn is written to its end. A turn that hands the work to sub-agents gets its toolbar as
     // well, but also a row that says how they are doing. Its text is no more than an opening: once they are done the page
-    // begins another turn by itself, and the report is in there.
+    // begins another turn by itself, and the report is in there. A turn that Gemini gives up gets a notice that says so.
     var hasResponseToolbar = false
     var handedOver = false
+    var gaveUp = false
     var partEls = deepElements(toolbarScope)
     for (var pai = 0; pai < partEls.length; pai += 1) {
       var partEl = partEls[pai]
       var partTag = getTag(partEl)
       var partDt = (getAttr(partEl, 'data-testid') || getAttr(partEl, 'data-test-id')).toLowerCase()
       if (partTag === 'REMY-SUBAGENTS-STATUS-ROW') handedOver = true
+      if (partTag === 'RESPONSE-FAILURE-NOTICE') gaveUp = true
       if (
         partTag === 'MESSAGE-ACTIONS' ||
         getAttr(partEl, 'role').toLowerCase() === 'toolbar' ||
@@ -1679,6 +1681,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     return {
       busy: busy,
       handedOver: handedOver,
+      gaveUp: gaveUp,
       responseCount: tier1.length,
       text: last ? toMd(last) : '',
       source: 'selector',
@@ -2581,6 +2584,7 @@ try {
           text: (res && res.text) || "",
           source: (res && res.source) || "selector",
           hasResponseToolbar: Boolean(res && res.hasResponseToolbar),
+          gaveUp: Boolean(res && res.gaveUp),
           url: location.href,
         };
       }, BASELINE);
@@ -2592,6 +2596,7 @@ try {
         responseCount: state.responseCount || 0,
         source: state.source || "selector",
         hasResponseToolbar: Boolean(state.hasResponseToolbar),
+        gaveUp: Boolean(state.gaveUp),
         convUrl: state.url || url,
       });
     }
@@ -2821,6 +2826,7 @@ export class GeminiWebDriver implements WebDriver {
       responseCount?: number
       source?: 'selector' | 'structural'
       hasResponseToolbar?: boolean
+      gaveUp?: boolean
       convUrl?: string | null
       error?: string | null
     }>(res.stdout, res.stderr)
@@ -2836,7 +2842,7 @@ export class GeminiWebDriver implements WebDriver {
         unreachableStreak: patch.unreachableStreak,
       })
     }
-    /** The reply as the poll before this one has read it. */
+    /** The reply as the poll before this one has read it. Empty only if Gemini had given up without a word by then. */
     const before = this.lastSeenText.get(resultPath) ?? baseline?.lastSeenText
 
     const currentStreak =
@@ -2910,12 +2916,15 @@ export class GeminiWebDriver implements WebDriver {
       ((count > 0 && count <= baseline.prevCount) ||
         (count === 0 && text.length > 0 && text === baseline.prevLastText))
 
-    if (parsed.busy || !text || isStalePreviousReply) {
+    // Without the notice an empty turn says nothing. One was seen in a research whose report came in the turn after it.
+    const hasFailed = !text && parsed.gaveUp === true
+    if (parsed.busy || (!text && !hasFailed) || isStalePreviousReply) {
       if (text && !isStalePreviousReply) {
         this.lastSeenText.set(resultPath, text)
         persistPollState({ lastSeenText: text, unreachableStreak: 0 })
-      } else if (currentStreak > 0) {
-        persistPollState({ lastSeenText: before, unreachableStreak: 0 })
+      } else if (before === '' || currentStreak > 0) {
+        if (!before) this.lastSeenText.delete(resultPath)
+        persistPollState({ lastSeenText: before || undefined, unreachableStreak: 0 })
       }
       return {
         reachable: true,
@@ -2929,14 +2938,15 @@ export class GeminiWebDriver implements WebDriver {
     // Only the toolbar below a reply says that it is written to its end. A page that shows none is not understood, and
     // then the task goes on until its time is up rather than end with half a reply.
     const isWritten = source === 'selector' && parsed.hasResponseToolbar !== false
-    const done = isWritten && text === before
-    if (done) this.lastSeenText.delete(resultPath)
+    const hasEnded = isWritten && text === before
+    if (hasEnded) this.lastSeenText.delete(resultPath)
     else this.lastSeenText.set(resultPath, text)
-    persistPollState({ lastSeenText: done ? undefined : text, unreachableStreak: 0 })
+    persistPollState({ lastSeenText: hasEnded ? undefined : text, unreachableStreak: 0 })
     return {
       reachable: true,
-      busy: !done,
-      done,
+      busy: !hasEnded,
+      done: hasEnded && !hasFailed,
+      gaveUp: hasEnded && hasFailed,
       responseText: text,
       convUrl: parsed.convUrl ?? null,
     }

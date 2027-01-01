@@ -541,6 +541,10 @@ const ZH_STRINGS: UiStrings = {
       target === 'web' ? WEB_ZH.stopIt(space) : '到 Gemini 里看它停了没有，没停就手动停。',
       ...(heldSlot ? [`然后运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
     ],
+    no_reply: () => [
+      '可以到 Gemini 里看原来那条对话，或者重新派发。',
+      'result.md 里就算有字，也只是 Gemini 失败前写的开头，不是结果。',
+    ],
     busy: ({ heldSlot, target, space }) =>
       heldSlot
         ? [
@@ -853,6 +857,10 @@ const EN_STRINGS: UiStrings = {
     stop_unconfirmed: ({ heldSlot, target, space }) => [
       target === 'web' ? WEB_EN.stopIt(space) : 'Check in Gemini whether it has stopped, and stop it there if not.',
       ...(heldSlot ? [`Then run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
+    ],
+    no_reply: () => [
+      'Look at the conversation in Gemini, or dispatch the task again.',
+      'Anything in result.md is only what Gemini wrote before it failed, not the result.',
     ],
     busy: ({ heldSlot, target, space }) =>
       heldSlot
