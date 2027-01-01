@@ -16,7 +16,7 @@ const withTab = (options: FakeTabOptions, run: (world: World) => Promise<void>) 
   withStateSandbox(async (stateDir) => {
     const bridge = createBridge(stateDir, { language: options.language })
     const tab = openGeminiTab(bridge.gemini, options)
-    const driver = new GeminiWebDriver({ runner: tab.runner })
+    const driver = new GeminiWebDriver({ runner: tab.runner, sleep: async () => {} })
     Object.assign(bridge.orch.webDriver, {
       dispatch: driver.dispatch.bind(driver),
       poll: driver.poll.bind(driver),

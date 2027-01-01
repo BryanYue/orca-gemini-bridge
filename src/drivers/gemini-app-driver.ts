@@ -13,6 +13,7 @@ import type {
   AppDriver,
   AppPollOutput,
   AppPrepareSlotOutput,
+  StopOutcome,
 } from './driver.ts'
 import { OrcaComputerClient, type AxNode, type OrcaComputerRunner } from './orca-computer.ts'
 
@@ -826,8 +827,23 @@ export class GeminiAppDriver implements AppDriver {
     return { ok: false, nodes: snap.nodes, onlyOthers, undecided, error }
   }
 
+  /** Takes what was written out of the input box again. Whether that worked is read from the window. */
+  private async clearComposer(nodes: AxNode[]): Promise<boolean> {
+    const written = findComposerTextArea(nodes)
+    if (written) await this.computer.setValue(APP_NAME, written.index, '')
+    await this.sleep(300)
+    const after = await this.ensureSnapshot()
+    const composer = findComposerTextArea(after.nodes)
+    return after.ok && composer !== null && isComposerEmpty(after.nodes, composer)
+  }
+
   async dispatch(input: AppDispatchInput): Promise<AppDispatchOutput> {
     return this.runExclusive(async () => {
+      // Another task may have had the window for a while.
+      if (input.isWanted?.() === false) {
+        await input.onUnsent?.()
+        return { ok: false }
+      }
       const { convTitle: title } = input.slot
       let snap: WindowRead
       if (input.isFollowup) snap = await this.showConversation(title, input.taskId)
@@ -884,6 +900,12 @@ export class GeminiAppDriver implements AppDriver {
 
       await this.sleep(300)
       const afterWrite = await this.ensureSnapshot()
+      // From here to the click nothing else is waited for.
+      if (input.isWanted?.() === false) {
+        const isCleared = await this.clearComposer(afterWrite.nodes)
+        await input.onUnsent?.(isCleared ? undefined : this.text.textLeft.app)
+        return { ok: false }
+      }
       if (!afterWrite.ok) {
         return { ok: false, error: afterWrite.error }
       }
@@ -1165,8 +1187,9 @@ export class GeminiAppDriver implements AppDriver {
     })
   }
 
-  async stopTask(slot: SlotRecord): Promise<boolean> {
+  async stopTask(slot: SlotRecord, isUnsent?: () => boolean): Promise<StopOutcome> {
     return this.runExclusive(async () => {
+      if (isUnsent?.()) return 'not_sent'
       if (!slot.currentTaskId) return false
       // What was pressed does not count, only a conversation of the task that shows neither a card nor 停止.
       let quietReads = 1

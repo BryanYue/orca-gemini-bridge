@@ -39,9 +39,12 @@ export class FakeEgoLite {
   conversations: Conversation[] = []
   /** false: Gemini writes on until it is told to stop. */
   answersAtOnce = true
-  /** A script waits for these: when the text is in the input box, and when Send is being pressed. */
+  /** A script waits for these: when it opens a page, when the text is in the input box, and when it presses Send. */
+  onGoto = async () => {}
   onFilled = async () => {}
   onPress = async () => {}
+  /** The input box cannot be emptied any more. */
+  keepsText = false
   /** What was written into an input box, sent or not. */
   written: string[] = []
   private clock = 1_000_000
@@ -119,6 +122,7 @@ export class FakeEgoLite {
         tab.url = url
         tab.shows = this.conversations.find((one) => one.url === url) ?? null
         tab.input.textContent = ''
+        await this.onGoto()
       },
       close: async () => void (look('close').closed = true),
       fill: async (_selector: string, words: string) => {
@@ -147,8 +151,10 @@ export class FakeEgoLite {
           querySelectorAll: (selector: string) => body.querySelectorAll(selector),
           querySelector: (selector: string) => body.querySelector(selector),
         }
+        const words = tab.input.textContent
         const call = new Function('document', 'location', `return (${String(fn)})`)(document, location)
         const result = await call(arg === undefined ? undefined : JSON.parse(JSON.stringify(arg)))
+        if (this.keepsText && words && !tab.input.textContent) tab.input.textContent = words
         return result === undefined ? undefined : JSON.parse(JSON.stringify(result))
       },
     }

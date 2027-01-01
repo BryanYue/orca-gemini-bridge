@@ -28,6 +28,7 @@ import {
 } from './handoff.ts'
 import { withLock } from './lock.ts'
 import { resolveModelAndThinking } from './model-tier.ts'
+import { getTaskPath } from './paths.ts'
 import { reasonText, type ReasonText } from './reasons.ts'
 import { canOverflowToWeb, decideRoute, refuseAppOffMac } from './router.ts'
 import { checkDirectoryAllowed } from './security.ts'
@@ -420,7 +421,7 @@ export class BridgeOrchestrator {
    * slot since knows its own.
    */
   private async dispatchWeb(input: WebDispatchInput): Promise<WebDispatchOutput> {
-    const res = await this.webDriver.dispatch(input)
+    const res = await this.webDriver.dispatch({ ...input, recordPath: getTaskPath(input.taskId, this.stateDir) })
     const { pageLabel, spaceId } = res
     if (!pageLabel || (pageLabel === input.slot.pageLabel && spaceId === input.slot.spaceId)) return res
     await withLock(
@@ -466,8 +467,9 @@ export class BridgeOrchestrator {
         const slots = loadSlots(this.stateDir)
         const slot = slots.find((s) => s.id === slotId)
         if (slot?.currentTaskId !== expectedTaskId || (laterRound && fresh?.slotId === slotId)) return
-        // A send that the cancel came too late for may have added to the record since.
-        endLease(slot, this.now(), fresh?.status === 'cancelled' && !laterRound ? fresh.error : heldFor)
+        // The send may have added to the record of a cancel since. If it was not sent, there is nothing to stop.
+        const isSettled = fresh?.status === 'cancelled' && !laterRound
+        endLease(slot, this.now(), !isSettled ? heldFor : fresh.notSent ? null : fresh.error)
         saveSlots(slots, this.stateDir)
       },
       { stateDir: this.stateDir, label: `release-${slotId}` },
@@ -525,10 +527,13 @@ export class BridgeOrchestrator {
     return saveTask(fresh, this.stateDir)
   }
 
-  /**
-   * Stops a Web round that went out although it had been cancelled by then. The cancel may have come before there was
-   * anything to stop: it then gave the slot back, or held it because it could not tell. This one can.
-   */
+  /** Whether the task is in this round and may still go on with it. If not, the round must not be sent any more. */
+  private isUnderWay(round: TaskRecord): boolean {
+    const fresh = loadTask(round.id, this.stateDir)
+    return fresh !== null && fresh.resultPath === round.resultPath && isActiveStatus(fresh.status)
+  }
+
+  /** Stops a Web round that went out although it had been cancelled by then. */
   private async stopLateRound(round: TaskRecord, slot: SlotRecord, egoServerName: string): Promise<TaskRecord> {
     let stopped = false
     try {
@@ -536,16 +541,33 @@ export class BridgeOrchestrator {
     } catch {
       stopped = false
     }
+    return this.settleLateRound(round, slot.id, stopped)
+  }
+
+  /**
+   * Notes what became of a round that had been cancelled while it was on its way. `not_sent`: it will not be sent. The
+   * cancel may have come before there was anything to stop: it then gave the slot back, or held it because it could not
+   * tell. Whoever was to send the round can.
+   */
+  private async settleLateRound(
+    round: TaskRecord,
+    slotId: string,
+    outcome: StopOutcome,
+    textLeft: string | null = null,
+  ): Promise<TaskRecord> {
     return withLock(
       'slots',
       () => {
-        const task = this.noteStop(round, stopped)
+        const task = this.noteStop(round, outcome)
+        if (outcome === 'not_sent' && task?.status === 'cancelled') {
+          saveTask(Object.assign(task, { notSent: true, slotHeld: false, error: textLeft }), this.stateDir)
+        }
         const slots = loadSlots(this.stateDir)
-        const now = slots.find((s) => s.id === slot.id)
+        const now = slots.find((s) => s.id === slotId)
         // A task that has used the slot since may have left it to the user, and one that has it now keeps it.
         const usedSince = (t: TaskRecord) =>
-          t.id !== round.id && t.slotId === slot.id && (t.finishedAt ?? Infinity) > task!.finishedAt!
-        if (stopped || task?.slotHeld === false) {
+          t.id !== round.id && t.slotId === slotId && (t.finishedAt ?? Infinity) > task!.finishedAt!
+        if (outcome !== false || task?.slotHeld === false) {
           if (now?.status === 'error' && task?.status === 'cancelled' && !loadTasks(this.stateDir, 0).some(usedSince)) {
             endLease(now, this.now())
           }
@@ -815,6 +837,8 @@ export class BridgeOrchestrator {
           model: task.model,
           isFollowup: false,
           permission: task.permissionEffective,
+          isWanted: () => this.isUnderWay(task),
+          onUnsent: (textLeft) => this.settleLateRound(task, task.slotId!, 'not_sent', textLeft),
         })
 
         const commit = await withLock(
@@ -982,6 +1006,9 @@ export class BridgeOrchestrator {
         },
         { stateDir: this.stateDir, label: `dispatch-commit-${task.id}` },
       )
+      if (webCommit.aborted && res.notSent) {
+        return await this.settleLateRound(task, slot.id, 'not_sent', res.textLeft)
+      }
       return webCommit.aborted && webCommit.stopSlot
         ? await this.stopLateRound(task, webCommit.stopSlot, config.egoServerName)
         : webCommit.task
@@ -1222,8 +1249,7 @@ export class BridgeOrchestrator {
         )
         const before = await readWorkspaceState(activeTask.projectDir!)
         // That can take seconds, and a round that was cancelled meanwhile is not sent.
-        const latest = loadTask(activeTask.id, this.stateDir)
-        if (latest?.status !== 'running' || latest.resultPath !== activeTask.resultPath) return latest ?? activeTask
+        if (!this.isUnderWay(activeTask)) return await this.settleLateRound(activeTask, slot.id, 'not_sent')
         const res = await this.appDriver.dispatch({
           taskId: activeTask.id,
           slot,
@@ -1232,6 +1258,8 @@ export class BridgeOrchestrator {
           model: activeTask.model,
           isFollowup: true,
           permission: activeTask.permissionEffective,
+          isWanted: () => this.isUnderWay(activeTask),
+          onUnsent: (textLeft) => this.settleLateRound(activeTask, slot.id, 'not_sent', textLeft),
         })
         const fuCommit = await withLock(
           'slots',
@@ -1352,6 +1380,9 @@ export class BridgeOrchestrator {
         },
         { stateDir: this.stateDir, label: `followup-commit-${activeTask.id}` },
       )
+      if (webFuCommit.aborted && res.notSent) {
+        return await this.settleLateRound(activeTask, slot.id, 'not_sent', res.textLeft)
+      }
       return webFuCommit.aborted && webFuCommit.stopSlot
         ? await this.stopLateRound(activeTask, webFuCommit.stopSlot, reserved.config.egoServerName)
         : webFuCommit.task
@@ -1927,11 +1958,16 @@ export class BridgeOrchestrator {
 
     if (result.ownedSlot) {
       let outcome: StopOutcome = false
+      const { target, resultPath } = result.task
+      const isUnsent = () => {
+        const fresh = loadTask(taskId, this.stateDir)
+        return fresh?.resultPath === resultPath && Boolean(fresh.notSent)
+      }
       try {
-        if (result.task.target === 'app') {
-          outcome = await this.appDriver.stopTask(result.ownedSlot)
+        if (target === 'app') {
+          outcome = await this.appDriver.stopTask(result.ownedSlot, isUnsent)
         } else {
-          outcome = await this.webDriver.stopTask(result.ownedSlot, config.egoServerName, result.task.resultPath)
+          outcome = await this.webDriver.stopTask(result.ownedSlot, config.egoServerName, resultPath, isUnsent)
         }
       } catch {
         outcome = false

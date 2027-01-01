@@ -48,6 +48,8 @@ export interface ReasonText {
   approvalTimedOut: (minutes: number, stopped: boolean | null) => string
   /** Goes on from either of them. `held`: the slot waits for the user. */
   stopNotSeen: (held: boolean) => string
+  /** Of a round that was cancelled and not sent. */
+  textLeft: Record<TargetKind, string>
   pollerExited: string
   pollerNotStarted: (heldFor: string | null) => string
 
@@ -157,6 +159,10 @@ const ZH: ReasonText = {
   approvalTimedOut: (minutes, stopped) =>
     `等待审批超过 ${minutes} 分钟${stopped === null ? '' : stopped ? '，已自动中止并返回已有中间进度' : stopNotSeen.zh(true)}`,
   stopNotSeen: stopNotSeen.zh,
+  textLeft: {
+    app: 'Gemini.app 的输入框里还留着这次的文字，没能清掉，请手动删除',
+    web: 'Gemini 网页的输入框里还留着这次的文字，没能清掉',
+  },
   pollerExited: '后台轮询进程已意外退出',
   pollerNotStarted: (heldFor) =>
     heldFor ? `无法启动后台轮询进程。${heldFor}` : '无法启动后台轮询进程，已自动释放槽位',
@@ -261,6 +267,10 @@ const EN: ReasonText = {
   approvalTimedOut: (minutes, stopped) =>
     `The task waited more than ${minutes} min for approval${stopped === null ? '' : stopped ? '. It was stopped, and its progress so far was kept.' : stopNotSeen.en(true)}`,
   stopNotSeen: stopNotSeen.en,
+  textLeft: {
+    app: 'The text could not be removed from the input box of Gemini.app. Delete it there by hand.',
+    web: 'The text could not be removed from the input box of the Gemini page.',
+  },
   pollerExited: 'The background poller exited unexpectedly',
   pollerNotStarted: (heldFor) => `Could not start the background poller. ${heldFor ?? 'The slot was released.'}`,
 

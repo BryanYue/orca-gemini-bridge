@@ -43,7 +43,7 @@ function attention(
   return { code, phase, retry_safe: unsent, next_steps: unsent ? [s.nothingSent, ...steps] : steps }
 }
 
-/** Undefined for a task that needs nothing: queued, running, done, or cancelled and seen to stop. */
+/** Undefined for a task that needs nothing: queued, running, done, or cancelled and seen to stop or not even sent. */
 export function taskAttention(
   task: TaskRecord,
   language: BridgeLanguage,
@@ -53,7 +53,7 @@ export function taskAttention(
   const its = { target: task.target, space: task.taskSpaceName, heldSlot: task.slotId }
   if (task.status === 'cancelled') {
     // Without an error, the process that cancelled it died before it had stopped Gemini.
-    const unconfirmed = task.error || task.slotHeld
+    const unconfirmed = !task.notSent && (task.error || task.slotHeld)
     return unconfirmed ? attention('stop_unconfirmed', 'after_send', language, its) : undefined
   }
   if (task.status !== 'failed') return undefined

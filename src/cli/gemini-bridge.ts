@@ -586,9 +586,11 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       const outcome =
         task.status !== 'cancelled' || (before?.status === 'cancelled' && !task.error)
           ? say().alreadyEnded(task.id, task.status)
-          : task.error
-            ? say().cancelledUnconfirmed(task.id, task.error)
-            : say().cancelled(task.id)
+          : task.notSent
+            ? say().cancelledUnsent(task.id, task.error)
+            : task.error
+              ? say().cancelledUnconfirmed(task.id, task.error)
+              : say().cancelled(task.id)
       printTaskProblem(process.stdout, task, outcome)
       return 0
     }

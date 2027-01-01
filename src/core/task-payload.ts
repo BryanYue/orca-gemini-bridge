@@ -10,7 +10,10 @@ import { buildSnapshot, isActiveStatus, loadSlots } from './store.ts'
 import type { SlotRecord, TaskRecord } from './types.ts'
 
 export interface TaskPayloadOptions {
-  /** The two replies differ: only MCP has a `message`, only the command line has `approval_required_at`. */
+  /**
+   * The two replies differ: only MCP has a `message` while a task goes on, only the command line has
+   * `approval_required_at`.
+   */
   surface: 'cli' | 'mcp'
   /** Send the whole result, not the preview. */
   includeResult: boolean
@@ -54,6 +57,7 @@ export function buildTaskPayload(
   if (task.status === 'running' && surface === 'mcp') {
     payload.message = t(config.language).mcpTaskRunning
   }
+  if (task.status === 'cancelled' && task.notSent) payload.message = t(config.language).nothingSent
   if (task.status === 'needs_approval') {
     payload.approval_prompt = task.approvalPrompt
     payload.approval_reason = task.approvalReason

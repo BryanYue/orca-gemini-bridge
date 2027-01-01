@@ -9,6 +9,13 @@ export interface AppDispatchInput {
   model: string | null
   isFollowup: boolean
   permission: PermissionLevel
+  /** Asked before the window is touched, and again right before Send is pressed. */
+  isWanted?: () => boolean
+  /**
+   * Called instead of sending a round that is not wanted any more, while nobody else can get at the window. `textLeft`
+   * is for the user: its text could not be taken out of the input box.
+   */
+  onUnsent?: (textLeft?: string) => Promise<unknown>
 }
 
 export interface AppDispatchOutput {
@@ -46,7 +53,8 @@ export interface AppDriver {
     projectDir?: string | null,
     lookInside?: boolean,
   ): Promise<AppPollOutput>
-  stopTask(slot: SlotRecord): Promise<boolean>
+  /** `isUnsent` is asked once nobody else has the window: whether the dispatch has said that it did not send. */
+  stopTask(slot: SlotRecord, isUnsent?: () => boolean): Promise<StopOutcome>
   focusWindow(convTitle?: string | null, taskId?: string | null): Promise<{ ok: boolean; error?: string }>
   prepareSlot?(slotIndex: number, mountDir: string): Promise<AppPrepareSlotOutput>
 }
@@ -63,6 +71,8 @@ export interface WebDispatchInput {
   modelMenuKeywords?: string | null
   egoServerName: string
   timeoutSec: number
+  /** The file of the stored task. If this round of it has ended by the time it would be sent, it is not. */
+  recordPath?: string
 }
 
 /** With the tab that was used, as soon as there was one. */
@@ -76,6 +86,8 @@ export interface WebDispatchOutput extends WebTab {
   maybeSent?: boolean
   /** It is certain that nothing was pressed. A failure with neither this nor `maybeSent` is one nobody can tell. */
   notSent?: boolean
+  /** As in AppDispatchInput. */
+  textLeft?: string
   error?: string
   needsLogin?: boolean
 }
@@ -96,6 +108,14 @@ export type StopOutcome = boolean | 'not_sent'
 export interface WebDriver {
   dispatch(input: WebDispatchInput): Promise<WebDispatchOutput>
   poll(slot: SlotRecord, resultPath: string, egoServerName: string): Promise<WebPollOutput>
-  /** Stops the round of `resultPath`. */
-  stopTask(slot: SlotRecord, egoServerName: string, resultPath: string): Promise<StopOutcome>
+  /**
+   * Stops the round of `resultPath`. `isUnsent` is for a round that may still be on its way: whether the dispatch has
+   * said that it did not send. It is given a moment for that.
+   */
+  stopTask(
+    slot: SlotRecord,
+    egoServerName: string,
+    resultPath: string,
+    isUnsent?: () => boolean,
+  ): Promise<StopOutcome>
 }
