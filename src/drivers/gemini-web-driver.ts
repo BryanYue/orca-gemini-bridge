@@ -2398,13 +2398,16 @@ try {
   });
   await new Promise((r) => setTimeout(r, 1200));
 
+  const isTaskBox = (seen) => /描述任务|Describe a task|描述任務/i.test(seen.composerLabel || '');
   let inspection = null;
   for (let attempt = 0; attempt < 30; attempt++) {
     inspection = await inspectPage(page, true);
     if (inspection) {
       if (inspection.url && readConversationNumber(inspection.url) !== "") break;
-      const lacksButtons = (WEB_MODE === "task" && !inspection.taskFound) || ((MODEL_KEYWORDS.length > 0 || THINKING_ZH) && !inspection.pickerFound);
-      if (inspection.composerFound && !(inspection.loading && lacksButtons)) break;
+      // A task needs its mode, whose button may come after the page has loaded. It can do without the one for the model.
+      const lacksTask = WEB_MODE === "task" && !inspection.taskFound && !isTaskBox(inspection);
+      const lacksPicker = (MODEL_KEYWORDS.length > 0 || THINKING_ZH) && !inspection.pickerFound;
+      if (inspection.composerFound && !lacksTask && !(inspection.loading && lacksPicker)) break;
     }
     await new Promise((r) => setTimeout(r, 600));
   }
@@ -2426,12 +2429,12 @@ try {
         await new Promise((r) => setTimeout(r, 500));
         if (taskClicked) {
           inspection = await inspectPage(page, true) || inspection;
-          taskReady = Boolean(inspection.taskSelected || /描述任务|Describe a task|描述任務/i.test(inspection.composerLabel || ''));
+          taskReady = Boolean(inspection.taskSelected || isTaskBox(inspection));
         } else {
           taskReady = false;
         }
       } else {
-        taskReady = /描述任务|Describe a task|描述任務/i.test(inspection.composerLabel || '');
+        taskReady = isTaskBox(inspection);
       }
     }
 

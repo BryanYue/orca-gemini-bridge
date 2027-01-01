@@ -59,6 +59,46 @@ for (const round of ROUNDS) {
   })
 }
 
+const TASK_MODE = ['--mode', 'web_task', '--model', 'pro']
+const ON_ITS_WAY: Opening = { committed: 300, box: 1_000, loaded: 6_000, buttons: 7_100 }
+
+test('the Task button comes only after the page has finished loading: it is waited for', async (t) => {
+  await withOutside({}, async (world) => {
+    const { reply, asked } = await send(world, t, 'first round', ON_ITS_WAY, ...TASK_MODE)
+    assert.deepEqual([reply.status, reply.error, asked.length], ['done', undefined, 1])
+    const [tab] = world.lite.tabs(SPACE)
+    assert.deepEqual([tab.mode, tab.model], ['task', 'Neon'])
+  })
+})
+
+test('the Task button never comes: nothing is sent, and it takes no longer than for the input box', async (t) => {
+  await withOutside({}, async (world) => {
+    const { reply, took, written } = await send(world, t, 'first round', { ...ON_ITS_WAY, buttons: Infinity }, ...TASK_MODE)
+    assert.deepEqual([reply.status, reply.attention.code, reply.attention.retry_safe], ['failed', 'not_sent', true])
+    assert.ok(reply.error.startsWith(reasonText('zh').webTaskModeFailed), reply.error)
+    assert.deepEqual([written, world.slot('web-1').status], [[], 'idle'])
+    assert.ok(took > 15_000 && took < 25_000, `${took} ms`)
+  })
+})
+
+test('the model button never comes: the task is sent without it once the page has finished loading', async (t) => {
+  await withOutside({}, async (world) => {
+    const { reply, took, asked } = await send(world, t, 'first round', { ...ON_ITS_WAY, buttons: Infinity }, '--model', 'pro')
+    assert.deepEqual([reply.status, asked.length], ['done', 1])
+    assert.ok(took < 12_000, `${took} ms`)
+  })
+})
+
+test('the input box is that of Task mode already: there is no Task button to wait for', async (t) => {
+  await withOutside({}, async (world) => {
+    const { lite } = world
+    lite.onGoto = async () => lite.tabs(SPACE)[0].input.setAttribute('aria-label', 'Describe a task')
+    const { reply, took, asked } = await send(world, t, 'first round', { ...ON_ITS_WAY, buttons: Infinity }, '--mode', 'web_task')
+    assert.deepEqual([reply.status, asked.length], ['done', 1])
+    assert.ok(took < 12_000, `${took} ms`)
+  })
+})
+
 const NOT_OPENED: Array<[what: string, opening: Opening, raw: RegExp]> = [
   ['no network', { ...NEVER_LOADED, fails: 'net::ERR_INTERNET_DISCONNECTED' }, /net::ERR_INTERNET_DISCONNECTED/],
   ['the tab still shows the conversation before', { ...NEVER_LOADED, committed: Infinity }, /had not committed/],
