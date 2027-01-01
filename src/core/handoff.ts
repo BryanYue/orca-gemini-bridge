@@ -236,10 +236,12 @@ export function buildWebInitialPrompt(briefText: string): string {
   ].join('\n')
 }
 
+/** `isFinished`: the round before has ended with its answer. If not, what is quoted may be no more than an opening. */
 export function buildWebFollowupPrompt(
   prevTitle: string,
   prevResultText: string,
   followupText: string,
+  isFinished: boolean,
   maxContextChars = 4000,
 ): string {
   const ctxRaw = prevResultText.trim()
@@ -256,15 +258,18 @@ export function buildWebFollowupPrompt(
       '请直接给出结构清晰、可直接落地的回复（与任务书使用同一语言，纯文本/Markdown，不需要操作本地文件）。',
     ].join('\n')
   }
+  const name = isFinished ? '前序结论' : '前序内容'
   return [
     `# [追问] ${prevTitle}`,
     '',
-    '以下是前序对话的已确认结论（新开独立会话承接上下文）：',
+    isFinished
+      ? '以下是前序对话的已确认结论（新开独立会话承接上下文）：'
+      : '上一轮没有写完，以下是到那时写到的部分，可能不完整（新开独立会话承接上下文）：',
     `> 任务：${prevTitle}`,
     '',
-    '--- 前序结论 ---',
+    `--- ${name} ---`,
     ctx,
-    '--- 前序结论结束 ---',
+    `--- ${name}结束 ---`,
     '',
     `基于以上内容继续回答：${followupText.trim()}`,
     '',

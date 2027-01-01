@@ -285,15 +285,16 @@ const releaseCommand = (slotId: string) => `\`orca-gemini-bridge slots --release
  */
 const WEB_ZH = {
   tab: (space?: string | null) => (space ? `ego lite 里名为「${space}」的 Space ` : 'ego lite 里桥接器自己的标签页'),
+  // While only sub-agents are at work, the page has no Stop button, and looks as if Gemini had finished.
   stopIt: (space?: string | null) =>
-    `到 ${WEB_ZH.tab(space)}看这条对话停了没有，没停就手动停。标签页关了或换成了别的对话，就等它写完再到 Gemini 里看，写完自然就停了。`,
+    `到 ${WEB_ZH.tab(space)}看这条对话：有「停止」就点；没有，就等 Gemini 自己写完（子智能体还在跑时没有这个按钮）。标签页关了或换成了别的对话，就等它写完再到 Gemini 里看，写完自然就停了。`,
   readIt: (space?: string | null) =>
     `到 ${WEB_ZH.tab(space)}看这条对话，结果以那边为准。标签页关了或换成了别的对话，就等它写完再到 Gemini 里看。`,
 }
 const WEB_EN = {
   tab: (space?: string | null) => (space ? `the Space "${space}" in ego lite` : "the bridge's own tab in ego lite"),
   stopIt: (space?: string | null) =>
-    `Look at this conversation in ${WEB_EN.tab(space)}, and stop it there if it is still going. If the tab is closed or shows another one, wait until Gemini has finished before you look in Gemini: by then it has stopped.`,
+    `Look at this conversation in ${WEB_EN.tab(space)}: press Stop if there is such a button, or else wait until Gemini has finished (there is none while sub-agents are at work). If the tab is closed or shows another one, wait until Gemini has finished before you look in Gemini: by then it has stopped.`,
   readIt: (space?: string | null) =>
     `Look at this conversation in ${WEB_EN.tab(space)}: what it shows there is the result. If the tab is closed or shows another one, wait until Gemini has finished before you look in Gemini.`,
 }
