@@ -1554,7 +1554,7 @@ test('Route 1 keeps classic selector mode with stale guard, handles multi-paragr
   assert.equal(loadInspect.composerFound, false)
 })
 
-test('Route 1 guards thinking placeholders, uses 3-read stability for structural source, and emits valid JS scripts', async () => {
+test('Route 1 guards thinking placeholders, never ends a task on structural source, and emits valid JS scripts', async () => {
   const thinkingDoc = makeMockDoc([
     mEl('main', [
       mEl('div', [mEl('p', [mTxt('Explain epoll')])]),
@@ -1597,13 +1597,11 @@ test('Route 1 guards thinking placeholders, uses 3-read stability for structural
       },
     },
   })
-  const s1 = await structDriver.poll(slot, '/tmp/nonexistent-struct-r.md', '')
-  const s2 = await structDriver.poll(slot, '/tmp/nonexistent-struct-r.md', '')
-  const s3 = await structDriver.poll(slot, '/tmp/nonexistent-struct-r.md', '')
-  assert.equal(s1.done, false)
-  assert.equal(s2.done, false)
-  assert.equal(s3.done, true)
-  assert.equal(s3.responseText, '结构化结果')
+  // What it can read goes into the result, but on a page it does not know it cannot tell whether that is all.
+  for (let read = 0; read < 6; read += 1) {
+    const { busy, done, responseText } = await structDriver.poll(slot, '/tmp/nonexistent-struct-r.md', '')
+    assert.deepEqual({ busy, done, responseText }, { busy: true, done: false, responseText: '结构化结果' })
+  }
 
   // Verify generated browser-side scripts compile with zero SyntaxError
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
@@ -1840,14 +1838,11 @@ test('v0.1.3 hardening: CSP-safe scripts, side-nav exclusion inside main, toolba
     })
 
     // Fresh GeminiWebDriver instance per poll (simulating separate CLI poll processes)
-    // hasResponseToolbar: false requires 3 identical reads
-    const r1 = await new GeminiWebDriver({ runner: runnerNoToolbar }).poll(slot, resultPath, '')
-    const r2 = await new GeminiWebDriver({ runner: runnerNoToolbar }).poll(slot, resultPath, '')
-    const r3 = await new GeminiWebDriver({ runner: runnerNoToolbar }).poll(slot, resultPath, '')
-    assert.equal(r1.done, false)
-    assert.equal(r2.done, false)
-    assert.equal(r3.done, true)
-    assert.equal(r3.responseText, '部分正文')
+    // hasResponseToolbar: false is not done, however often the same text is read
+    for (let read = 0; read < 6; read += 1) {
+      const { busy, done, responseText } = await new GeminiWebDriver({ runner: runnerNoToolbar }).poll(slot, resultPath, '')
+      assert.deepEqual({ busy, done, responseText }, { busy: true, done: false, responseText: '部分正文' })
+    }
 
     // With hasResponseToolbar: true -> completes on 2nd identical read across fresh instances
     const runnerWithToolbar = {

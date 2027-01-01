@@ -37,7 +37,6 @@ export interface WebBaselineState extends WebTab {
   promptNorm?: string
   prevBlockSignatures?: string[]
   lastSeenText?: string
-  stableCount?: number
   unreachableStreak?: number
 }
 
@@ -109,9 +108,6 @@ function loadBaseline(resultPath: string): WebBaselineState | null {
         state.prevBlockSignatures = raw.prevBlockSignatures.filter((s): s is string => typeof s === 'string')
       }
       if (typeof raw.lastSeenText === 'string') state.lastSeenText = raw.lastSeenText
-      if (typeof raw.stableCount === 'number' && Number.isFinite(raw.stableCount)) {
-        state.stableCount = raw.stableCount
-      }
       if (typeof raw.unreachableStreak === 'number' && Number.isFinite(raw.unreachableStreak)) {
         state.unreachableStreak = raw.unreachableStreak
       }
@@ -1651,39 +1647,38 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     var last = tier1[tier1.length - 1]
     var toolbarScope: any = last
     if (getTag(last) === 'MESSAGE-CONTENT') {
-      var mrAnc = getParent(last)
-      var mg = 0
-      while (mrAnc && mg < 6) {
+      for (var mrAnc = getParent(last); mrAnc; mrAnc = getParent(mrAnc)) {
         var mt = getTag(mrAnc)
         var md = getAttr(mrAnc, 'data-test-id') || getAttr(mrAnc, 'data-testid')
         if (mt === 'MODEL-RESPONSE' || md === 'model-response') {
           toolbarScope = mrAnc
           break
         }
-        mrAnc = getParent(mrAnc)
-        mg += 1
       }
     }
+    // The toolbar comes when a turn is written to its end. A turn that hands the work to sub-agents gets its toolbar as
+    // well, but also a row that says how they are doing. Its text is no more than an opening: once they are done the page
+    // begins another turn by itself, and the report is in there.
     var hasResponseToolbar = false
-    if (toolbarScope) {
-      var tbEls = deepElements(toolbarScope)
-      for (var tbi = 0; tbi < tbEls.length; tbi += 1) {
-        var tbEl = tbEls[tbi]
-        if (!isVisible(tbEl)) continue
-        var tbRole = getAttr(tbEl, 'role').toLowerCase()
-        var tbDt = (getAttr(tbEl, 'data-testid') || getAttr(tbEl, 'data-test-id')).toLowerCase()
-        if (
-          tbRole === 'toolbar' ||
-          tbDt === 'chat-response-action-bar' ||
-          tbDt === 'response-copy-button'
-        ) {
-          hasResponseToolbar = true
-          break
-        }
+    var handedOver = false
+    var partEls = deepElements(toolbarScope)
+    for (var pai = 0; pai < partEls.length; pai += 1) {
+      var partEl = partEls[pai]
+      var partTag = getTag(partEl)
+      var partDt = (getAttr(partEl, 'data-testid') || getAttr(partEl, 'data-test-id')).toLowerCase()
+      if (partTag === 'REMY-SUBAGENTS-STATUS-ROW') handedOver = true
+      if (
+        partTag === 'MESSAGE-ACTIONS' ||
+        getAttr(partEl, 'role').toLowerCase() === 'toolbar' ||
+        partDt === 'chat-response-action-bar' ||
+        partDt === 'response-copy-button'
+      ) {
+        hasResponseToolbar = hasResponseToolbar || isVisible(partEl)
       }
     }
     return {
       busy: busy,
+      handedOver: handedOver,
       responseCount: tier1.length,
       text: last ? toMd(last) : '',
       source: 'selector',
@@ -2581,7 +2576,7 @@ try {
         const serFn = ${serializeGeminiMessageElement.toString()};
         const res = extractFn(document, base, serFn);
         return {
-          busy: Boolean(res && res.busy),
+          busy: Boolean(res && (res.busy || res.handedOver)),
           responseCount: (res && res.responseCount) || 0,
           text: (res && res.text) || "",
           source: (res && res.source) || "selector",
@@ -2651,7 +2646,8 @@ try {
       const opened = dialogs.filter((el) => el.getAttribute('data-gb-dialog') !== 'before');
       const seen = {
         pressed: false,
-        busy: Boolean(info.busy) || opened.length > 0,
+        // While only sub-agents are at work there is no Stop button, and nothing is stopped.
+        busy: Boolean(info.busy || reply.handedOver) || opened.length > 0,
         reply: reply.responseCount > 0 ? reply.source : '',
         text: reply.text,
         asked: Boolean(document.querySelector('user-query, [data-test-id="user-query"], [data-testid="user-query"]')),
@@ -2703,7 +2699,7 @@ try {
 export class GeminiWebDriver implements WebDriver {
   readonly runner: EgoCommandRunner
   private readonly language: () => BridgeLanguage
-  private readonly lastSeenText = new Map<string, { text: string; stableCount: number }>()
+  private readonly lastSeenText = new Map<string, string>()
   private readonly unreachableStreaks = new Map<string, number>()
 
   private readonly sleep: (ms: number) => Promise<void>
@@ -2778,7 +2774,6 @@ export class GeminiWebDriver implements WebDriver {
           ? parsed.prevBlockSignatures.filter((s): s is string => typeof s === 'string')
           : [],
         lastSeenText: undefined,
-        stableCount: 0,
         unreachableStreak: 0,
       })
     }
@@ -2832,17 +2827,17 @@ export class GeminiWebDriver implements WebDriver {
 
     const persistPollState = (patch: {
       lastSeenText?: string | undefined
-      stableCount?: number
       unreachableStreak?: number
     }) => {
       if (!baseline) return
       saveBaseline(resultPath, {
         ...baseline,
         lastSeenText: patch.lastSeenText,
-        stableCount: patch.stableCount,
         unreachableStreak: patch.unreachableStreak,
       })
     }
+    /** The reply as the poll before this one has read it. */
+    const before = this.lastSeenText.get(resultPath) ?? baseline?.lastSeenText
 
     const currentStreak =
       this.unreachableStreaks.get(resultPath) ?? baseline?.unreachableStreak ?? 0
@@ -2851,11 +2846,7 @@ export class GeminiWebDriver implements WebDriver {
       const streak = currentStreak + 1
       if (streak < 3) {
         this.unreachableStreaks.set(resultPath, streak)
-        persistPollState({
-          lastSeenText: this.lastSeenText.get(resultPath)?.text ?? baseline?.lastSeenText,
-          stableCount: this.lastSeenText.get(resultPath)?.stableCount ?? baseline?.stableCount ?? 0,
-          unreachableStreak: streak,
-        })
+        persistPollState({ lastSeenText: before, unreachableStreak: streak })
         return { reachable: true, busy: true, done: false }
       }
       this.unreachableStreaks.delete(resultPath)
@@ -2870,7 +2861,7 @@ export class GeminiWebDriver implements WebDriver {
     if (parsed.needsLogin) {
       this.unreachableStreaks.delete(resultPath)
       this.lastSeenText.delete(resultPath)
-      persistPollState({ lastSeenText: undefined, stableCount: 0, unreachableStreak: 0 })
+      persistPollState({ lastSeenText: undefined, unreachableStreak: 0 })
       return {
         reachable: parsed.reachable,
         busy: false,
@@ -2884,7 +2875,7 @@ export class GeminiWebDriver implements WebDriver {
       if (parsed.spaceMissing) {
         this.unreachableStreaks.delete(resultPath)
         this.lastSeenText.delete(resultPath)
-        persistPollState({ lastSeenText: undefined, stableCount: 0, unreachableStreak: 0 })
+        persistPollState({ lastSeenText: undefined, unreachableStreak: 0 })
         return {
           reachable: false,
           busy: false,
@@ -2895,11 +2886,7 @@ export class GeminiWebDriver implements WebDriver {
       const streak = currentStreak + 1
       if (streak < 3) {
         this.unreachableStreaks.set(resultPath, streak)
-        persistPollState({
-          lastSeenText: this.lastSeenText.get(resultPath)?.text ?? baseline?.lastSeenText,
-          stableCount: this.lastSeenText.get(resultPath)?.stableCount ?? baseline?.stableCount ?? 0,
-          unreachableStreak: streak,
-        })
+        persistPollState({ lastSeenText: before, unreachableStreak: streak })
         return { reachable: true, busy: true, done: false }
       }
       this.unreachableStreaks.delete(resultPath)
@@ -2925,14 +2912,10 @@ export class GeminiWebDriver implements WebDriver {
 
     if (parsed.busy || !text || isStalePreviousReply) {
       if (text && !isStalePreviousReply) {
-        this.lastSeenText.set(resultPath, { text, stableCount: 0 })
-        persistPollState({ lastSeenText: text, stableCount: 0, unreachableStreak: 0 })
+        this.lastSeenText.set(resultPath, text)
+        persistPollState({ lastSeenText: text, unreachableStreak: 0 })
       } else if (currentStreak > 0) {
-        persistPollState({
-          lastSeenText: this.lastSeenText.get(resultPath)?.text ?? baseline?.lastSeenText,
-          stableCount: this.lastSeenText.get(resultPath)?.stableCount ?? baseline?.stableCount ?? 0,
-          unreachableStreak: 0,
-        })
+        persistPollState({ lastSeenText: before, unreachableStreak: 0 })
       }
       return {
         reachable: true,
@@ -2943,44 +2926,17 @@ export class GeminiWebDriver implements WebDriver {
       }
     }
 
-    // Require 2 reads when selector matches with confirmed toolbar (or omitted in legacy unit mocks);
-    // require 3 reads for structural fallback or selector matches without toolbar yet.
-    const stableThreshold =
-      source === 'selector' && parsed.hasResponseToolbar !== false ? 1 : 2
-    const prev =
-      this.lastSeenText.get(resultPath) ??
-      (baseline?.lastSeenText
-        ? { text: baseline.lastSeenText, stableCount: baseline.stableCount ?? 0 }
-        : undefined)
-    if (prev && prev.text === text) {
-      const nextCount = prev.stableCount + 1
-      this.lastSeenText.set(resultPath, { text, stableCount: nextCount })
-      if (nextCount >= stableThreshold) {
-        this.lastSeenText.delete(resultPath)
-        persistPollState({ lastSeenText: undefined, stableCount: 0, unreachableStreak: 0 })
-        return {
-          reachable: true,
-          busy: false,
-          done: true,
-          responseText: text,
-          convUrl: parsed.convUrl ?? null,
-        }
-      }
-      persistPollState({ lastSeenText: text, stableCount: nextCount, unreachableStreak: 0 })
-      return {
-        reachable: true,
-        busy: true,
-        done: false,
-        responseText: text,
-        convUrl: parsed.convUrl ?? null,
-      }
-    }
-    this.lastSeenText.set(resultPath, { text, stableCount: 0 })
-    persistPollState({ lastSeenText: text, stableCount: 0, unreachableStreak: 0 })
+    // Only the toolbar below a reply says that it is written to its end. A page that shows none is not understood, and
+    // then the task goes on until its time is up rather than end with half a reply.
+    const isWritten = source === 'selector' && parsed.hasResponseToolbar !== false
+    const done = isWritten && text === before
+    if (done) this.lastSeenText.delete(resultPath)
+    else this.lastSeenText.set(resultPath, text)
+    persistPollState({ lastSeenText: done ? undefined : text, unreachableStreak: 0 })
     return {
       reachable: true,
-      busy: true,
-      done: false,
+      busy: !done,
+      done,
       responseText: text,
       convUrl: parsed.convUrl ?? null,
     }

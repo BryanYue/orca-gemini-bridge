@@ -1,7 +1,8 @@
 // The ego lite browser with its Spaces and tabs, for whole scripts of the bridge. What it does with a tab that was
 // closed is in fixtures/ego-lite-tabs.json, as the real one did it on 2027-01-01. Every tab can show Gemini: the page
 // has an input box, a Send button, and what was asked and answered, and the functions of the scripts run on it.
-import { El } from './fake-gemini-tab.ts'
+import { readFileSync } from 'node:fs'
+import { El, parse } from './fake-gemini-tab.ts'
 
 const HOME = 'https://gemini.google.com/app'
 
@@ -30,7 +31,15 @@ interface Conversation {
   asked: string[]
   /** Gemini is at work, whether any tab shows it or not. */
   writing: boolean
+  /** What the page shows of it, if not that each question has its answer. See showMoment(). */
+  turns?: El[]
 }
+
+/**
+ * The page at one moment of a real task, as it was recorded on 2027-01-02, once a second: its elements are real, what
+ * they say is made up. `stop` says whether the Stop button was there.
+ */
+const MOMENTS = parse(readFileSync(new URL('../fixtures/web-turns.html', import.meta.url), 'utf8')).children
 
 interface Tab {
   label: string
@@ -105,6 +114,12 @@ export class FakeEgoLite {
     this.spaces = this.spaces.filter((space) => space.name !== name)
   }
 
+  /** Lets the page of the last conversation look as it did at that moment. */
+  showMoment(name: string): void {
+    const moment = MOMENTS.find((one) => one.getAttribute('name') === name)!
+    Object.assign(this.conversations.at(-1)!, { turns: moment.children, writing: moment.getAttribute('stop') === 'yes' })
+  }
+
   /** Whether that much of its page has come by now. */
   private has(tab: Tab, part: 'box' | 'buttons' | 'loaded'): boolean {
     return this.clock - tab.openedAt >= tab.opening[part]
@@ -126,12 +141,16 @@ export class FakeEgoLite {
     const button = shown?.writing
       ? new El('button', { 'aria-label': '停止回答' }, [], () => void (shown.writing = false))
       : new El('button', { 'aria-label': '发送' }, [], () => this.send(tab))
-    const turns = (shown?.asked ?? []).flatMap((words, turn, all) => [
-      new El('user-query', {}, [words]),
-      new El('model-response', {}, [
-        new El('message-content', {}, [`The answer ${turn + 1} ${shown!.writing && turn === all.length - 1 ? 'so far' : 'to its end'}.`]),
-      ]),
-    ])
+    const turns = shown?.turns ?? (shown?.asked ?? []).flatMap((words, turn, all) => {
+      const isWriting = shown!.writing && turn === all.length - 1
+      return [
+        new El('user-query', {}, [words]),
+        new El('model-response', {}, [
+          new El('message-content', {}, [`The answer ${turn + 1} ${isWriting ? 'so far' : 'to its end'}.`]),
+          ...(isWriting ? [] : [new El('message-actions')]),
+        ]),
+      ]
+    })
     const composer = new El('form', {}, [tab.input, ...(this.has(tab, 'buttons') ? buttons : []), button])
     return new El('body', {}, [header, new El('main', {}, [...turns, composer]), ...(tab.menuOpen ? menu : [])])
   }
