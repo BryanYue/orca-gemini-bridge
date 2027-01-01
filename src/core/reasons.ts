@@ -195,7 +195,7 @@ const ZH: ReasonText = {
     `任务 ${taskId} 还没有记下对话标题，在侧边栏顶部也没有找到，没有操作任何对话`,
   appTaskNotInConversation: (title, taskId) => `名为「${title}」的对话里没有找到任务 ${taskId}，没有操作任何对话`,
   appNoNewChatButton: '未找到「发起新对话」按钮，为防误发到当前私聊已中止派发',
-  appNewChatFailed: '无法在 Gemini.app 发起新对话',
+  appNewChatFailed: '没能在 Gemini.app 换到新对话。请点开侧边栏里的任意一条对话，再点「发起新对话」',
   appTaskModeFailed: '切换 Gemini.app 到任务模式失败',
   appNoInputBox: '未在 Gemini.app 中找到可写入的任务输入框',
   appPromptNotEntered: '向 Gemini.app 输入框写入提示词失败',
@@ -305,7 +305,8 @@ const EN: ReasonText = {
   appTaskNotInConversation: (title, taskId) =>
     `Task ${taskId} was not found in any conversation named "${title}". No conversation was touched.`,
   appNoNewChatButton: 'The New chat button was not found. The task was not sent, so that it does not end up in the open conversation.',
-  appNewChatFailed: 'Could not start a new chat in Gemini.app',
+  appNewChatFailed:
+    'Could not get to a new chat in Gemini.app. Open any conversation in its sidebar, then press New chat.',
   appTaskModeFailed: 'Could not switch Gemini.app to Task mode',
   appNoInputBox: 'No input box was found in Gemini.app',
   appPromptNotEntered: 'Could not enter the prompt in Gemini.app',

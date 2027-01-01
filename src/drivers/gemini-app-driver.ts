@@ -861,16 +861,21 @@ export class GeminiAppDriver implements AppDriver {
             error: this.text.appNoNewChatButton,
           }
         }
-        if (!newChatBtn.selected) {
-          const clickNew = await this.computer.click(APP_NAME, newChatBtn.index)
-          if (!clickNew.ok) {
-            return { ok: false, error: clickNew.error ?? this.text.appNewChatFailed }
-          }
-          await this.sleep(450)
+        // Also if it is selected already: after a task was stopped within seconds the window looks like a new chat, with
+        // the message in the input box again, and what is sent then may join that task. In a real one the box is empty,
+        // so there is no Send button. The result of the click is not used, only what the window shows.
+        await this.computer.click(APP_NAME, newChatBtn.index)
+        let isNew = false
+        for (let wait = 0; wait < 5 && snap.ok && !isNew; wait++) {
+          await this.sleep(400)
           snap = await this.ensureSnapshot()
-          if (!snap.ok) {
-            return { ok: false, error: snap.error }
-          }
+          isNew = Boolean(findNewChatButton(snap.nodes)?.selected) && !findSendButton(snap.nodes)
+        }
+        if (!snap.ok) {
+          return { ok: false, error: snap.error }
+        }
+        if (!isNew) {
+          return { ok: false, error: this.text.appNewChatFailed }
         }
       }
 
@@ -908,6 +913,10 @@ export class GeminiAppDriver implements AppDriver {
       }
       if (!afterWrite.ok) {
         return { ok: false, error: afterWrite.error }
+      }
+      // The user may have opened a conversation of their own meanwhile.
+      if (!title && !input.isFollowup && !findNewChatButton(afterWrite.nodes)?.selected) {
+        return { ok: false, error: this.text.appNewChatFailed }
       }
 
       const sendBtn = findSendButton(afterWrite.nodes)
