@@ -4,13 +4,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2027-01-01
 
 ### Upgrade notes
 
 - Update the command line and the Orca plugin together, then start new agent sessions: a session that was already open keeps the old MCP server running. Do not run 0.2.0 next to this version. Both use one state directory, and 0.2.0 does not recognize a slot that this version left in `error` with an English reason, so its `prepare-slots` would free the slot while Gemini may still be working.
 - If you used `setup-agent`, run it again after the update. It gave your agent a copy of the Skill, and that copy stays the one of 0.2.0 until you do. See what would change with `orca-gemini-bridge setup-agent --agent all --dry-run`, then run it without `--dry-run`.
-- You should not have to approve the Orca plugin again. This version asks for no access that 0.2.0 did not have, and Orca keeps your approval in that case. We checked this against the update rules in Orca 1.4.329, not with an update in a running Orca. If yours asks, approve it as you did before.
+- You should not have to approve the Orca plugin again. This version asks for no access that 0.2.0 did not have, and Orca keeps your approval in that case. We checked this in a running Orca 1.4.329: updating the plugin from 0.2.0 to 0.3.0 did not ask for approval. If yours asks, approve it as you did before.
 
 ### Added
 
@@ -26,15 +26,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- A task that ran out of time, or whose approval did, no longer says that it was stopped when that could not be confirmed. It says that its slot waits for you to release it, and the next steps give the command for that before they suggest a follow-up. The same goes for a task whose background process died and left its slot in `error`, and for a follow-up refused because of such a slot: that one used to tell you to wait for a task that was not running.
+- A task that ran out of time, or whose approval did, no longer says that it was stopped when that could not be confirmed. It says that its slot waits for you to release it, and the next steps give the command for that before they suggest a follow-up. The same goes for a task whose background process died and left its slot in `error`, and for a follow-up refused because of such a slot: that one used to tell you to wait for a task that was not running. (#35, #36)
 - A Gemini Web task that may have reached Gemini is no longer recorded as not sent. If a dialog opens after Send was pressed, or the press itself fails, it is `maybe_sent`, and its slot stays in `error` until you release it. Most failures recorded by earlier versions do not say whether Send was pressed, so their `retry_safe` is `false`. (#34)
-- If you release a slot and follow up while the bridge is still stopping the round before, the new round keeps the slot and its answer is saved. The slot used to be freed under it, and the answer was lost.
-- Cancelling a Web task that uses Gemini's own Task mode now stops it, and so does its time limit. `code` and `review` tasks use that mode unless you choose another. When Stop is pressed there, Gemini asks whether you really want to cancel. The bridge did not answer, so Gemini wrote on, while the bridge said that the task was stopped and gave its slot to the next one.
-- After a cancel or a timeout, a Web slot is free again only if Gemini was seen to stop. Leaving the page, closing its tab, or a page that could not be read used to count as stopped, but Gemini can go on in all three cases. Now the tab stays on the conversation, so that you can stop it there, and the slot stays in `error` until you release it. A cancel can take up to 20 seconds.
-- If you cancel a Web task while it is being sent and it goes out all the same, the bridge now stops it then. Once Gemini was seen to stop, the slot is free, also if the cancel had said before that it could not tell. Otherwise the slot stays in `error` until you release it. It used to be free while Gemini wrote on.
-- A Web follow-up takes along the last answer there is. After a round that failed without one, for example because you were signed out, it took nothing, and Gemini could not know what you were referring to.
-- `status` and `wait` no longer say that a task is waiting for approval after its approval has timed out. `cancel` on a task that had already ended says so, with its status, instead of saying that it was cancelled now.
-- After you switch the language, the panel no longer shows the last check in the old one. It asks you to run the check again, and does so once after this update.
+- If you release a slot and follow up while the bridge is still stopping the round before, the new round keeps the slot and its answer is saved. The slot used to be freed under it, and the answer was lost. (#36)
+- Cancelling a Web task that uses Gemini's own Task mode now stops it, and so does its time limit. `code` and `review` tasks use that mode unless you choose another. When Stop is pressed there, Gemini asks whether you really want to cancel. The bridge did not answer, so Gemini wrote on, while the bridge said that the task was stopped and gave its slot to the next one. (#37)
+- After a cancel or a timeout, a Web slot is free again only if Gemini was seen to stop. Leaving the page, closing its tab, or a page that could not be read used to count as stopped, but Gemini can go on in all three cases. Now the tab stays on the conversation, so that you can stop it there, and the slot stays in `error` until you release it. A cancel can take up to 20 seconds. (#36, #37)
+- If you cancel a Web task while it is being sent and it goes out all the same, the bridge now stops it then. Once Gemini was seen to stop, the slot is free, also if the cancel had said before that it could not tell. Otherwise the slot stays in `error` until you release it. It used to be free while Gemini wrote on. (#37)
+- A Web follow-up takes along the last answer there is. After a round that failed without one, for example because you were signed out, it took nothing, and Gemini could not know what you were referring to. (#36)
+- `status` and `wait` no longer say that a task is waiting for approval after its approval has timed out. `cancel` on a task that had already ended says so, with its status, instead of saying that it was cancelled now. (#36)
+- After you switch the language, the panel no longer shows the last check in the old one. It asks you to run the check again, and does so once after this update. (#36)
 
 ## [0.2.0] - 2026-12-31
 
