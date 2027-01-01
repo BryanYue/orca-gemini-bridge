@@ -43,8 +43,8 @@ test('a task that comes right after another was stopped gets a conversation of i
   })
 })
 
-// Gemini makes titles up from what the user wrote, so they may begin like the Send button reads.
-for (const title of ['提交 周报模板', 'Send the invoices']) {
+// Gemini makes titles up from what the user wrote, so they may read like a button of its window.
+for (const title of ['提交 周报模板', 'Send the invoices', '任务', 'Task'])
   test(`a new task is sent with a conversation titled “${title}” in the sidebar`, async (t) => {
     await withOutside({}, async (world) => {
       const { app } = world
@@ -56,6 +56,7 @@ for (const title of ['提交 周报模板', 'Send the invoices']) {
     })
   })
 
+for (const title of ['提交 周报模板', 'Send the invoices'])
   test(`so is one that comes right after another was stopped (“${title}”)`, async (t) => {
     await withOutside({}, async (world) => {
       const { app } = world
@@ -67,7 +68,6 @@ for (const title of ['提交 周报模板', 'Send the invoices']) {
       assert.deepEqual(app.log, ['new-chat', 'write:new-chat', 'send:new-2'])
     })
   })
-}
 
 for (const language of ['zh', 'en'] as BridgeLanguage[])
   test(`Gemini.app does not go to a new chat: nothing is sent, and the task may be sent again (${language})`, async (t) => {

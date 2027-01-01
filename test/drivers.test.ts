@@ -78,6 +78,38 @@ for (const { name, find, labels, titles } of [
     }
   })
 
+test('Task mode and New chat are never looked for in the sidebar either', () => {
+  for (const [find, real, titles] of [
+    [findTaskModeButton, '\t\t\t91 button (selected) 任务\n', ['任务', 'Task']],
+    [findNewChatButton, '\t\t5 button (selected) 发起新对话\n', ['发起新对话', 'New chat']],
+  ] as const)
+    for (const title of titles) {
+      const tree = FIXTURE_TREE.replace('button Demo Task Alpha', `button (selected) ${title}`)
+      assert.equal(find(parseTreeText(tree))?.index, Number(real.match(/\d+/)![0]), title)
+      assert.ok(tree.includes(real))
+      assert.equal(find(parseTreeText(tree.replace(real, ''))), null, title)
+    }
+})
+
+test('a card that has no buttons yet is not answered with conversations titled like them', () => {
+  for (const [asks, allow, deny] of [
+    ['要运行 “run_command” 吗？', '允许', '取消'],
+    ['Do you want to run "run_command"?', 'Allow', 'Cancel'],
+    ['要授予对“demo-app”的访问权限吗？', '允许', '取消'],
+    ['Backup can’t be completed', 'Continue', 'Cancel'],
+  ]) {
+    const card = (...buttons: string[]) =>
+      parseTreeText(
+        FIXTURE_TREE.replace('button Demo Task Alpha', `button ${allow}`)
+          .replace('button Sample Video Outline', `button ${deny}`)
+          .replace('\t\t\t85 button 附加\n', (line) => `${line}\t\t\t106 container ${asks}\n\t\t\t\t107 text ${asks}\n${buttons.join('')}`),
+      )
+    assert.equal(findDetectedConfirmation(card()), null, asks)
+    const hit = findDetectedConfirmation(card(`\t\t\t\t108 button ${deny}\n`, `\t\t\t\t109 button ${allow}\n`))
+    assert.deepEqual([hit?.button.index, hit?.denyButton?.index], [109, 108], asks)
+  }
+})
+
 test('detects Chinese/English confirmation cards and enforces bound-slot isolation', async () => {
   const confirmTreeBound = [
     '0 standard window Gemini',

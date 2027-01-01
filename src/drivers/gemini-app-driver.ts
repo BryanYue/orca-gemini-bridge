@@ -76,11 +76,11 @@ export function isBackupLimitText(text: string): boolean {
 }
 
 export function findTaskModeButton(nodes: AxNode[]): AxNode | null {
-  return nodes.find((n) => n.role === 'button' && TASK_MODE_LABELS.test(n.label)) ?? null
+  return listOtherButtons(nodes).find((n) => TASK_MODE_LABELS.test(n.label)) ?? null
 }
 
 export function findNewChatButton(nodes: AxNode[]): AxNode | null {
-  return nodes.find((n) => n.role === 'button' && NEW_CHAT_LABELS.test(n.label)) ?? null
+  return listOtherButtons(nodes).find((n) => NEW_CHAT_LABELS.test(n.label)) ?? null
 }
 
 export function findSidebarToggleButton(nodes: AxNode[]): AxNode | null {
@@ -118,31 +118,23 @@ export function isComposerEmpty(nodes: AxNode[], ta: AxNode): boolean {
   return true
 }
 
-/** Not in the sidebar: a conversation may be titled 提交 周报 or Stop the timer, and its row comes first in the tree. */
 export function findSendButton(nodes: AxNode[]): AxNode | null {
-  const sidebar = readSidebar(nodes)
   return (
-    nodes.find(
+    listOtherButtons(nodes).find(
       (n) =>
-        n.role === 'button' &&
         !n.disabled &&
-        !sidebar?.includes(n) &&
         (SEND_LABELS.test(n.label) ||
           (n.secondaryActions !== null && /\bsend\b|发送/i.test(n.secondaryActions))),
     ) ?? null
   )
 }
 
-/** Not in the sidebar either. */
 export function findStopButton(nodes: AxNode[]): AxNode | null {
-  const sidebar = readSidebar(nodes)
   return (
-    nodes.find(
+    listOtherButtons(nodes).find(
       (n) =>
-        n.role === 'button' &&
-        !sidebar?.includes(n) &&
-        (STOP_LABELS.test(n.label) ||
-          (n.secondaryActions !== null && /\bstop\b|停止/i.test(n.secondaryActions))),
+        STOP_LABELS.test(n.label) ||
+        (n.secondaryActions !== null && /\bstop\b|停止/i.test(n.secondaryActions)),
     ) ?? null
   )
 }
@@ -198,6 +190,15 @@ function readSidebar(nodes: AxNode[]): AxNode[] | null {
 /** The buttons in the sidebar, top to bottom. Without a sidebar in the tree, all there are. */
 function listSidebarButtons(nodes: AxNode[]): AxNode[] {
   return (readSidebar(nodes) ?? nodes).filter((n) => n.role === 'button')
+}
+
+/**
+ * The buttons that are not in the sidebar. Whatever is looked for by name is looked for here: a conversation may be
+ * titled 任务, 提交 周报 or Stop the timer, and its row comes first in the tree.
+ */
+function listOtherButtons(nodes: AxNode[]): AxNode[] {
+  const sidebar = new Set(readSidebar(nodes))
+  return nodes.filter((n) => n.role === 'button' && !sidebar.has(n))
 }
 
 function readTitles(rows: AxNode[]): string[] {
@@ -387,6 +388,9 @@ export function findDetectedConfirmation(
 ): DetectedConfirmation | null {
   const byIdx = new Map<number, AxNode>()
   for (const n of nodes) byIdx.set(n.index, n)
+  const allButtons = listOtherButtons(nodes)
+  const buttonsIn = (container: AxNode, labels: RegExp) =>
+    allButtons.filter((b) => !b.disabled && labels.test(b.label) && isDescendantOf(nodes, b.index, container.index))
 
   // 1. Check tool confirmation prompt ("要运行“...”吗？" / "Do you want to run \"...\"?")
   for (const node of nodes) {
@@ -399,21 +403,9 @@ export function findDetectedConfirmation(
       const container = byIdx.get(ancestorIdx)
       if (!container) break
       if (container.role === 'standard window') break
-      const buttons = nodes.filter(
-        (b) =>
-          b.role === 'button' &&
-          !b.disabled &&
-          ALLOW_LABELS.test(b.label) &&
-          isDescendantOf(nodes, b.index, container.index),
-      )
+      const buttons = buttonsIn(container, ALLOW_LABELS)
       if (buttons.length === 1) {
-        const denyButtons = nodes.filter(
-          (b) =>
-            b.role === 'button' &&
-            !b.disabled &&
-            DENY_LABELS.test(b.label) &&
-            isDescendantOf(nodes, b.index, container.index),
-        )
+        const denyButtons = buttonsIn(container, DENY_LABELS)
         return {
           kind: 'tool_confirmation',
           title: node.label || node.value || toolName,
@@ -441,21 +433,9 @@ export function findDetectedConfirmation(
       const container = byIdx.get(ancestorIdx)
       if (!container) break
       if (container.role === 'standard window') break
-      const buttons = nodes.filter(
-        (b) =>
-          b.role === 'button' &&
-          !b.disabled &&
-          ALLOW_LABELS.test(b.label) &&
-          isDescendantOf(nodes, b.index, container.index),
-      )
+      const buttons = buttonsIn(container, ALLOW_LABELS)
       if (buttons.length === 1) {
-        const denyButtons = nodes.filter(
-          (b) =>
-            b.role === 'button' &&
-            !b.disabled &&
-            DENY_LABELS.test(b.label) &&
-            isDescendantOf(nodes, b.index, container.index),
-        )
+        const denyButtons = buttonsIn(container, DENY_LABELS)
         return {
           kind: 'folder_access',
           title: stripBidiMarks(node.label || node.value || folderName).trim(),
@@ -482,21 +462,9 @@ export function findDetectedConfirmation(
       const container = byIdx.get(ancestorIdx)
       if (!container) break
       if (container.role === 'standard window') break
-      const buttons = nodes.filter(
-        (b) =>
-          b.role === 'button' &&
-          !b.disabled &&
-          CONTINUE_LABELS.test(b.label) &&
-          isDescendantOf(nodes, b.index, container.index),
-      )
+      const buttons = buttonsIn(container, CONTINUE_LABELS)
       if (buttons.length === 1) {
-        const denyButtons = nodes.filter(
-          (b) =>
-            b.role === 'button' &&
-            !b.disabled &&
-            DENY_LABELS.test(b.label) &&
-            isDescendantOf(nodes, b.index, container.index),
-        )
+        const denyButtons = buttonsIn(container, DENY_LABELS)
         return {
           kind: 'backup_continue',
           title: node.label || reasonText(language).confirmBackup,
@@ -510,12 +478,8 @@ export function findDetectedConfirmation(
   }
 
   // 3. Any other card with one 允许 and one 取消. What it asks is not known here, so its own words are the title.
-  const buttonsIn = (container: AxNode, labels: RegExp) =>
-    nodes.filter(
-      (b) => b.role === 'button' && !b.disabled && labels.test(b.label) && isDescendantOf(nodes, b.index, container.index),
-    )
-  for (const allow of nodes) {
-    if (allow.role !== 'button' || allow.disabled || !ALLOW_LABELS.test(allow.label)) continue
+  for (const allow of allButtons) {
+    if (allow.disabled || !ALLOW_LABELS.test(allow.label)) continue
     let container = byIdx.get(allow.parentIndex ?? -1)
     for (let hop = 0; hop < 4 && container && !BEYOND_A_CARD.has(container.role); hop++) {
       const { index } = container
