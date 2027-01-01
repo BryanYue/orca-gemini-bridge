@@ -42,7 +42,7 @@ description: 通过 gemini-bridge MCP 按三档分诊规则将合适的个人任
   - Orca 插件启用且通知开着时，待审批、完成、失败会通知用户（取消不通知）。通知发给用户，不会回到本会话，结果仍用 `status` 取。
 - 追问：`followup(task_id, text, work_type?, model?, effort?, permission_cap?, timeout_min?, wait_seconds?, background?)`（网页版新开会话，只带任务标题和最近一次回答的前 4000 字符，避免多轮卡转；原任务书里的要求需要时请在追问里重述）。
 - 等结果：`status(task_id, wait_seconds)` 会等到任务结束、需要审批或到时间再返回，**不要反复调 `status` 查询**。`wait_seconds` 最大 `160`，到时间仍是 `running` 就再调一次。返回带 `[new_round]` 表示等的过程中任务已开始新一轮追问。命令行对应 `orca-gemini-bridge wait --task-id <id>`。
-- 取消：`cancel(task_id)`，网页版最长约 20 秒才返回。确认停下后才释放槽位；关掉标签页停不下 Gemini；确认不了时槽位置为 `error`，把 `attention.next_steps` 转告用户：先到里面说的地方看它停了没有，再用里面的命令（或在面板里）释放。超时后槽位留在 `error` 的也一样，先释放再追问。
+- 取消：`cancel(task_id)`，网页版最长约 20 秒才返回。还没发出去就取消的不会再发，返回的 `message` 会说明，槽位直接空出来；这时如果带 `error`，是输入框里的文字没清掉，转告用户。已经发出去的，确认停下后才释放槽位；关掉标签页停不下 Gemini；确认不了时槽位置为 `error`，把 `attention.next_steps` 转告用户：先到里面说的地方看它停了没有，再用里面的命令（或在面板里）释放。超时后槽位留在 `error` 的也一样，先释放再追问。
 - 工作区改动：已结束的 App 任务，在单任务返回和任务列表里都带 `workspace_changed`。`true` 任务期间这个目录所在的 Git 工作区有改动，`false` 没有，`null` 不知道（不是 Git 仓库、git 失败或超时、没确认 Gemini 已停下等），不要当成没改动。转述时说「任务期间有改动」，不要说成「Gemini 改的」：用户或别的 Agent 同时在改也算。看不到被 Git 忽略的文件。它只是事后比较，挡不住任何写入；要和别的改动隔开，给任务单独一个 worktree。
 - **Lead Bot / 编排协调者**：需要并行收发编排邮件的协调者会话，调用 `dispatch` / `followup` 时优先传 `background: true`（或较短 `wait_seconds`），稍后用 `status(task_id=...)` 回收（需要停下来等时加 `wait_seconds`）。`background: true` 只省掉投递后的等待：`dispatch` 仍要等空槽（默认最长 `60s`）并完成投递才返回；`followup` 不排队，槽位忙时直接报 `busy`。
 - **目录边界**：禁止把 `~/.orca/bots/*` 目录作为 `target="app"` 的 `dir`（应传具体代码仓/worktree 目录或走网页版）。
