@@ -93,6 +93,7 @@ export interface ReasonText {
   webTimedOut: string
   webUnreadableReply: string
   webStageFileFailed: (cause: string) => string
+  webNotOpened: string
   webNotSignedIn: string
   webNoInputBox: string
   webTaskModeFailed: string
@@ -208,6 +209,7 @@ const ZH: ReasonText = {
   webTimedOut: 'ego-browser 执行超时',
   webUnreadableReply: 'ego-browser 返回无法解析',
   webStageFileFailed: (cause) => `无法写入发送阶段文件，已放弃发送（${cause}）`,
+  webNotOpened: '没能打开 Gemini 网页',
   webNotSignedIn: 'ego-browser 中的 Gemini 网页版未登录，请先在 ego lite 打开 gemini.google.com 登录个人账号',
   webNoInputBox: '未在 Gemini 网页版找到输入框（页面可能仍在加载或结构已变化）',
   webTaskModeFailed: '未能切换到 Gemini 网页版「任务」模式（未确认任务模式激活）',
@@ -317,6 +319,7 @@ const EN: ReasonText = {
   webTimedOut: 'ego-browser timed out',
   webUnreadableReply: 'The reply of ego-browser could not be read',
   webStageFileFailed: (cause) => `Could not write the file that marks the start of sending, so nothing was sent (${cause})`,
+  webNotOpened: 'Could not open the Gemini page',
   webNotSignedIn: 'Not signed in to Gemini Web in ego lite',
   webNoInputBox: 'No input box was found on the Gemini page (it may still be loading, or have changed)',
   webTaskModeFailed: 'Could not confirm that Gemini Web switched to Task mode',

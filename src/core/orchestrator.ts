@@ -936,7 +936,6 @@ export class BridgeOrchestrator {
         slot,
         prompt: webPrompt,
         resultPath: task.resultPath,
-        isFollowup: false,
         webMode: resolvedWebMode ?? 'chat',
         model: resolvedTier.model,
         thinkingLevel: resolvedTier.thinkingLevel,
@@ -972,7 +971,7 @@ export class BridgeOrchestrator {
             endLease(freshSlot, nowDone, res.maybeSent ? freshTask.error : null)
             saveSlots(freshSlots, this.stateDir)
             appendEvent(
-              { ts: nowDone, taskId: freshTask.id, kind: 'task_failed', message: freshTask.error },
+              { ts: nowDone, taskId: freshTask.id, kind: 'task_failed', message: freshTask.error, detail: res.detail },
               this.stateDir,
             )
             return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
@@ -1314,7 +1313,6 @@ export class BridgeOrchestrator {
         slot,
         prompt: webPrompt,
         resultPath: activeTask.resultPath,
-        isFollowup: false,
         webMode: activeTask.webMode ?? 'chat',
         model: resolvedTier.model,
         thinkingLevel: resolvedTier.thinkingLevel,
@@ -1348,6 +1346,10 @@ export class BridgeOrchestrator {
             saveTask(freshTask, this.stateDir)
             endLease(freshSlot, nowFu, res.maybeSent ? freshTask.error : null)
             saveSlots(freshSlots, this.stateDir)
+            appendEvent(
+              { ts: nowFu, taskId: freshTask.id, kind: 'task_failed', message: freshTask.error, detail: res.detail },
+              this.stateDir,
+            )
             return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
           }
           if (res.taskSpaceName) freshTask.taskSpaceName = res.taskSpaceName

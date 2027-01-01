@@ -64,7 +64,6 @@ export interface WebDispatchInput {
   slot: SlotRecord
   prompt: string
   resultPath: string
-  isFollowup: boolean
   webMode?: WebMode
   model?: GeminiModel | null
   thinkingLevel?: ThinkingLevel | null
@@ -89,6 +88,8 @@ export interface WebDispatchOutput extends WebTab {
   /** As in AppDispatchInput. */
   textLeft?: string
   error?: string
+  /** What the browser said, word for word. Not for the user. */
+  detail?: string
   needsLogin?: boolean
 }
 

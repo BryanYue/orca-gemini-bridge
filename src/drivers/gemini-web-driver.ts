@@ -879,6 +879,7 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
   }
 
   var href = doc && doc.location && doc.location.href ? String(doc.location.href) : ''
+  var loading = Boolean(doc && doc.readyState && doc.readyState !== 'complete')
   var needsLogin = false
   if (href.indexOf('accounts.google.com') !== -1) {
     needsLogin = true
@@ -892,7 +893,9 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
       var lHref = getAttr(lEl, 'href')
       var lText = getText(lEl)
       var lLabel = getAttr(lEl, 'aria-label').trim()
-      if ((lTag === 'A' && lHref.indexOf('accounts.google.com') !== -1) || signInTextRe.test(lText) || signInTextRe.test(lLabel)) {
+      // The account picture of somebody who is signed in leads there as well, and may come before the input box.
+      var leadsToAccounts = !loading && lTag === 'A' && lHref.indexOf('accounts.google.com') !== -1
+      if (leadsToAccounts || signInTextRe.test(lText) || signInTextRe.test(lLabel)) {
         needsLogin = true
         break
       }
@@ -1099,6 +1102,7 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
   }
 
   return {
+    loading: loading,
     needsLogin: needsLogin,
     composerFound: Boolean(composer),
     composerInShadow: composer ? isInShadow(composer) : false,
@@ -1937,12 +1941,10 @@ export function buildWebDispatchScript(params: {
   /** The tab the slot had last. */
   tab?: WebTab
   prompt: string
-  isFollowup: boolean
   webMode?: WebMode
   model?: GeminiModel | null
   thinkingLevel?: ThinkingLevel | null
   modelMenuKeywords?: string | null
-  convUrl?: string | null
   /** Absolute path of the file the script writes right before it can send. */
   stagePath: string
   /** The stored task, and which round of it this is. A round that has ended by the time it would be sent is not. */
@@ -1968,12 +1970,10 @@ const PAGE_LABEL = ${JSON.stringify(params.tab?.pageLabel ?? 'p1')};
 const SPACE_ID = ${JSON.stringify(params.tab?.spaceId ?? null)};
 const PROMPT = ${JSON.stringify(params.prompt)};
 const PROMPT_ANCHOR = ${JSON.stringify(anchor)};
-const IS_FOLLOWUP = ${JSON.stringify(params.isFollowup)};
 const WEB_MODE = ${JSON.stringify(webMode)};
 const MODEL_KEYWORDS = ${JSON.stringify(modelKeywords)};
 const THINKING_ZH = ${JSON.stringify(thinkingLabels?.zh ?? '')};
 const THINKING_EN = ${JSON.stringify(thinkingLabels?.en ?? '')};
-const CONV_URL = ${JSON.stringify(params.convUrl ?? '')};
 const MARKER = ${JSON.stringify(marker)};
 const STAGE_PATH = ${JSON.stringify(params.stagePath)};
 const RECORD_PATH = ${JSON.stringify(params.recordPath ?? null)};
@@ -1981,6 +1981,7 @@ const RESULT_PATH = ${JSON.stringify(params.resultPath ?? null)};
 const TEXT = ${JSON.stringify({
     nothingSent: t(params.language ?? 'zh').nothingSent,
     stageFileFailed: text.webStageFileFailed('{cause}'),
+    notOpened: text.webNotOpened,
     notSignedIn: text.webNotSignedIn,
     noInputBox: text.webNoInputBox,
     taskModeFailed: text.webTaskModeFailed,
@@ -2373,24 +2374,21 @@ try {
   const isOpen = isSameSpace && (await task.pages()).some((one) => one.label === PAGE_LABEL);
   const page = !entry ? task.page("p1") : isOpen ? task.page(PAGE_LABEL) : await task.newPage();
   tab = { pageLabel: page.label, spaceId: task.spaceId };
-  const curUrl = await page.evaluate(() => location.href).catch(() => "");
-  if (IS_FOLLOWUP) {
-    if (CONV_URL && curUrl !== CONV_URL && CONV_URL.startsWith("https://gemini.google.com/app/")) {
-      await page.goto(CONV_URL);
-      await new Promise((r) => setTimeout(r, 1200));
-    } else if (!curUrl || !curUrl.startsWith("https://gemini.google.com/")) {
-      await page.goto("https://gemini.google.com/app");
-      await new Promise((r) => setTimeout(r, 1200));
-    }
-  } else {
-    await page.goto("https://gemini.google.com/app");
-    await new Promise((r) => setTimeout(r, 1200));
-  }
+  // Until "commit" the tab shows the page before, so after an error nothing may go on. The rest of the page may take
+  // forever, and is looked at below.
+  await page.goto("https://gemini.google.com/app", { waitUntil: "commit" }).catch((err) => {
+    throw Object.assign(new Error(TEXT.notOpened), { detail: String((err && err.message) || err) });
+  });
+  await new Promise((r) => setTimeout(r, 1200));
 
   let inspection = null;
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 30; attempt++) {
     inspection = await inspectPage(page, true);
-    if (inspection && (inspection.needsLogin || inspection.composerFound)) break;
+    if (inspection) {
+      if (inspection.url && !inspection.url.startsWith("https://gemini.google.com/")) break;
+      const lacksButtons = (WEB_MODE === "task" && !inspection.taskFound) || ((MODEL_KEYWORDS.length > 0 || THINKING_ZH) && !inspection.pickerFound);
+      if (inspection.composerFound && !(inspection.loading && lacksButtons)) break;
+    }
     await new Promise((r) => setTimeout(r, 600));
   }
 
@@ -2546,7 +2544,7 @@ try {
     }
   }
 } catch (err) {
-  emit({ ok: false, maybeSent: sendStarted, textLeft, error: err instanceof Error ? err.message : String(err) });
+  emit({ ok: false, maybeSent: sendStarted, textLeft, error: err instanceof Error ? err.message : String(err), detail: err?.detail });
 }
 `.trim()
 }
@@ -2735,12 +2733,10 @@ export class GeminiWebDriver implements WebDriver {
       taskSpaceName: spaceName,
       tab: input.slot,
       prompt: input.prompt,
-      isFollowup: input.isFollowup,
       webMode: input.webMode ?? 'chat',
       model: input.model ?? null,
       thinkingLevel: input.thinkingLevel ?? null,
       modelMenuKeywords: input.modelMenuKeywords ?? null,
-      convUrl: input.slot.convId,
       stagePath,
       recordPath: input.recordPath,
       resultPath: input.resultPath,
@@ -2800,6 +2796,7 @@ export class GeminiWebDriver implements WebDriver {
         notSent: !parsed.ok && !sendStarted && parsed.maybeSent === false,
         textLeft: parsed.textLeft ? this.text.textLeft.web : undefined,
         error: parsed.error,
+        detail: parsed.detail,
         needsLogin: parsed.needsLogin,
       }
     }

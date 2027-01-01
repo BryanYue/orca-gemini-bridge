@@ -38,7 +38,6 @@ async function play(
     const script = build({
       taskSpaceName: 'gemini-bridge-web-1',
       prompt: 'hello world',
-      isFollowup: false,
       webMode: 'chat',
       stagePath,
     })
@@ -75,7 +74,7 @@ const webSlot: SlotRecord = {
 }
 
 /** Every dispatch starts with a stage file left over from an earlier round on the same result path. */
-async function dispatchThroughCli(home: string, scenario: string, timeoutSec: number, isFollowup = false) {
+async function dispatchThroughCli(home: string, scenario: string, timeoutSec: number) {
   const taskDir = path.join(home, scenario)
   const stagePath = path.join(taskDir, '.web-stage.json')
   mkdirSync(taskDir)
@@ -85,7 +84,6 @@ async function dispatchThroughCli(home: string, scenario: string, timeoutSec: nu
     slot: webSlot,
     prompt: 'hello world',
     resultPath: path.join(taskDir, 'result.md'),
-    isFollowup,
     egoServerName: scenario,
     timeoutSec,
   })
@@ -171,9 +169,9 @@ test('a dispatch cut off at any point reports maybeSent by the stage it reached'
   })
 })
 
-test('a stage file left by the previous round does not count for a followup', async () => {
+test('a stage file left by the previous round does not count', async () => {
   await withFakeHome(async (home) => {
-    const res = await dispatchThroughCli(home, 'before_fill.timeout', 3, true)
+    const res = await dispatchThroughCli(home, 'before_fill.timeout', 3)
     assert.deepEqual(res.sends, [])
     assert.match(res.error ?? '', /执行超时/)
     assert.equal(res.maybeSent, false)

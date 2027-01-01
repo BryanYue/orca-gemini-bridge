@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,7 +25,8 @@ export async function withStateSandbox(run: (stateDir: string) => Promise<void>)
       if (value === undefined) delete process.env[key]
       else process.env[key] = value
     }
-    rmSync(stateDir, { recursive: true, force: true })
+    // The poller of a task that is done may still be writing down the slot and the event.
+    await rm(stateDir, { recursive: true, force: true, maxRetries: 5 })
   }
 }
 

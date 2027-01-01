@@ -5,6 +5,26 @@ import { El } from './fake-gemini-tab.ts'
 
 const HOME = 'https://gemini.google.com/app'
 
+/**
+ * How a page opens: how long after goto() each of these is there. What goto() then does was seen in the real ego lite
+ * with local pages on 2027-01-01.
+ */
+export interface Opening {
+  /** The document. Until then the tab shows the page before, and goes on showing it if this takes too long. */
+  committed: number
+  /** The input box of Gemini. */
+  box: number
+  /** The buttons for the model and for Task mode. */
+  buttons: number
+  /** Everything else, which is when `load` comes. */
+  loaded: number
+  /** Where it ends up, if not where it was sent. */
+  leadsTo?: string
+  /** It cannot be opened at all, for this reason. */
+  fails?: string
+}
+const AT_ONCE: Opening = { committed: 0, box: 0, buttons: 0, loaded: 0 }
+
 interface Conversation {
   url: string
   asked: string[]
@@ -21,6 +41,13 @@ interface Tab {
   shows: Conversation | null
   /** What scripts did to it, for the tabs that are none of their business. */
   touched: string[]
+  /** How the page in it opens, and since when. */
+  opening: Opening
+  openedAt: number
+  /** What was chosen on the page: the mode, and the model in the menu that one of its buttons opens. */
+  mode: 'chat' | 'task'
+  model: string
+  menuOpen: boolean
 }
 
 interface Space {
@@ -47,7 +74,9 @@ export class FakeEgoLite {
   keepsText = false
   /** What was written into an input box, sent or not. */
   written: string[] = []
-  private clock = 1_000_000
+  /** How pages open from now on. */
+  opening = AT_ONCE
+  clock = 1_000_000
 
   space(name: string): Space {
     return this.spaces.filter((space) => space.name === name).at(-1)!
@@ -64,7 +93,10 @@ export class FakeEgoLite {
   /** `unknown` is a tab that a person has opened. */
   openTab(space: Space, openedBy: Tab['openedBy'] = 'unknown', url = 'about:blank'): Tab {
     const input = new El('div', { role: 'textbox', contenteditable: 'true', 'aria-label': 'Ask Gemini' })
-    const tab: Tab = { label: `p${space.tabs.length + 1}`, openedBy, url, closed: false, input, shows: null, touched: [] }
+    const tab: Tab = {
+      ...{ label: `p${space.tabs.length + 1}`, openedBy, url, closed: false, input, shows: null, touched: [] },
+      ...{ opening: AT_ONCE, openedAt: this.clock, mode: 'chat', model: 'Carbon', menuOpen: false },
+    }
     space.tabs.push(tab)
     return tab
   }
@@ -73,8 +105,24 @@ export class FakeEgoLite {
     this.spaces = this.spaces.filter((space) => space.name !== name)
   }
 
+  /** Whether that much of its page has come by now. */
+  private has(tab: Tab, part: 'box' | 'buttons' | 'loaded'): boolean {
+    return this.clock - tab.openedAt >= tab.opening[part]
+  }
   private draw(tab: Tab): El {
     const shown = tab.shows
+    // Of someone who is signed in. It leads to the same host as the one that says Sign in.
+    const account = new El('a', { 'aria-label': 'Google Account', href: 'https://accounts.google.com/SignOutOptions' })
+    const header = new El('header', {}, [account])
+    if (!this.has(tab, 'box')) return new El('body', {}, [header])
+    const buttons = [
+      new El('button', { 'data-test-id': 'bard-mode-menu-button' }, [tab.model]),
+      new El('button', { role: 'tab', 'aria-selected': String(tab.mode === 'task') }, ['任务']),
+    ]
+    const menu = ['Helium', 'Neon', 'Carbon'].map(
+      (model) =>
+        new El('div', { role: 'menuitemradio' }, [model], () => void Object.assign(tab, { model, menuOpen: false })),
+    )
     const button = shown?.writing
       ? new El('button', { 'aria-label': '停止回答' }, [], () => void (shown.writing = false))
       : new El('button', { 'aria-label': '发送' }, [], () => this.send(tab))
@@ -84,7 +132,8 @@ export class FakeEgoLite {
         new El('message-content', {}, [`The answer ${turn + 1} ${shown!.writing && turn === all.length - 1 ? 'so far' : 'to its end'}.`]),
       ]),
     ])
-    return new El('body', {}, [new El('main', {}, [...turns, new El('form', {}, [tab.input, button])])])
+    const composer = new El('form', {}, [tab.input, ...(this.has(tab, 'buttons') ? buttons : []), button])
+    return new El('body', {}, [header, new El('main', {}, [...turns, composer]), ...(tab.menuOpen ? menu : [])])
   }
   private send(tab: Tab): void {
     const words = tab.input.textContent
@@ -117,12 +166,39 @@ export class FakeEgoLite {
       label,
       spaceId: space.id,
       openedBy: space.tabs.find((one) => one.label === label)?.openedBy,
-      goto: async (url: string) => {
+      goto: async (url: string, { waitUntil = 'load', timeout = 15_000 } = {}) => {
         const tab = look(`goto ${url}`)
-        tab.url = url
-        tab.shows = this.conversations.find((one) => one.url === url) ?? null
-        tab.input.textContent = ''
+        const { opening } = this
+        const show = (where: string) => {
+          Object.assign(tab, { url: where, opening, openedAt: this.clock, mode: 'chat', menuOpen: false })
+          tab.shows = this.conversations.find((one) => one.url === where) ?? null
+          tab.input.textContent = ''
+        }
+        if (opening.fails) {
+          show('chrome-error://chromewebdata/')
+          throw new Error(`page.goto failed: ${opening.fails}`)
+        }
+        const late = `page.goto timed out after ${timeout}ms waiting for ${waitUntil};`
+        if (opening.committed > timeout) {
+          this.clock += timeout
+          throw new Error(
+            `${late} the navigation to "${url}" had not committed and was stopped, so the Page still shows its previous ` +
+              'document. Retry page.goto(url, { timeout }) with a longer timeout. ' +
+              `[timing: setup 1ms, commit ${timeout}ms]`,
+          )
+        }
+        show(opening.leadsTo ?? url)
+        const wanted = waitUntil === 'commit' ? opening.committed : Math.max(opening.committed, opening.loaded)
+        this.clock += Math.min(wanted, timeout)
         await this.onGoto()
+        if (wanted > timeout) {
+          throw new Error(
+            `${late} navigation committed at "${tab.url}" with document.readyState="interactive". Continue on this Page—the ` +
+              'DOM is already readable with page.snapshot() or page.evaluate() (do not call page.goto() again); call ' +
+              'page.waitForLoadState("load") only if subresources must finish loading. ' +
+              `[timing: setup 1ms, commit ${opening.committed}ms, load ${timeout - opening.committed}ms]`,
+          )
+        }
       },
       close: async () => void (look('close').closed = true),
       fill: async (_selector: string, words: string) => {
@@ -133,12 +209,20 @@ export class FakeEgoLite {
       click: async (selector: string) => {
         const mark = selector.match(/^loc=css:\[([\w-]+)="1"\]$/)?.[1]
         const tab = look(`click ${selector}`)
+        if (mark === 'data-gb-task') return void (tab.mode = 'task')
+        if (mark === 'data-gb-picker') return void (tab.menuOpen = true)
         if (mark !== 'data-gb-send') throw new Error('nothing to click')
         await this.onPress()
         if (tab.closed) throw new Error('No target with given id found')
         this.send(tab)
       },
-      keyboard: { press: async (key: string) => void (key === 'Enter' && this.send(look('press Enter'))) },
+      keyboard: {
+        press: async (key: string) => {
+          const tab = look(`press ${key}`)
+          if (key === 'Escape') tab.menuOpen = false
+          if (key === 'Enter') this.send(tab)
+        },
+      },
       // The function goes to the page as text, so it cannot use anything of the script around it.
       evaluate: async (fn: unknown, arg?: unknown) => {
         const tab = look('evaluate')
@@ -146,6 +230,7 @@ export class FakeEgoLite {
         const location = { href: tab.url }
         const document = {
           body,
+          readyState: this.has(tab, 'loaded') ? 'complete' : 'interactive',
           defaultView: null,
           location,
           querySelectorAll: (selector: string) => body.querySelectorAll(selector),
