@@ -4,9 +4,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout } from 'node:timers/promises'
 import { t } from '../src/core/i18n.ts'
-import { bindPollerPidLocked, loadSlots, reapDeadLeasesLocked, saveSlots, saveTask } from '../src/core/store.ts'
+import { bindPollerPidLocked, buildSnapshot, loadSlots, reapDeadLeasesLocked, saveSlots, saveTask } from '../src/core/store.ts'
 import type { TargetKind, TaskRecord } from '../src/core/types.ts'
-import { toTaskView } from '../src/worker.ts'
+import { snapshotToView, toTaskView } from '../src/worker.ts'
 import { createBridge, runJson, type Bridge } from './support/bridge.ts'
 import { withStateSandbox } from './support/sandbox.ts'
 import { runQuietly } from './support/surfaces.ts'
@@ -174,6 +174,45 @@ test('a slot is not held for a task that was seen to stop, also if its process d
     assert.equal(toTaskView(bridge.task(task.id)).attention!.next_steps.length, 1)
   })
 })
+
+for (const language of LANGUAGES)
+  for (const [name, target, , end] of OUT_OF_TIME)
+    test(`a task that ${name} says what to do once it is known whether Gemini has stopped (${target}, ${language})`, async (tc) => {
+      await withStateSandbox(async (stateDir) => {
+        const bridge = createBridge(stateDir, { language })
+        const task = await bridge.start(target)
+        const status = ['status', '--task-id', task.id]
+        // What the places say while it is being stopped.
+        let waited = { code: -1, text: '' }
+        let shown = ''
+        const said: Attention[] = []
+        bridge.gemini.stop = async () => {
+          waited = await runQuietly(tc, ['wait', '--task-id', task.id, '--wait-seconds', '0.01'])
+          shown = (await runQuietly(tc, status)).text
+          said.push(
+            (await runJson(tc, ...status)).attention,
+            (await runJson(tc, 'status', '--all')).tasks[0].attention,
+            JSON.parse(await bridge.call('status', { task_id: task.id, wait_seconds: 0.01 })).attention,
+            snapshotToView(buildSnapshot(stateDir)).tasks[0].attention!,
+          )
+          return false
+        }
+        await end(bridge, task)
+        const known = t(language).nextSteps.timed_out({ unsent: false, target, space: task.taskSpaceName, heldSlot: task.slotId })
+        assert.equal(said.length, 4)
+        for (const attention of said) assert.deepEqual(attention, said[0])
+        assert.deepEqual([said[0].code, said[0].phase, said[0].retry_safe], ['timed_out', 'after_send', false])
+        const [step, ...more] = said[0].next_steps
+        assert.deepEqual(more, [])
+        assert.match(step, /还在确认.*再查一次状态|Still checking.*again in a moment/)
+        assert.equal(waited.code, 1)
+        for (const text of [waited.text, shown]) {
+          assert.ok(text.includes(`\n  - ${step}\n`), text)
+          for (const other of known) assert.ok(!text.includes(other), text)
+        }
+        assert.deepEqual(((await runJson(tc, ...status)) as Reply).attention.next_steps, known)
+      })
+    })
 
 for (const stopped of [true, false])
   test(`wait tells how stopping a task that ran out of time went: ${stopped ? 'it stopped' : 'nobody can tell'}`, async (tc) => {

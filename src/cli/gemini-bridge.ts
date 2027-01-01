@@ -28,6 +28,7 @@ import {
   DEFAULT_PRUNE_MAX_AGE_DAYS,
   DEFAULT_PRUNE_MAX_TERMINAL,
   ensureSlotsLocked,
+  loadSlots,
   loadTask,
   pruneHistoryLocked,
   reapDeadLeasesLocked,
@@ -186,8 +187,8 @@ function printProblem(out: NodeJS.WriteStream, error: string | null, attention: 
   }
 }
 
-function printTaskProblem(out: NodeJS.WriteStream, task: TaskRecord): void {
-  printProblem(out, task.error, taskAttention(task, loadConfig().language))
+function printTaskProblem(out: NodeJS.WriteStream, task: TaskRecord, problem = task.error): void {
+  printProblem(out, problem, taskAttention(task, loadConfig().language, loadSlots()))
 }
 
 /** What `status --task-id` prints, and `wait` with it. */
@@ -588,7 +589,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
           : task.error
             ? say().cancelledUnconfirmed(task.id, task.error)
             : say().cancelled(task.id)
-      printProblem(process.stdout, outcome, taskAttention(task, loadConfig().language))
+      printTaskProblem(process.stdout, task, outcome)
       return 0
     }
 

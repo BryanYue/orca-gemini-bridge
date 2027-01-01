@@ -36,6 +36,7 @@ import {
   endLease,
   ensureSlots,
   isActiveStatus,
+  isBeingStopped,
   isPinnedAppSlotTitle,
   loadDoctorCache,
   loadSlots,
@@ -1849,14 +1850,12 @@ export class BridgeOrchestrator {
         await reapDeadLeasesLocked(this.stateDir)
         nextReap = this.now() + REAP_INTERVAL_MS
       }
-      // A round that ran out of time is recorded as failed and then stopped, which takes seconds. It gives up its
-      // slot last, so the slot is read first: once it is free, the record says whether Gemini stopped.
-      const hasSlot = loadSlots(this.stateDir).some((slot) => slot.currentTaskId === taskId)
+      const slots = loadSlots(this.stateDir)
       const task = load()
       if (task.resultPath !== resultPath) {
         throw new BridgeError('new_round', t(loadConfig(this.stateDir).language).waitNewRound(resultPath))
       }
-      const goesOn = task.status === 'queued' || task.status === 'running' || (task.status === 'failed' && hasSlot)
+      const goesOn = task.status === 'queued' || task.status === 'running' || isBeingStopped(task, slots)
       if (!goesOn || this.now() >= deadline) {
         return task
       }

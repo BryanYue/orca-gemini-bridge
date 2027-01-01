@@ -6,7 +6,7 @@ import { taskAttention, type TaskAttention } from './attention.ts'
 import { loadConfig } from './config.ts'
 import { readResultText } from './handoff.ts'
 import { t } from './i18n.ts'
-import { buildSnapshot, isActiveStatus } from './store.ts'
+import { buildSnapshot, isActiveStatus, loadSlots } from './store.ts'
 import type { TaskRecord } from './types.ts'
 
 export interface TaskPayloadOptions {
@@ -63,7 +63,7 @@ export function buildTaskPayload(
   }
   if (task.error) payload.error = task.error
   if (task.reason) payload.reason = task.reason
-  const attention = taskAttention(task, config.language)
+  const attention = taskAttention(task, config.language, loadSlots(stateDir))
   if (attention) payload.attention = attention
   Object.assign(payload, workspaceReport(task))
   if (includeResult) {
@@ -84,7 +84,7 @@ export function buildTaskListPayload(showAll: boolean, stateDir?: string) {
   const listed = showAll ? snap.tasks : snap.tasks.filter((task) => isActiveStatus(task.status))
   const tasks = listed.map((task) => {
     const { workspace, notSent, slotHeld, ...record } = task
-    const attention: TaskAttention | undefined = taskAttention(task, snap.config.language)
+    const attention: TaskAttention | undefined = taskAttention(task, snap.config.language, snap.slots)
     return { ...record, ...(attention ? { attention } : {}), ...workspaceReport(task) }
   })
   return { counts: snap.counts, tasks, slots: snap.slots }

@@ -4,7 +4,8 @@
  * covers the records of earlier versions. The wording is in i18n.ts.
  */
 import { t, type BridgeLanguage, type StepsAbout } from './i18n.ts'
-import type { TaskRecord } from './types.ts'
+import { isBeingStopped } from './store.ts'
+import type { SlotRecord, TaskRecord } from './types.ts'
 
 export type AttentionCode =
   | 'approval_needed'
@@ -43,7 +44,11 @@ function attention(
 }
 
 /** Undefined for a task that needs nothing: queued, running, done, or cancelled and seen to stop. */
-export function taskAttention(task: TaskRecord, language: BridgeLanguage): TaskAttention | undefined {
+export function taskAttention(
+  task: TaskRecord,
+  language: BridgeLanguage,
+  slots: SlotRecord[],
+): TaskAttention | undefined {
   if (task.status === 'needs_approval') return attention('approval_needed', 'after_send', language)
   const its = { target: task.target, space: task.taskSpaceName, heldSlot: task.slotId }
   if (task.status === 'cancelled') {
@@ -75,8 +80,10 @@ export function taskAttention(task: TaskRecord, language: BridgeLanguage): TaskA
         language,
       )
     case 'timeout':
-    case 'approval_timeout':
-      return attention('timed_out', 'after_send', language, { ...its, heldSlot, stopped: task.slotHeld === false })
+    case 'approval_timeout': {
+      const stopped = isBeingStopped(task, slots) ? null : task.slotHeld === false
+      return attention('timed_out', 'after_send', language, { ...its, heldSlot, stopped })
+    }
     case 'worker_exited':
       return attention('tracking_lost', started, language, { ...its, heldSlot })
     case 'poller_spawn_failed':

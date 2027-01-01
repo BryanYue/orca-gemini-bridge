@@ -15,13 +15,15 @@ import {
   buildSnapshot,
   ensureSlotsLocked,
   hasDeadLeases,
+  isBeingStopped,
+  loadSlots,
   loadTask,
   loadTasks,
   pruneHistoryLocked,
   reapDeadLeasesLocked,
 } from './core/store.ts'
 import { collectResourceTelemetry } from './core/telemetry.ts'
-import type { BridgeConfig, BridgeLanguage, BridgeSnapshot, TaskRecord } from './core/types.ts'
+import type { BridgeConfig, BridgeLanguage, BridgeSnapshot, SlotRecord, TaskRecord } from './core/types.ts'
 import { GeminiAppDriver } from './drivers/gemini-app-driver.ts'
 import { cleanAppliedModeLabel, GeminiWebDriver } from './drivers/gemini-web-driver.ts'
 import type {
@@ -320,8 +322,9 @@ export function toTaskView(
   task: TaskRecord,
   botNames?: ReadonlySet<string>,
   language: BridgeLanguage = 'zh',
+  slots: SlotRecord[] = [],
 ): BridgeTaskView {
-  const attention = taskAttention(task, language)
+  const attention = taskAttention(task, language, slots)
   const rawPreview = task.resultPreview ?? ''
   const resultPreview =
     rawPreview.length > PANEL_PREVIEW_MAX_CHARS
@@ -404,7 +407,7 @@ export function snapshotToView(
       systemNotifications: snap.config.systemNotifications,
     },
     counts: { ...snap.counts },
-    tasks: snap.tasks.map((task) => toTaskView(task, botNames, snap.config.language)),
+    tasks: snap.tasks.map((task) => toTaskView(task, botNames, snap.config.language, snap.slots)),
     slots: snap.slots.map((s) => ({
       id: s.id,
       target: s.target,
@@ -546,7 +549,8 @@ function finishedNotice(task: TaskRecord, language: BridgeLanguage): { title: st
 /**
  * Reads every record, not the panel's list: that one has room for 25 and, past 60 records, skips old
  * ids, so a follow-up on an old task drops out of it on finishing. A round is told apart by when it
- * finished. The first pass after activation only marks what had finished before.
+ * finished. The first pass after activation only marks what had finished before. One that ran out of time
+ * waits for a later pass until it is known whether Gemini stopped.
  */
 async function notifyFinishedTasks(
   orca: OrcaWorkerApi,
@@ -555,9 +559,11 @@ async function notifyFinishedTasks(
   const announce = finishedBaselined && config.systemNotifications
   finishedBaselined = true
   // All are marked before the first await, so an overlapping pass cannot send what this one passes over.
+  const slots = loadSlots()
   const fresh = loadTasks(undefined, 0).filter(
     (task) =>
       (task.status === 'done' || task.status === 'failed') &&
+      !isBeingStopped(task, slots) &&
       firstSight(`finished:${task.id}:${task.finishedAt ?? 0}`),
   )
   if (!announce) return
