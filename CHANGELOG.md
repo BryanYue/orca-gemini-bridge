@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.3.1] - Unreleased
 
+### Upgrade notes
+
+- Let running tasks finish before you update, or go back to an earlier version: earlier versions only know the first tab of a Space, and can look at or stop the wrong one. After the update, start new agent sessions.
+
 ### Fixed
 
 - When a task ran out of time and Gemini was seen to stop, the next steps no longer ask you to check whether it has stopped, to stop it, or to release the slot. They only say where the answer so far is and how to go on. If the stop could not be confirmed, they are the same as before.
