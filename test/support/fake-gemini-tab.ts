@@ -134,7 +134,7 @@ export class El {
 }
 
 /** The one element that a piece of well-formed HTML describes. */
-function parse(html: string): El {
+export function parse(html: string): El {
   const root = new El('root')
   let at = root
   for (const [, close, tag, attrs, words] of html.matchAll(/<(\/?)([\w-]+)([^>]*)>|([^<]+)/g)) {
@@ -194,6 +194,8 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
   const question = new El(asked)
   const text = new El(content)
   const answer = new El(answered, {}, [text])
+  // Below a reply that is written to its end. Whether the real page has it below one that was stopped was not seen.
+  const toolbar = new El(options.plain ? 'div' : 'message-actions')
   const placeholder = new El('div', {}, [loading])
   const notYet = new El('div', {}, ['Gemini has not begun.'])
   // Something the page keeps hidden for a reason of its own.
@@ -253,6 +255,7 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
         stop.remove()
         // A reply that never began stays without a word, and this is next to it.
         if (tab.reply !== 'thinking') (tab.reply === 'starting' ? answer : text).append(words.ended[mode])
+        answer.append(toolbar)
       })
     }
     if ((mode === 'task' || tab.reply === 'starting') && readableAfter !== null) {
@@ -288,7 +291,9 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
     question.append(prompt)
     showConversation()
     if (tab.reply === 'writing' || tab.reply === 'finished') text.append('The first words.')
-    if (tab.reply !== 'finished') {
+    if (tab.reply === 'finished') {
+      answer.append(toolbar)
+    } else {
       tab.writing = true
       composer.append(stop)
     }

@@ -23,7 +23,7 @@ const THIS_FILE = fileURLToPath(import.meta.url)
 const CLI_ENTRY = path.join(path.dirname(THIS_FILE), `gemini-bridge${path.extname(THIS_FILE)}`)
 
 export const PROTOCOL_VERSION = '2024-11-05'
-export const SERVER_INFO = { name: 'gemini-bridge', version: '0.3.1' }
+export const SERVER_INFO = { name: 'gemini-bridge', version: '0.3.2' }
 export const DEFAULT_WAIT_SECONDS = 45
 export const MAX_WAIT_SECONDS = 160
 

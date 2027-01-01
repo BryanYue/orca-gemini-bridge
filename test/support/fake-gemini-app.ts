@@ -32,13 +32,27 @@ const AT_TOP = '1.1894533877453011e-07'
  * - a new conversation gets its title seconds after the first message was sent;
  * - a conversation moves to the top of the sidebar when something is sent in it or its card is answered;
  * - a conversation shows all its messages at once, what was sent as headings and replies as texts;
- * - clicking an unread row opens it, but the click itself reports a failure.
+ * - clicking an unread row opens it, but the click itself reports a failure;
+ * - a stop puts the last message back into the input box. Before the conversation has its title, the window then looks
+ *   like a new chat, 发起新对话 is selected, and yet what is sent next may go into that conversation. Here it always does;
+ * - pressing 发起新对话 while it is selected changes nothing, and the text stays in the input box;
+ * - that text is there again after a visit to 库, unless it was taken out before.
+ * One thing was not seen, because it takes luck to get there: that after such a visit what is sent next goes into a
+ * conversation of its own even if the stopped one had got its own by then.
  */
 export class FakeGeminiApp implements OrcaComputerRunner {
   /** Newest first, like the sidebar. */
   conversations: FakeConversation[] = []
   /** null is the new-chat screen. */
   open: FakeConversation | null = null
+  /** Whether 库 is on screen instead of a conversation or the new-chat screen. */
+  private inLibrary = false
+  /** The conversation that was stopped and that the new-chat screen still belongs to. */
+  private behind: FakeConversation | null = null
+  /** Whether 库 is there and can be opened. */
+  library: 'opens' | 'missing' | 'stuck' = 'opens'
+  /** What is in the input box. */
+  draft = ''
   /** Title Gemini gives the next new conversation. */
   nextTitle = 'Untitled'
   /** How long that takes. */
@@ -60,7 +74,6 @@ export class FakeGeminiApp implements OrcaComputerRunner {
   readonly log: string[] = []
   clock = 1_000_000
 
-  private draft = ''
   private pendingReads = 0
   private created = 0
   private oldWindowTitle = ''
@@ -116,9 +129,10 @@ export class FakeGeminiApp implements OrcaComputerRunner {
     add(1, 'split', 'split group')
     add(2, 'search', 'button 搜索')
     add(2, 'toggle', 'button 打开/关闭边栏')
-    add(2, 'new', `button ${open ? '' : '(selected) '}发起新对话`, () => {
+    add(2, 'new', `button ${open || this.inLibrary ? '' : '(selected) '}发起新对话`, () => {
       this.log.push('new-chat')
-      this.show(null)
+      if (open) this.show(null)
+      this.inLibrary = false
     })
     add(2, 'side-scroll', 'scroll area, Secondary Actions: scroll up, scroll down')
     add(3, 'side', '列表 边栏')
@@ -130,7 +144,15 @@ export class FakeGeminiApp implements OrcaComputerRunner {
       add(6, `row ${slot} button`, text, act)
     }
     if (this.topRow < 1) {
-      row('button 库')
+      if (this.library !== 'missing') {
+        row('button 库', () => {
+          this.log.push('library')
+          if (this.library === 'stuck') return
+          if (open) this.show(null)
+          this.behind = null
+          this.inLibrary = true
+        })
+      }
       row('button 全部, Value: 已展开')
     }
     for (const conv of this.conversations.slice(Math.floor(this.topRow), Math.ceil(this.topRow + this.pageRows))) {
@@ -146,6 +168,10 @@ export class FakeGeminiApp implements OrcaComputerRunner {
     if (this.lastTopRow > 0) scrollBar('side', this.topRow > 0 ? String(this.topRow / this.lastTopRow) : this.atTop)
     add(2, 'account', 'menu button 账号和设置')
     add(2, 'splitter', 'splitter, Value: 229.5')
+    if (this.inLibrary) {
+      add(1, 'close', 'close button')
+      return lines.join('\n')
+    }
 
     const loading = this.pendingReads > 0
     if (loading) this.pendingReads -= 1
@@ -159,6 +185,11 @@ export class FakeGeminiApp implements OrcaComputerRunner {
       add(2, 'stop', 'button 停止回答', () => {
         this.log.push(`stop:${where}`)
         open.state = 'idle'
+        this.draft = open.sent.at(-1)!
+        if (this.clock < (open.titleAt ?? 0)) {
+          this.behind = open
+          this.open = null
+        }
         this.onStop?.()
       })
     }
@@ -216,13 +247,16 @@ export class FakeGeminiApp implements OrcaComputerRunner {
 
   private show(conv: FakeConversation | null): void {
     this.open = conv
+    this.inLibrary = false
+    this.behind = null
     this.draft = ''
     this.pendingReads = conv ? this.loadingReads : 0
     if (conv) conv.unread = false
   }
 
   private send(): void {
-    let conv = this.open
+    let conv = this.open ?? this.behind
+    this.behind = null
     if (!conv) {
       this.created += 1
       conv = {

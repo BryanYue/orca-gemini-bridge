@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "gemini-bridge",
   "name": "Gemini Bridge (Unofficial)",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "非官方（与 Google 无关）：把 Gemini.app（任务模式）和 Gemini 网页版接到命令行与 stdio MCP，在 Orca 侧边栏查看任务。Unofficial, not affiliated with Google: connects Gemini.app (Task mode) and Gemini on the web to a command line and a stdio MCP server, with tasks shown in the Orca sidebar.",
   "author": {
     "name": "BryanYue",

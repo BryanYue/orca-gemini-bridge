@@ -52,6 +52,64 @@ test('parses real Gemini.app 1.159.5 Task mode AX tree fixture accurately', () =
   assert.ok(findSidebarConversationButton(nodes, 'API Pagination Notes'))
 })
 
+for (const { name, find, labels, titles } of [
+  {
+    name: 'Send',
+    find: findSendButton,
+    labels: ['提交', '发送', 'Submit', 'Send', 'Send message', '发送，⌘↩', 'Arrow up, Secondary Actions: send'],
+    titles: ['提交', '提交 周报模板', '发送，然后归档', 'Submit', 'Send the invoices'],
+  },
+  {
+    name: 'Stop',
+    find: findStopButton,
+    labels: ['停止回答', '停止', '停止生成', 'Stop', 'Stop generating', 'Stop response', 'Square, Secondary Actions: stop'],
+    titles: ['停止', '停止 定时任务', '停止回答', 'Stop', 'Stop the timer'],
+  },
+])
+  test(`${name} is found next to the input box of the real window, and never in its sidebar`, () => {
+    for (const title of titles) {
+      const tree = FIXTURE_TREE.replace('button Demo Task Alpha', `button ${title}`)
+      assert.ok(findSidebarConversationButton(parseTreeText(tree), title))
+      assert.equal(find(parseTreeText(tree)), null, title)
+      for (const label of labels) {
+        const shown = parseTreeText(tree.replace('\t\t\t85 button 附加\n', (line) => `${line}\t\t\t106 button ${label}\n`))
+        assert.equal(find(shown)?.index, 106, `${label}, with ${title} in the sidebar`)
+      }
+    }
+  })
+
+test('Task mode and New chat are never looked for in the sidebar either', () => {
+  for (const [find, real, titles] of [
+    [findTaskModeButton, '\t\t\t91 button (selected) 任务\n', ['任务', 'Task']],
+    [findNewChatButton, '\t\t5 button (selected) 发起新对话\n', ['发起新对话', 'New chat']],
+  ] as const)
+    for (const title of titles) {
+      const tree = FIXTURE_TREE.replace('button Demo Task Alpha', `button (selected) ${title}`)
+      assert.equal(find(parseTreeText(tree))?.index, Number(real.match(/\d+/)![0]), title)
+      assert.ok(tree.includes(real))
+      assert.equal(find(parseTreeText(tree.replace(real, ''))), null, title)
+    }
+})
+
+test('a card that has no buttons yet is not answered with conversations titled like them', () => {
+  for (const [asks, allow, deny] of [
+    ['要运行 “run_command” 吗？', '允许', '取消'],
+    ['Do you want to run "run_command"?', 'Allow', 'Cancel'],
+    ['要授予对“demo-app”的访问权限吗？', '允许', '取消'],
+    ['Backup can’t be completed', 'Continue', 'Cancel'],
+  ]) {
+    const card = (...buttons: string[]) =>
+      parseTreeText(
+        FIXTURE_TREE.replace('button Demo Task Alpha', `button ${allow}`)
+          .replace('button Sample Video Outline', `button ${deny}`)
+          .replace('\t\t\t85 button 附加\n', (line) => `${line}\t\t\t106 container ${asks}\n\t\t\t\t107 text ${asks}\n${buttons.join('')}`),
+      )
+    assert.equal(findDetectedConfirmation(card()), null, asks)
+    const hit = findDetectedConfirmation(card(`\t\t\t\t108 button ${deny}\n`, `\t\t\t\t109 button ${allow}\n`))
+    assert.deepEqual([hit?.button.index, hit?.denyButton?.index], [109, 108], asks)
+  }
+})
+
 test('detects Chinese/English confirmation cards and enforces bound-slot isolation', async () => {
   const confirmTreeBound = [
     '0 standard window Gemini',
@@ -158,7 +216,6 @@ test('GeminiWebDriver uses ego-browser API safely and requires two stable reads 
   const script = buildWebDispatchScript({
     taskSpaceName: 'gemini-bridge-web-1',
     prompt: 'hello',
-    isFollowup: false,
     webMode: 'task',
     model: 'fast',
     thinkingLevel: 'medium',
@@ -440,7 +497,6 @@ test('buildWebDispatchScript fails cleanly when task mode or send clicks all fai
     const script = buildWebDispatchScript({
       taskSpaceName: 'gemini-bridge-web-1',
       prompt: 'hello world',
-      isFollowup: false,
       webMode,
       stagePath: path.join(stageDir, '.web-stage.json'),
     })
@@ -1498,7 +1554,7 @@ test('Route 1 keeps classic selector mode with stale guard, handles multi-paragr
   assert.equal(loadInspect.composerFound, false)
 })
 
-test('Route 1 guards thinking placeholders, uses 3-read stability for structural source, and emits valid JS scripts', async () => {
+test('Route 1 guards thinking placeholders, never ends a task on structural source, and emits valid JS scripts', async () => {
   const thinkingDoc = makeMockDoc([
     mEl('main', [
       mEl('div', [mEl('p', [mTxt('Explain epoll')])]),
@@ -1541,19 +1597,17 @@ test('Route 1 guards thinking placeholders, uses 3-read stability for structural
       },
     },
   })
-  const s1 = await structDriver.poll(slot, '/tmp/nonexistent-struct-r.md', '')
-  const s2 = await structDriver.poll(slot, '/tmp/nonexistent-struct-r.md', '')
-  const s3 = await structDriver.poll(slot, '/tmp/nonexistent-struct-r.md', '')
-  assert.equal(s1.done, false)
-  assert.equal(s2.done, false)
-  assert.equal(s3.done, true)
-  assert.equal(s3.responseText, '结构化结果')
+  // What it can read goes into the result, but on a page it does not know it cannot tell whether that is all.
+  for (let read = 0; read < 6; read += 1) {
+    const { busy, done, responseText } = await structDriver.poll(slot, '/tmp/nonexistent-struct-r.md', '')
+    assert.deepEqual({ busy, done, responseText }, { busy: true, done: false, responseText: '结构化结果' })
+  }
 
   // Verify generated browser-side scripts compile with zero SyntaxError
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
     ...args: string[]
   ) => (...vals: unknown[]) => Promise<void>
-  const dispatchScript = buildWebDispatchScript({ taskSpaceName: 's1', prompt: 'hi', isFollowup: false, webMode: 'task', model: 'fast', thinkingLevel: 'medium', stagePath: '/tmp/unused/.web-stage.json' })
+  const dispatchScript = buildWebDispatchScript({ taskSpaceName: 's1', prompt: 'hi', webMode: 'task', model: 'fast', thinkingLevel: 'medium', stagePath: '/tmp/unused/.web-stage.json' })
   const pollScript = buildWebPollScript('s1', undefined, { prevCount: 0, prevLastText: '', ...makePromptAnchor('hi'), prevBlockSignatures: ['Gemini 自动'] })
   const stopScript = buildWebStopScript('s1')
   assert.doesNotThrow(() => new AsyncFunction('listTaskSpaces', 'createTaskSpace', 'claimTaskSpace', 'takeOverTaskSpace', 'useTaskSpace', 'setTimeout', 'console', dispatchScript))
@@ -1692,7 +1746,7 @@ test('the page behind an open dialog counts only for the one who asks for it', (
 
 test('v0.1.3 hardening: CSP-safe scripts, side-nav exclusion inside main, toolbar stability, and cross-process poll persistence', async () => {
   // 1. Zero eval() in all generated browser scripts
-  const dScript = buildWebDispatchScript({ taskSpaceName: 's1', prompt: 'hi', isFollowup: false, webMode: 'task', stagePath: '/tmp/unused/.web-stage.json' })
+  const dScript = buildWebDispatchScript({ taskSpaceName: 's1', prompt: 'hi', webMode: 'task', stagePath: '/tmp/unused/.web-stage.json' })
   const pScript = buildWebPollScript('s1')
   const sScript = buildWebStopScript('s1')
   assert.equal(dScript.includes('eval('), false)
@@ -1779,20 +1833,16 @@ test('v0.1.3 hardening: CSP-safe scripts, side-nav exclusion inside main, toolba
       slot,
       prompt: 'hi',
       resultPath,
-      isFollowup: false,
       egoServerName: '',
       timeoutSec: 30,
     })
 
     // Fresh GeminiWebDriver instance per poll (simulating separate CLI poll processes)
-    // hasResponseToolbar: false requires 3 identical reads
-    const r1 = await new GeminiWebDriver({ runner: runnerNoToolbar }).poll(slot, resultPath, '')
-    const r2 = await new GeminiWebDriver({ runner: runnerNoToolbar }).poll(slot, resultPath, '')
-    const r3 = await new GeminiWebDriver({ runner: runnerNoToolbar }).poll(slot, resultPath, '')
-    assert.equal(r1.done, false)
-    assert.equal(r2.done, false)
-    assert.equal(r3.done, true)
-    assert.equal(r3.responseText, '部分正文')
+    // hasResponseToolbar: false is not done, however often the same text is read
+    for (let read = 0; read < 6; read += 1) {
+      const { busy, done, responseText } = await new GeminiWebDriver({ runner: runnerNoToolbar }).poll(slot, resultPath, '')
+      assert.deepEqual({ busy, done, responseText }, { busy: true, done: false, responseText: '部分正文' })
+    }
 
     // With hasResponseToolbar: true -> completes on 2nd identical read across fresh instances
     const runnerWithToolbar = {

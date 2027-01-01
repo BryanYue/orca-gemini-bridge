@@ -29,6 +29,8 @@ export interface EgoCommandRunner {
 
 /** With the tab the round was sent from. */
 export interface WebBaselineState extends WebTab {
+  /** The number of its conversation, as soon as that is known. The user may open others in the tab. */
+  conversation?: string
   prevCount: number
   prevLastText: string
   promptFirstLine?: string
@@ -37,7 +39,6 @@ export interface WebBaselineState extends WebTab {
   promptNorm?: string
   prevBlockSignatures?: string[]
   lastSeenText?: string
-  stableCount?: number
   unreachableStreak?: number
 }
 
@@ -101,6 +102,7 @@ function loadBaseline(resultPath: string): WebBaselineState | null {
       }
       if (typeof raw.pageLabel === 'string') state.pageLabel = raw.pageLabel
       if (typeof raw.spaceId === 'number') state.spaceId = raw.spaceId
+      if (typeof raw.conversation === 'string') state.conversation = raw.conversation
       if (typeof raw.promptFirstLine === 'string') state.promptFirstLine = raw.promptFirstLine
       if (typeof raw.promptLastLine === 'string') state.promptLastLine = raw.promptLastLine
       if (typeof raw.promptSnippet === 'string') state.promptSnippet = raw.promptSnippet
@@ -109,9 +111,6 @@ function loadBaseline(resultPath: string): WebBaselineState | null {
         state.prevBlockSignatures = raw.prevBlockSignatures.filter((s): s is string => typeof s === 'string')
       }
       if (typeof raw.lastSeenText === 'string') state.lastSeenText = raw.lastSeenText
-      if (typeof raw.stableCount === 'number' && Number.isFinite(raw.stableCount)) {
-        state.stableCount = raw.stableCount
-      }
       if (typeof raw.unreachableStreak === 'number' && Number.isFinite(raw.unreachableStreak)) {
         state.unreachableStreak = raw.unreachableStreak
       }
@@ -879,6 +878,7 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
   }
 
   var href = doc && doc.location && doc.location.href ? String(doc.location.href) : ''
+  var loading = Boolean(doc && doc.readyState && doc.readyState !== 'complete')
   var needsLogin = false
   if (href.indexOf('accounts.google.com') !== -1) {
     needsLogin = true
@@ -892,7 +892,9 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
       var lHref = getAttr(lEl, 'href')
       var lText = getText(lEl)
       var lLabel = getAttr(lEl, 'aria-label').trim()
-      if ((lTag === 'A' && lHref.indexOf('accounts.google.com') !== -1) || signInTextRe.test(lText) || signInTextRe.test(lLabel)) {
+      // The account picture of somebody who is signed in leads there as well, and may come before the input box.
+      var leadsToAccounts = !loading && lTag === 'A' && lHref.indexOf('accounts.google.com') !== -1
+      if (leadsToAccounts || signInTextRe.test(lText) || signInTextRe.test(lLabel)) {
         needsLogin = true
         break
       }
@@ -1099,6 +1101,7 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
   }
 
   return {
+    loading: loading,
     needsLogin: needsLogin,
     composerFound: Boolean(composer),
     composerInShadow: composer ? isInShadow(composer) : false,
@@ -1647,39 +1650,41 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     var last = tier1[tier1.length - 1]
     var toolbarScope: any = last
     if (getTag(last) === 'MESSAGE-CONTENT') {
-      var mrAnc = getParent(last)
-      var mg = 0
-      while (mrAnc && mg < 6) {
+      for (var mrAnc = getParent(last); mrAnc; mrAnc = getParent(mrAnc)) {
         var mt = getTag(mrAnc)
         var md = getAttr(mrAnc, 'data-test-id') || getAttr(mrAnc, 'data-testid')
         if (mt === 'MODEL-RESPONSE' || md === 'model-response') {
           toolbarScope = mrAnc
           break
         }
-        mrAnc = getParent(mrAnc)
-        mg += 1
       }
     }
+    // The toolbar comes when a turn is written to its end. A turn that hands the work to sub-agents gets its toolbar as
+    // well, but also a row that says how they are doing. Its text is no more than an opening: once they are done the page
+    // begins another turn by itself, and the report is in there. A turn that Gemini gives up gets a notice that says so.
     var hasResponseToolbar = false
-    if (toolbarScope) {
-      var tbEls = deepElements(toolbarScope)
-      for (var tbi = 0; tbi < tbEls.length; tbi += 1) {
-        var tbEl = tbEls[tbi]
-        if (!isVisible(tbEl)) continue
-        var tbRole = getAttr(tbEl, 'role').toLowerCase()
-        var tbDt = (getAttr(tbEl, 'data-testid') || getAttr(tbEl, 'data-test-id')).toLowerCase()
-        if (
-          tbRole === 'toolbar' ||
-          tbDt === 'chat-response-action-bar' ||
-          tbDt === 'response-copy-button'
-        ) {
-          hasResponseToolbar = true
-          break
-        }
+    var handedOver = false
+    var gaveUp = false
+    var partEls = deepElements(toolbarScope)
+    for (var pai = 0; pai < partEls.length; pai += 1) {
+      var partEl = partEls[pai]
+      var partTag = getTag(partEl)
+      var partDt = (getAttr(partEl, 'data-testid') || getAttr(partEl, 'data-test-id')).toLowerCase()
+      if (partTag === 'REMY-SUBAGENTS-STATUS-ROW') handedOver = true
+      if (partTag === 'RESPONSE-FAILURE-NOTICE') gaveUp = true
+      if (
+        partTag === 'MESSAGE-ACTIONS' ||
+        getAttr(partEl, 'role').toLowerCase() === 'toolbar' ||
+        partDt === 'chat-response-action-bar' ||
+        partDt === 'response-copy-button'
+      ) {
+        hasResponseToolbar = hasResponseToolbar || isVisible(partEl)
       }
     }
     return {
       busy: busy,
+      handedOver: handedOver,
+      gaveUp: gaveUp,
       responseCount: tier1.length,
       text: last ? toMd(last) : '',
       source: 'selector',
@@ -1921,6 +1926,13 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
   }
 }
 
+// Injected into the scripts via .toString(). Which conversation is open at this address: its number, '' at a new chat,
+// and null at any other page.
+export function readConversationNumber(href: string): string | null {
+  const match = /^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?app(?:\/([^/?#]*))?(?:[?#]|$)/.exec(href)
+  return match ? match[1] || '' : null
+}
+
 function buildTaskSpaceAcquireJs(createIfMissing: boolean): string {
   const missingBranch = createIfMissing ? 'await createTaskSpace(NAME)' : 'null'
   return `(!entry
@@ -1937,12 +1949,10 @@ export function buildWebDispatchScript(params: {
   /** The tab the slot had last. */
   tab?: WebTab
   prompt: string
-  isFollowup: boolean
   webMode?: WebMode
   model?: GeminiModel | null
   thinkingLevel?: ThinkingLevel | null
   modelMenuKeywords?: string | null
-  convUrl?: string | null
   /** Absolute path of the file the script writes right before it can send. */
   stagePath: string
   /** The stored task, and which round of it this is. A round that has ended by the time it would be sent is not. */
@@ -1968,12 +1978,10 @@ const PAGE_LABEL = ${JSON.stringify(params.tab?.pageLabel ?? 'p1')};
 const SPACE_ID = ${JSON.stringify(params.tab?.spaceId ?? null)};
 const PROMPT = ${JSON.stringify(params.prompt)};
 const PROMPT_ANCHOR = ${JSON.stringify(anchor)};
-const IS_FOLLOWUP = ${JSON.stringify(params.isFollowup)};
 const WEB_MODE = ${JSON.stringify(webMode)};
 const MODEL_KEYWORDS = ${JSON.stringify(modelKeywords)};
 const THINKING_ZH = ${JSON.stringify(thinkingLabels?.zh ?? '')};
 const THINKING_EN = ${JSON.stringify(thinkingLabels?.en ?? '')};
-const CONV_URL = ${JSON.stringify(params.convUrl ?? '')};
 const MARKER = ${JSON.stringify(marker)};
 const STAGE_PATH = ${JSON.stringify(params.stagePath)};
 const RECORD_PATH = ${JSON.stringify(params.recordPath ?? null)};
@@ -1981,7 +1989,9 @@ const RESULT_PATH = ${JSON.stringify(params.resultPath ?? null)};
 const TEXT = ${JSON.stringify({
     nothingSent: t(params.language ?? 'zh').nothingSent,
     stageFileFailed: text.webStageFileFailed('{cause}'),
+    notOpened: text.webNotOpened,
     notSignedIn: text.webNotSignedIn,
+    notAtNewChat: text.webNotAtNewChat,
     noInputBox: text.webNoInputBox,
     taskModeFailed: text.webTaskModeFailed,
     promptNotEntered: text.webPromptNotEntered,
@@ -2014,6 +2024,12 @@ async function isWanted() {
   }
 }
 
+const readConversationNumber = ${readConversationNumber.toString()};
+// The user may open a conversation of their own in the tab at any time. Nothing is written or sent there.
+async function isAtNewChat(page) {
+  return readConversationNumber(await page.evaluate(() => location.href).catch(() => "")) === "";
+}
+
 // Must finish before any action that can send. No stage file, no send.
 async function markSending(page) {
   const { rmSync, writeFileSync } = await import("node:fs");
@@ -2026,11 +2042,13 @@ async function markSending(page) {
     }
     sendStarted = true;
   }
-  if (await isWanted()) return;
+  const atNewChat = await isAtNewChat(page);
+  if (atNewChat && (await isWanted())) return;
   if (isFirst) {
     rmSync(STAGE_PATH);
     sendStarted = false;
   }
+  if (!atNewChat) throw new Error(TEXT.notAtNewChat);
   await clearComposer(page);
   await new Promise((r) => setTimeout(r, 250));
   textLeft = !(await clearComposer(page));
@@ -2373,30 +2391,32 @@ try {
   const isOpen = isSameSpace && (await task.pages()).some((one) => one.label === PAGE_LABEL);
   const page = !entry ? task.page("p1") : isOpen ? task.page(PAGE_LABEL) : await task.newPage();
   tab = { pageLabel: page.label, spaceId: task.spaceId };
-  const curUrl = await page.evaluate(() => location.href).catch(() => "");
-  if (IS_FOLLOWUP) {
-    if (CONV_URL && curUrl !== CONV_URL && CONV_URL.startsWith("https://gemini.google.com/app/")) {
-      await page.goto(CONV_URL);
-      await new Promise((r) => setTimeout(r, 1200));
-    } else if (!curUrl || !curUrl.startsWith("https://gemini.google.com/")) {
-      await page.goto("https://gemini.google.com/app");
-      await new Promise((r) => setTimeout(r, 1200));
-    }
-  } else {
-    await page.goto("https://gemini.google.com/app");
-    await new Promise((r) => setTimeout(r, 1200));
-  }
+  // Until "commit" the tab shows the page before, so after an error nothing may go on. The rest of the page may take
+  // forever, and is looked at below.
+  await page.goto("https://gemini.google.com/app", { waitUntil: "commit" }).catch((err) => {
+    throw Object.assign(new Error(TEXT.notOpened), { detail: String((err && err.message) || err) });
+  });
+  await new Promise((r) => setTimeout(r, 1200));
 
+  const isTaskBox = (seen) => /描述任务|Describe a task|描述任務/i.test(seen.composerLabel || '');
   let inspection = null;
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 30; attempt++) {
     inspection = await inspectPage(page, true);
-    if (inspection && (inspection.needsLogin || inspection.composerFound)) break;
+    if (inspection) {
+      if (inspection.url && readConversationNumber(inspection.url) !== "") break;
+      // A task needs its mode, whose button may come after the page has loaded. It can do without the one for the model.
+      const lacksTask = WEB_MODE === "task" && !inspection.taskFound && !isTaskBox(inspection);
+      const lacksPicker = (MODEL_KEYWORDS.length > 0 || THINKING_ZH) && !inspection.pickerFound;
+      if (inspection.composerFound && !lacksTask && !(inspection.loading && lacksPicker)) break;
+    }
     await new Promise((r) => setTimeout(r, 600));
   }
 
   const checkUrl = (inspection && inspection.url) || await page.evaluate(() => location.href).catch(() => "");
   if (checkUrl.includes("accounts.google.com") || (inspection && inspection.needsLogin)) {
     emit({ ok: false, needsLogin: true, maybeSent: sendStarted, error: TEXT.notSignedIn + " " + formatDiag(inspection, checkUrl) });
+  } else if (checkUrl.startsWith("https://gemini.google.com/") && readConversationNumber(checkUrl) !== "") {
+    throw new Error(TEXT.notAtNewChat);
   } else if (!inspection || !inspection.composerFound) {
     emit({ ok: false, maybeSent: sendStarted, error: TEXT.noInputBox + " " + formatDiag(inspection, checkUrl) });
   } else {
@@ -2409,12 +2429,12 @@ try {
         await new Promise((r) => setTimeout(r, 500));
         if (taskClicked) {
           inspection = await inspectPage(page, true) || inspection;
-          taskReady = Boolean(inspection.taskSelected || /描述任务|Describe a task|描述任務/i.test(inspection.composerLabel || ''));
+          taskReady = Boolean(inspection.taskSelected || isTaskBox(inspection));
         } else {
           taskReady = false;
         }
       } else {
-        taskReady = /描述任务|Describe a task|描述任務/i.test(inspection.composerLabel || '');
+        taskReady = isTaskBox(inspection);
       }
     }
 
@@ -2436,6 +2456,7 @@ try {
       }));
 
       if (!(await isWanted())) throw new Error(TEXT.nothingSent);
+      if (!(await isAtNewChat(page))) throw new Error(TEXT.notAtNewChat);
       const filled = await fillComposer(page, PROMPT, Boolean(inspection.composerInShadow), PROMPT_ANCHOR.promptSnippet);
       if (!filled) {
         await cleanupMarkers(page);
@@ -2546,7 +2567,7 @@ try {
     }
   }
 } catch (err) {
-  emit({ ok: false, maybeSent: sendStarted, textLeft, error: err instanceof Error ? err.message : String(err) });
+  emit({ ok: false, maybeSent: sendStarted, textLeft, error: err instanceof Error ? err.message : String(err), detail: err?.detail });
 }
 `.trim()
 }
@@ -2579,15 +2600,23 @@ try {
       emit({ reachable: true, busy: false, done: false, needsLogin: true });
     } else {
       const state = await page.evaluate((base) => {
+        const readNumber = ${readConversationNumber.toString()};
+        // What another conversation says is no reply to this round, which goes on until its own can be seen again.
+        if (base && base.conversation && readNumber(location.href) !== base.conversation) return { busy: true };
         const extractFn = ${extractGeminiWebState.toString()};
         const serFn = ${serializeGeminiMessageElement.toString()};
         const res = extractFn(document, base, serFn);
+        const main = document.querySelector('main, [role="main"]') || document.body;
+        const shown = String(main.innerText || main.textContent || '').replace(/\\s+/g, ' ');
+        const shows = (words) => Boolean(words) && shown.includes(words);
         return {
-          busy: Boolean(res && res.busy),
+          isOwn: Boolean(base) && (shows(base.promptSnippet) || (shows(base.promptFirstLine) && shows(base.promptLastLine))),
+          busy: Boolean(res && (res.busy || res.handedOver)),
           responseCount: (res && res.responseCount) || 0,
           text: (res && res.text) || "",
           source: (res && res.source) || "selector",
           hasResponseToolbar: Boolean(res && res.hasResponseToolbar),
+          gaveUp: Boolean(res && res.gaveUp),
           url: location.href,
         };
       }, BASELINE);
@@ -2599,7 +2628,9 @@ try {
         responseCount: state.responseCount || 0,
         source: state.source || "selector",
         hasResponseToolbar: Boolean(state.hasResponseToolbar),
-        convUrl: state.url || url,
+        gaveUp: Boolean(state.gaveUp),
+        convUrl: state.url,
+        isOwn: Boolean(state.isOwn),
       });
     }
   }
@@ -2644,6 +2675,9 @@ try {
 
     // Says what the page shows. Either presses Stop, if it is there, or answers the dialog that Stop has opened.
     const look = (pressStop) => page.evaluate(({ pressStop, base }) => {
+      const readNumber = ${readConversationNumber.toString()};
+      // Another conversation is not stopped, and that it is not at work says nothing about this round.
+      if (base && base.conversation && readNumber(location.href) !== base.conversation) return { pressed: false, busy: true };
       const inspectFn = ${inspectGeminiWebPage.toString()};
       const extractFn = ${extractGeminiWebState.toString()};
       const info = inspectFn(document, { markTargets: pressStop, behindDialog: true });
@@ -2653,7 +2687,8 @@ try {
       const opened = dialogs.filter((el) => el.getAttribute('data-gb-dialog') !== 'before');
       const seen = {
         pressed: false,
-        busy: Boolean(info.busy) || opened.length > 0,
+        // While only sub-agents are at work there is no Stop button, and nothing is stopped.
+        busy: Boolean(info.busy || reply.handedOver) || opened.length > 0,
         reply: reply.responseCount > 0 ? reply.source : '',
         text: reply.text,
         asked: Boolean(document.querySelector('user-query, [data-test-id="user-query"], [data-testid="user-query"]')),
@@ -2705,7 +2740,7 @@ try {
 export class GeminiWebDriver implements WebDriver {
   readonly runner: EgoCommandRunner
   private readonly language: () => BridgeLanguage
-  private readonly lastSeenText = new Map<string, { text: string; stableCount: number }>()
+  private readonly lastSeenText = new Map<string, string>()
   private readonly unreachableStreaks = new Map<string, number>()
 
   private readonly sleep: (ms: number) => Promise<void>
@@ -2735,12 +2770,10 @@ export class GeminiWebDriver implements WebDriver {
       taskSpaceName: spaceName,
       tab: input.slot,
       prompt: input.prompt,
-      isFollowup: input.isFollowup,
       webMode: input.webMode ?? 'chat',
       model: input.model ?? null,
       thinkingLevel: input.thinkingLevel ?? null,
       modelMenuKeywords: input.modelMenuKeywords ?? null,
-      convUrl: input.slot.convId,
       stagePath,
       recordPath: input.recordPath,
       resultPath: input.resultPath,
@@ -2782,7 +2815,6 @@ export class GeminiWebDriver implements WebDriver {
           ? parsed.prevBlockSignatures.filter((s): s is string => typeof s === 'string')
           : [],
         lastSeenText: undefined,
-        stableCount: 0,
         unreachableStreak: 0,
       })
     }
@@ -2800,6 +2832,7 @@ export class GeminiWebDriver implements WebDriver {
         notSent: !parsed.ok && !sendStarted && parsed.maybeSent === false,
         textLeft: parsed.textLeft ? this.text.textLeft.web : undefined,
         error: parsed.error,
+        detail: parsed.detail,
         needsLogin: parsed.needsLogin,
       }
     }
@@ -2829,23 +2862,26 @@ export class GeminiWebDriver implements WebDriver {
       responseCount?: number
       source?: 'selector' | 'structural'
       hasResponseToolbar?: boolean
+      gaveUp?: boolean
       convUrl?: string | null
+      /** The page shows the question of this round. */
+      isOwn?: boolean
       error?: string | null
     }>(res.stdout, res.stderr)
 
     const persistPollState = (patch: {
       lastSeenText?: string | undefined
-      stableCount?: number
       unreachableStreak?: number
     }) => {
       if (!baseline) return
       saveBaseline(resultPath, {
         ...baseline,
         lastSeenText: patch.lastSeenText,
-        stableCount: patch.stableCount,
         unreachableStreak: patch.unreachableStreak,
       })
     }
+    /** The reply as the poll before this one has read it. Empty only if Gemini had given up without a word by then. */
+    const before = this.lastSeenText.get(resultPath) ?? baseline?.lastSeenText
 
     const currentStreak =
       this.unreachableStreaks.get(resultPath) ?? baseline?.unreachableStreak ?? 0
@@ -2854,11 +2890,7 @@ export class GeminiWebDriver implements WebDriver {
       const streak = currentStreak + 1
       if (streak < 3) {
         this.unreachableStreaks.set(resultPath, streak)
-        persistPollState({
-          lastSeenText: this.lastSeenText.get(resultPath)?.text ?? baseline?.lastSeenText,
-          stableCount: this.lastSeenText.get(resultPath)?.stableCount ?? baseline?.stableCount ?? 0,
-          unreachableStreak: streak,
-        })
+        persistPollState({ lastSeenText: before, unreachableStreak: streak })
         return { reachable: true, busy: true, done: false }
       }
       this.unreachableStreaks.delete(resultPath)
@@ -2873,7 +2905,7 @@ export class GeminiWebDriver implements WebDriver {
     if (parsed.needsLogin) {
       this.unreachableStreaks.delete(resultPath)
       this.lastSeenText.delete(resultPath)
-      persistPollState({ lastSeenText: undefined, stableCount: 0, unreachableStreak: 0 })
+      persistPollState({ lastSeenText: undefined, unreachableStreak: 0 })
       return {
         reachable: parsed.reachable,
         busy: false,
@@ -2887,7 +2919,7 @@ export class GeminiWebDriver implements WebDriver {
       if (parsed.spaceMissing) {
         this.unreachableStreaks.delete(resultPath)
         this.lastSeenText.delete(resultPath)
-        persistPollState({ lastSeenText: undefined, stableCount: 0, unreachableStreak: 0 })
+        persistPollState({ lastSeenText: undefined, unreachableStreak: 0 })
         return {
           reachable: false,
           busy: false,
@@ -2898,11 +2930,7 @@ export class GeminiWebDriver implements WebDriver {
       const streak = currentStreak + 1
       if (streak < 3) {
         this.unreachableStreaks.set(resultPath, streak)
-        persistPollState({
-          lastSeenText: this.lastSeenText.get(resultPath)?.text ?? baseline?.lastSeenText,
-          stableCount: this.lastSeenText.get(resultPath)?.stableCount ?? baseline?.stableCount ?? 0,
-          unreachableStreak: streak,
-        })
+        persistPollState({ lastSeenText: before, unreachableStreak: streak })
         return { reachable: true, busy: true, done: false }
       }
       this.unreachableStreaks.delete(resultPath)
@@ -2915,6 +2943,12 @@ export class GeminiWebDriver implements WebDriver {
       }
     }
     this.unreachableStreaks.delete(resultPath)
+    // The address names a new conversation only after some seconds. The user may have opened another one by then, so the
+    // question has to be there as well.
+    if (baseline && !baseline.conversation && parsed.isOwn) {
+      baseline.conversation = readConversationNumber(parsed.convUrl ?? '') || undefined
+      if (baseline.conversation) saveBaseline(resultPath, baseline)
+    }
 
     const text = (parsed.responseText ?? '').trim()
     const count = typeof parsed.responseCount === 'number' ? parsed.responseCount : 0
@@ -2926,16 +2960,15 @@ export class GeminiWebDriver implements WebDriver {
       ((count > 0 && count <= baseline.prevCount) ||
         (count === 0 && text.length > 0 && text === baseline.prevLastText))
 
-    if (parsed.busy || !text || isStalePreviousReply) {
+    // Without the notice an empty turn says nothing. One was seen in a research whose report came in the turn after it.
+    const hasFailed = !text && parsed.gaveUp === true
+    if (parsed.busy || (!text && !hasFailed) || isStalePreviousReply) {
       if (text && !isStalePreviousReply) {
-        this.lastSeenText.set(resultPath, { text, stableCount: 0 })
-        persistPollState({ lastSeenText: text, stableCount: 0, unreachableStreak: 0 })
-      } else if (currentStreak > 0) {
-        persistPollState({
-          lastSeenText: this.lastSeenText.get(resultPath)?.text ?? baseline?.lastSeenText,
-          stableCount: this.lastSeenText.get(resultPath)?.stableCount ?? baseline?.stableCount ?? 0,
-          unreachableStreak: 0,
-        })
+        this.lastSeenText.set(resultPath, text)
+        persistPollState({ lastSeenText: text, unreachableStreak: 0 })
+      } else if (before === '' || currentStreak > 0) {
+        if (!before) this.lastSeenText.delete(resultPath)
+        persistPollState({ lastSeenText: before || undefined, unreachableStreak: 0 })
       }
       return {
         reachable: true,
@@ -2946,44 +2979,18 @@ export class GeminiWebDriver implements WebDriver {
       }
     }
 
-    // Require 2 reads when selector matches with confirmed toolbar (or omitted in legacy unit mocks);
-    // require 3 reads for structural fallback or selector matches without toolbar yet.
-    const stableThreshold =
-      source === 'selector' && parsed.hasResponseToolbar !== false ? 1 : 2
-    const prev =
-      this.lastSeenText.get(resultPath) ??
-      (baseline?.lastSeenText
-        ? { text: baseline.lastSeenText, stableCount: baseline.stableCount ?? 0 }
-        : undefined)
-    if (prev && prev.text === text) {
-      const nextCount = prev.stableCount + 1
-      this.lastSeenText.set(resultPath, { text, stableCount: nextCount })
-      if (nextCount >= stableThreshold) {
-        this.lastSeenText.delete(resultPath)
-        persistPollState({ lastSeenText: undefined, stableCount: 0, unreachableStreak: 0 })
-        return {
-          reachable: true,
-          busy: false,
-          done: true,
-          responseText: text,
-          convUrl: parsed.convUrl ?? null,
-        }
-      }
-      persistPollState({ lastSeenText: text, stableCount: nextCount, unreachableStreak: 0 })
-      return {
-        reachable: true,
-        busy: true,
-        done: false,
-        responseText: text,
-        convUrl: parsed.convUrl ?? null,
-      }
-    }
-    this.lastSeenText.set(resultPath, { text, stableCount: 0 })
-    persistPollState({ lastSeenText: text, stableCount: 0, unreachableStreak: 0 })
+    // Only the toolbar below a reply says that it is written to its end. A page that shows none is not understood, and
+    // then the task goes on until its time is up rather than end with half a reply.
+    const isWritten = source === 'selector' && parsed.hasResponseToolbar !== false
+    const hasEnded = isWritten && text === before
+    if (hasEnded) this.lastSeenText.delete(resultPath)
+    else this.lastSeenText.set(resultPath, text)
+    persistPollState({ lastSeenText: hasEnded ? undefined : text, unreachableStreak: 0 })
     return {
       reachable: true,
-      busy: true,
-      done: false,
+      busy: !hasEnded,
+      done: hasEnded && !hasFailed,
+      gaveUp: hasEnded && hasFailed,
       responseText: text,
       convUrl: parsed.convUrl ?? null,
     }

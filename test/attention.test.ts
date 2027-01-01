@@ -113,6 +113,7 @@ const REASONS = [
   'poller_spawn_failed',
   'web_unreachable',
   'slot_missing',
+  'no_reply',
   'something_newer',
   null,
 ]
@@ -194,6 +195,8 @@ for (const [name, over, code, phase] of [
   ['the browser went away', { reason: 'web_unreachable', startedAt: 1200 }, 'tracking_lost', 'after_send'],
   ['no ego-browser any more', { reason: 'web_unreachable', startedAt: 1200, error: t('en').egoBrowserMissing }, 'tracking_lost', 'after_send'],
   ['the slot is gone', { reason: 'slot_missing', startedAt: 1200 }, 'tracking_lost', 'after_send'],
+  ['Gemini wrote no answer', { reason: 'no_reply', startedAt: 1200 }, 'no_reply', 'after_send'],
+  ['Gemini wrote no answer to some follow-up', { reason: 'no_reply', startedAt: 1200, followups: [asked] }, 'no_reply', 'after_send'],
   ['cancelled, but it may go on', { status: 'cancelled', reason: 'user_cancelled', startedAt: 1200 }, 'stop_unconfirmed', 'after_send'],
 ] as Array<[string, Partial<TaskRecord>, string, string]>) {
   test(`${name}: ${code}, ${phase}`, async () => {
