@@ -110,7 +110,7 @@ export interface WebDriver {
   poll(slot: SlotRecord, resultPath: string, egoServerName: string): Promise<WebPollOutput>
   /**
    * Stops the round of `resultPath`. `isUnsent` is for a round that may still be on its way: whether the dispatch has
-   * said that it did not send. It is given a moment for that.
+   * said that it did not send, or the slot is no longer that of the round. It is given a moment for that.
    */
   stopTask(
     slot: SlotRecord,
