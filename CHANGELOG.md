@@ -4,18 +4,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.3.1] - Unreleased
+## [0.3.1] - 2027-01-01
 
 ### Upgrade notes
 
 - Let running tasks finish before you update, or go back to an earlier version: earlier versions only know the first tab of a Space, and can look at or stop the wrong one. After the update, start new agent sessions.
+- If you installed the Orca plugin from GitHub, updating it from 0.3.0 does not ask for approval again. If you load it from a folder on your computer (`orca plugin dev`), Orca asks you to approve it once more after the update. The access it lists is the same as for 0.3.0. We checked both in a running Orca.
 
 ### Fixed
 
-- When a task ran out of time and Gemini was seen to stop, the next steps no longer ask you to check whether it has stopped, to stop it, or to release the slot. They only say where the answer so far is and how to go on. If the stop could not be confirmed, they are the same as before.
-- The notification for a task that ran out of time now waits until it is known whether Gemini has stopped, and says so. If the stop could not be confirmed, it says that the slot waits for you to release it. If you ask for the status before that, it says that the bridge is still checking.
-- A Web slot works again after you close the bridge's tab in ego lite. If other tabs kept the Space open, every later task in that slot used to fail. Now the next task or follow-up opens a new tab there. Your own tabs are left alone.
-- A task that you cancel before Send was pressed is not sent any more, on the Web and in Gemini.app. It used to go out, and was stopped after that. Its text is removed from the input box, its slot is free, and the cancel says that nothing reached Gemini, in `message` with `--json` and over MCP. If the text could not be removed, it says so.
+- When a task ran out of time and Gemini was seen to stop, the next steps no longer ask you to check whether it has stopped, to stop it, or to release the slot. They only say where the answer so far is and how to go on. If the stop could not be confirmed, they are the same as before. (#41)
+- The notification for a task that ran out of time now waits until it is known whether Gemini has stopped, and says so. If the stop could not be confirmed, it says that the slot waits for you to release it. If you ask for the status before that, it says that the bridge is still checking. (#41)
+- A Web slot works again after you close the bridge's tab in ego lite. If other tabs kept the Space open, every later task in that slot used to fail. Now the next task or follow-up opens a new tab there. Your own tabs are left alone. (#41)
+- A task that you cancel before Send was pressed is not sent any more, on the Web and in Gemini.app. It used to go out, and was stopped after that. Its text is removed from the input box, its slot is free, and the cancel says that nothing reached Gemini, in `message` with `--json` and over MCP. If the text could not be removed, it says so. (#41, #42)
 
 ## [0.3.0] - 2027-01-01
 
@@ -23,7 +24,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Update the command line and the Orca plugin together, then start new agent sessions: a session that was already open keeps the old MCP server running. Do not run 0.2.0 next to this version. Both use one state directory, and 0.2.0 does not recognize a slot that this version left in `error` with an English reason, so its `prepare-slots` would free the slot while Gemini may still be working.
 - If you used `setup-agent`, run it again after the update. It gave your agent a copy of the Skill, and that copy stays the one of 0.2.0 until you do. See what would change with `orca-gemini-bridge setup-agent --agent all --dry-run`, then run it without `--dry-run`.
-- You should not have to approve the Orca plugin again. This version asks for no access that 0.2.0 did not have, and Orca keeps your approval in that case. We checked this in a running Orca 1.4.329: updating the plugin from 0.2.0 to 0.3.0 did not ask for approval. If yours asks, approve it as you did before.
+- You should not have to approve the Orca plugin again, unless you load it from a folder on your computer (`orca plugin dev`): then Orca asks you to. This version asks for no access that 0.2.0 did not have, and Orca keeps your approval in that case. We checked this in a running Orca 1.4.329: updating the plugin from 0.2.0 to 0.3.0 did not ask for approval. If yours asks, approve it as you did before.
 
 ### Added
 
