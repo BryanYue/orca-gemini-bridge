@@ -847,8 +847,14 @@ export class GeminiAppDriver implements AppDriver {
     snap = await this.ensureSnapshot()
     const newChat = findNewChatButton(snap.nodes)
     // An empty box looks like a new chat by now, so what counts is that the window has been elsewhere.
-    if (!snap.ok || !newChat || newChat.selected) return { ...snap, ok: false, error: snap.error ?? this.text.appNewChatFailed }
+    if (!snap.ok || !newChat || newChat.selected) return { ...snap, ok: false, error: snap.error ?? this.explainNoNewChat(snap.nodes) }
     return this.openNewChat(newChat)
+  }
+
+  /** For the user, when the window is not at a new chat. A text in the input box would be there again after a detour. */
+  private explainNoNewChat(nodes: AxNode[]): string {
+    const box = findComposerTextArea(nodes)
+    return box && !isComposerEmpty(nodes, box) ? this.text.appTextInTheWay : this.text.appNewChatFailed
   }
 
   /** Whether the input box holds, word for word, what the bridge wrote for a task. Anything else may be the user's. */
@@ -895,7 +901,7 @@ export class GeminiAppDriver implements AppDriver {
           return { ok: false, error: snap.error }
         }
         if (!isNewChat(snap.nodes)) {
-          return { ok: false, error: this.text.appNewChatFailed }
+          return { ok: false, error: this.explainNoNewChat(snap.nodes) }
         }
       }
 
@@ -936,7 +942,7 @@ export class GeminiAppDriver implements AppDriver {
       }
       // The user may have opened a conversation of their own meanwhile.
       if (!title && !input.isFollowup && !findNewChatButton(afterWrite.nodes)?.selected) {
-        return { ok: false, error: this.text.appNewChatFailed }
+        return { ok: false, error: this.explainNoNewChat(afterWrite.nodes) }
       }
 
       const sendBtn = findSendButton(afterWrite.nodes)

@@ -60,7 +60,7 @@ for (const [whose, draft] of [
       const text = draft(app.draft)
       app.draft = text
       const reply = await dispatch(world, t, 'the second')
-      assert.deepEqual([reply.status, reply.error, reply.attention.code], ['failed', reasonText('zh').appNewChatFailed, 'not_sent'])
+      assert.deepEqual([reply.status, reply.error, reply.attention.code], ['failed', reasonText('zh').appTextInTheWay, 'not_sent'])
       assert.deepEqual([tasksIn(world), app.log, app.draft], [{ 'new-1': [first] }, ['new-chat'], text])
     })
   })
@@ -105,13 +105,14 @@ for (const language of ['zh', 'en'] as BridgeLanguage[])
       for (const seen of [second, await cli(t, 'status', '--task-id', id), await call('status', { task_id: id })]) {
         assert.deepEqual(
           [seen.status, seen.reason, seen.error, seen.attention.code, seen.attention.phase, seen.attention.retry_safe],
-          ['failed', 'dispatch_failed', reasonText(language).appNewChatFailed, 'not_sent', 'before_send', true],
+          ['failed', 'dispatch_failed', reasonText(language).appTextInTheWay, 'not_sent', 'before_send', true],
         )
       }
       assert.deepEqual([slot('app-1').status, slot('app-1').currentTaskId, task(id).maybeSent], ['idle', null, false])
 
       // What the error asks for helps.
       app.conversations.push(structuredClone(MINE))
+      app.draft = ''
       app.open = app.conversation('mine')
       const again = await dispatch(world, t, 'the second once more')
       assert.deepEqual(tasksIn(world), { 'new-2': [again.task_id], 'new-1': [first], mine: MINE.sent })
@@ -175,6 +176,7 @@ test('the user opens a conversation of their own while the text is being written
     }
     const reply = await dispatch(world, t, 'the task')
     assert.deepEqual([tasksIn(world), slot('app-1').status], [{ mine: MINE.sent }, 'idle'])
-    assert.deepEqual([reply.status, reply.reason, reply.error, reply.attention.code], ['failed', 'dispatch_failed', reasonText('zh').appNewChatFailed, 'not_sent'])
+    // The text is in the input box of that conversation now.
+    assert.deepEqual([reply.status, reply.reason, reply.error, reply.attention.code], ['failed', 'dispatch_failed', reasonText('zh').appTextInTheWay, 'not_sent'])
   })
 })
