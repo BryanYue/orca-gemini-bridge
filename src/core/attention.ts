@@ -76,7 +76,7 @@ export function taskAttention(task: TaskRecord, language: BridgeLanguage): TaskA
       )
     case 'timeout':
     case 'approval_timeout':
-      return attention('timed_out', 'after_send', language, { ...its, heldSlot })
+      return attention('timed_out', 'after_send', language, { ...its, heldSlot, stopped: task.slotHeld === false })
     case 'worker_exited':
       return attention('tracking_lost', started, language, { ...its, heldSlot })
     case 'poller_spawn_failed':

@@ -26,7 +26,8 @@ const loseThePoller = async (bridge: Bridge, task: TaskRecord, over: Partial<Tas
   await reapDeadLeasesLocked(stateDir)
 }
 
-const ENDINGS: Array<[name: string, target: TargetKind, code: string, end: (bridge: Bridge, task: TaskRecord) => Promise<unknown>]> = [
+type Ending = [name: string, target: TargetKind, code: string, end: (bridge: Bridge, task: TaskRecord) => Promise<unknown>]
+const OUT_OF_TIME: Ending[] = [
   ['ran out of time', 'web', 'timed_out', timeOut],
   ['ran out of time', 'app', 'timed_out', timeOut],
   ['was not approved in time', 'app', 'timed_out', async ({ orch, gemini }, task) => {
@@ -36,6 +37,9 @@ const ENDINGS: Array<[name: string, target: TargetKind, code: string, end: (brid
     await orch.pollOnce(task.id)
     gemini.asks = false
   }],
+]
+const ENDINGS: Ending[] = [
+  ...OUT_OF_TIME,
   ['lost its poller', 'web', 'tracking_lost', loseThePoller],
   ['lost its poller', 'app', 'tracking_lost', loseThePoller],
   ['got no poller', 'web', 'tracking_lost', ({ stateDir }, task) => bindPollerPidLocked(task.id, task.slotId, null, stateDir)],
@@ -110,18 +114,45 @@ for (const language of LANGUAGES)
     })
 
 for (const language of LANGUAGES)
-  test(`a task whose slot is free again says nothing of a release, and a slot in use is waited for (${language})`, async (tc) => {
+  for (const [name, target, code, end] of OUT_OF_TIME)
+    test(`a task that ${name} and was seen to stop sends nobody to look whether it stopped (${target}, ${language})`, async (tc) => {
+      await withStateSandbox(async (stateDir) => {
+        const bridge = createBridge(stateDir, { language })
+        bridge.gemini.stop = async () => true
+        const task = await bridge.start(target)
+        await end(bridge, task)
+        const { id, slotId } = task
+        assert.equal(bridge.slot(slotId!).status, 'idle')
+
+        const { attention } = (await runJson(tc, 'status', '--task-id', id)) as Reply
+        assert.deepEqual([attention.code, attention.phase, attention.retry_safe], [code, 'after_send', false])
+        // Where the answer is and how to go on. It is the last thing that a task nobody saw stop says, too.
+        const unseen = t(language).nextSteps.timed_out({ unsent: false, target, space: task.taskSpaceName, heldSlot: slotId })
+        assert.deepEqual(attention.next_steps, unseen.slice(-1))
+        assert.match(attention.next_steps[0], /result\.md/)
+        assert.match(attention.next_steps[0], /追问|follow up/)
+        assert.equal(unseen.length, 3)
+        assert.ok(unseen.slice(0, -1).every((step) => !/result\.md/.test(step)), unseen.join('\n'))
+
+        // The same in every place.
+        const plain = (await runQuietly(tc, ['status', '--task-id', id])).text
+        for (const step of unseen) assert.equal(plain.includes(step), step === unseen.at(-1), plain)
+        assert.deepEqual(JSON.parse(await bridge.call('status', { task_id: id })).attention, attention)
+        assert.deepEqual(toTaskView(bridge.task(id), undefined, language).attention, attention)
+
+        const taken = JSON.parse(await bridge.call('followup', { task_id: id, text: 'more', background: true }))
+        assert.deepEqual([taken.status, taken.slot_id, taken.attention], ['running', slotId, undefined])
+        assert.equal('slotHeld' in bridge.task(id), false)
+      })
+    })
+
+for (const language of LANGUAGES)
+  test(`a slot in use is waited for (${language})`, async (tc) => {
     await withStateSandbox(async (stateDir) => {
       const bridge = createBridge(stateDir, { language })
       bridge.gemini.stop = async () => true
       const task = await bridge.start('web')
       await timeOut(bridge, task)
-      assert.equal(bridge.slot('web-1').status, 'idle')
-      const { attention } = (await runJson(tc, 'status', '--task-id', task.id)) as Reply
-      const where = { target: 'web', space: 'gemini-bridge-web-1' } as const
-      assert.deepEqual(attention.next_steps, t(language).nextSteps.timed_out({ unsent: false, ...where }))
-      assert.deepEqual(commandsIn(attention.next_steps), [])
-
       await bridge.start('web')
       const refused = (await runJson(tc, 'followup', '--task-id', task.id, '--text', 'more')) as Reply
       assert.equal(refused.code, 'busy')
@@ -129,6 +160,20 @@ for (const language of LANGUAGES)
       assert.deepEqual(commandsIn(refused.attention.next_steps), [])
     })
   })
+
+test('a slot is not held for a task that was seen to stop, also if its process died before it gave the slot back', async () => {
+  await withStateSandbox(async (stateDir) => {
+    const bridge = createBridge(stateDir)
+    bridge.gemini.stop = async () => true
+    const task = await bridge.start('web')
+    const held = loadSlots(stateDir)
+    await timeOut(bridge, task)
+    saveSlots(held, stateDir)
+    await loseThePoller(bridge, task)
+    assert.equal(bridge.slot('web-1').status, 'idle')
+    assert.equal(toTaskView(bridge.task(task.id)).attention!.next_steps.length, 1)
+  })
+})
 
 for (const stopped of [true, false])
   test(`wait tells how stopping a task that ran out of time went: ${stopped ? 'it stopped' : 'nobody can tell'}`, async (tc) => {

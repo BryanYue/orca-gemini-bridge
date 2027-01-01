@@ -273,6 +273,8 @@ export interface StepsAbout {
   target?: TargetKind
   /** What ego lite calls the Space with the tab of a Web task. */
   space?: string | null
+  /** Gemini was seen to stop, so there is nothing to look for and no slot to release. */
+  stopped?: boolean
 }
 
 const releaseCommand = (slotId: string) => `\`orca-gemini-bridge slots --release ${slotId}\``
@@ -520,8 +522,8 @@ const ZH_STRINGS: UiStrings = {
         : '有，就在那边看结果；没有，过几分钟再到 Gemini 里找一次，还是没有才再发。网页版还没写完的对话，在别的标签页里可能看不到。',
       ...(heldSlot ? [`看完运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
     ],
-    timed_out: ({ heldSlot, target, space }) => [
-      target === 'web' ? WEB_ZH.stopIt(space) : '到 Gemini 里看那条对话停了没有，没停就手动停。',
+    timed_out: ({ stopped, heldSlot, target, space }) => [
+      ...(stopped ? [] : [target === 'web' ? WEB_ZH.stopIt(space) : '到 Gemini 里看那条对话停了没有，没停就手动停。']),
       ...(heldSlot ? [`然后运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
       '已有的内容在 result.md。要接着做就追问这个任务，不要重新派发。',
     ],
@@ -822,10 +824,14 @@ const EN_STRINGS: UiStrings = {
         : 'If you find it, read the result there. If not, look in Gemini again in a few minutes before you send it again: a Web chat that is still being written may not show in other tabs.',
       ...(heldSlot ? [`Then run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
     ],
-    timed_out: ({ heldSlot, target, space }) => [
-      target === 'web'
-        ? WEB_EN.stopIt(space)
-        : 'Check in Gemini whether the conversation has stopped, and stop it there if not.',
+    timed_out: ({ stopped, heldSlot, target, space }) => [
+      ...(stopped
+        ? []
+        : [
+            target === 'web'
+              ? WEB_EN.stopIt(space)
+              : 'Check in Gemini whether the conversation has stopped, and stop it there if not.',
+          ]),
       ...(heldSlot ? [`Then run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
       'What there is so far is in result.md. To go on, follow up on this task instead of dispatching it again.',
     ],

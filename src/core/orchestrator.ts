@@ -461,17 +461,19 @@ export class BridgeOrchestrator {
     egoServerName: string,
     describe: (stopped: boolean) => string,
   ): Promise<TaskRecord> {
-    let stopped = false
+    let seen: StopOutcome = false
     try {
-      stopped =
+      seen =
         task.target === 'app'
           ? await this.appDriver.stopTask(slot)
-          : (await this.webDriver.stopTask(slot, egoServerName, task.resultPath)) !== false
+          : await this.webDriver.stopTask(slot, egoServerName, task.resultPath)
     } catch {
-      stopped = false
+      seen = false
     }
+    const stopped = seen !== false
     const error = describe(stopped)
-    const outcome: Partial<TaskRecord> = stopped ? { error } : { error, slotHeld: true }
+    // What had not been sent yet may still go out.
+    const outcome: Partial<TaskRecord> = { error, ...(seen === 'not_sent' ? {} : { slotHeld: !seen }) }
     const ended = await withLock(
       'slots',
       () => {
@@ -1338,8 +1340,8 @@ export class BridgeOrchestrator {
           if (!currentTask || currentTask.status !== 'cancelled') {
             // It speaks of the round before, and this one may have gone out before it threw.
             delete prevTaskState.notSent
-            // On the Web this round may have used another slot, and then the one before still waits for the user.
-            if (slot.id === prevTaskState.slotId) delete prevTaskState.slotHeld
+            // On the Web this round may have used another slot, and then the one before may still wait for the user.
+            if (slot.id === prevTaskState.slotId || !prevTaskState.slotHeld) delete prevTaskState.slotHeld
             saveTask(prevTaskState, this.stateDir)
           }
           const slots = loadSlots(this.stateDir)

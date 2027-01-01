@@ -273,7 +273,7 @@ export function endLease(slot: SlotRecord, now: number, heldFor: string | null =
  */
 function endLostLease(slot: SlotRecord, task: TaskRecord | null, now: number, text: ReasonText): void {
   const finished = task?.status === 'done' || (task?.target === 'app' && checkResultDone(task.resultPath).done)
-  const stopped = task?.status === 'cancelled' && task.slotHeld === false
+  const stopped = task?.slotHeld === false
   const inTheWay = slot.target === 'web' || isPinnedAppSlotTitle(slot.convTitle)
   endLease(slot, now, inTheWay && !finished && !stopped ? text.stopUnconfirmed[slot.target] : null)
   // On the Web a later round may be in another slot, and it speaks of that one.

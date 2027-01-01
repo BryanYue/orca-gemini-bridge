@@ -118,7 +118,7 @@ export interface TaskRecord {
   /**
    * The current round ran out of time or was no longer followed, and its slot stays in `error` until the user
    * releases it. Absent in the records of earlier versions, and where the rest of the record says as much.
-   * false: the round was cancelled and Gemini was seen to stop, so nothing has to be held for it.
+   * false: the round was cancelled or ran out of time, and Gemini was seen to stop, so nothing has to be held for it.
    */
   slotHeld?: boolean
   workerPid: number | null
