@@ -52,6 +52,32 @@ test('parses real Gemini.app 1.159.5 Task mode AX tree fixture accurately', () =
   assert.ok(findSidebarConversationButton(nodes, 'API Pagination Notes'))
 })
 
+for (const { name, find, labels, titles } of [
+  {
+    name: 'Send',
+    find: findSendButton,
+    labels: ['提交', '发送', 'Submit', 'Send', 'Send message', '发送，⌘↩', 'Arrow up, Secondary Actions: send'],
+    titles: ['提交', '提交 周报模板', '发送，然后归档', 'Submit', 'Send the invoices'],
+  },
+  {
+    name: 'Stop',
+    find: findStopButton,
+    labels: ['停止回答', '停止', '停止生成', 'Stop', 'Stop generating', 'Stop response', 'Square, Secondary Actions: stop'],
+    titles: ['停止', '停止 定时任务', '停止回答', 'Stop', 'Stop the timer'],
+  },
+])
+  test(`${name} is found next to the input box of the real window, and never in its sidebar`, () => {
+    for (const title of titles) {
+      const tree = FIXTURE_TREE.replace('button Demo Task Alpha', `button ${title}`)
+      assert.ok(findSidebarConversationButton(parseTreeText(tree), title))
+      assert.equal(find(parseTreeText(tree)), null, title)
+      for (const label of labels) {
+        const shown = parseTreeText(tree.replace('\t\t\t85 button 附加\n', (line) => `${line}\t\t\t106 button ${label}\n`))
+        assert.equal(find(shown)?.index, 106, `${label}, with ${title} in the sidebar`)
+      }
+    }
+  })
+
 test('detects Chinese/English confirmation cards and enforces bound-slot isolation', async () => {
   const confirmTreeBound = [
     '0 standard window Gemini',

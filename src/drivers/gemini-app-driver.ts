@@ -118,23 +118,29 @@ export function isComposerEmpty(nodes: AxNode[], ta: AxNode): boolean {
   return true
 }
 
+/** Not in the sidebar: a conversation may be titled 提交 周报 or Stop the timer, and its row comes first in the tree. */
 export function findSendButton(nodes: AxNode[]): AxNode | null {
+  const sidebar = readSidebar(nodes)
   return (
     nodes.find(
       (n) =>
         n.role === 'button' &&
         !n.disabled &&
+        !sidebar?.includes(n) &&
         (SEND_LABELS.test(n.label) ||
           (n.secondaryActions !== null && /\bsend\b|发送/i.test(n.secondaryActions))),
     ) ?? null
   )
 }
 
+/** Not in the sidebar either. */
 export function findStopButton(nodes: AxNode[]): AxNode | null {
+  const sidebar = readSidebar(nodes)
   return (
     nodes.find(
       (n) =>
         n.role === 'button' &&
+        !sidebar?.includes(n) &&
         (STOP_LABELS.test(n.label) ||
           (n.secondaryActions !== null && /\bstop\b|停止/i.test(n.secondaryActions))),
     ) ?? null
@@ -180,12 +186,18 @@ function isSidebarAtTop(nodes: AxNode[]): boolean {
   return !position || Number(position.label) < 0.001
 }
 
+/** All there is in the sidebar, top to bottom. Null without a sidebar in the tree. */
+function readSidebar(nodes: AxNode[]): AxNode[] | null {
+  const start = nodes.findIndex((n) => (n.role === '列表' || n.role === 'list') && /边栏|sidebar/i.test(n.label))
+  if (start === -1) return null
+  const rest = nodes.slice(start + 1)
+  const end = rest.findIndex((n) => n.depth <= nodes[start].depth)
+  return end === -1 ? rest : rest.slice(0, end)
+}
+
 /** The buttons in the sidebar, top to bottom. Without a sidebar in the tree, all there are. */
 function listSidebarButtons(nodes: AxNode[]): AxNode[] {
-  const start = nodes.findIndex((n) => (n.role === '列表' || n.role === 'list') && /边栏|sidebar/i.test(n.label))
-  const rest = nodes.slice(start + 1)
-  const end = start === -1 ? -1 : rest.findIndex((n) => n.depth <= nodes[start].depth)
-  return (end === -1 ? rest : rest.slice(0, end)).filter((n) => n.role === 'button')
+  return (readSidebar(nodes) ?? nodes).filter((n) => n.role === 'button')
 }
 
 function readTitles(rows: AxNode[]): string[] {
