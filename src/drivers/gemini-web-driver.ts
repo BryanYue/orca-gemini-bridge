@@ -12,7 +12,7 @@ import {
   type ThinkingLevel,
   type WebMode,
 } from '../core/model-tier.ts'
-import type { SlotRecord } from '../core/types.ts'
+import type { SlotRecord, WebTab } from '../core/types.ts'
 import type { StopOutcome, WebDispatchInput, WebDispatchOutput, WebDriver, WebPollOutput } from './driver.ts'
 
 export interface EgoCommandResult {
@@ -27,7 +27,8 @@ export interface EgoCommandRunner {
   runScript(script: string, serverName: string, timeoutMs: number): Promise<EgoCommandResult>
 }
 
-export interface WebBaselineState {
+/** With the tab the round was sent from. */
+export interface WebBaselineState extends WebTab {
   prevCount: number
   prevLastText: string
   promptFirstLine?: string
@@ -79,6 +80,15 @@ function saveBaseline(resultPath: string, state: WebBaselineState): void {
   }
 }
 
+/** The tab a round is being sent from, as its script has left it there. */
+function loadStage(resultPath: string): WebTab | null {
+  try {
+    return JSON.parse(readFileSync(getStagePath(resultPath), 'utf8')) as WebTab
+  } catch {
+    return null
+  }
+}
+
 function loadBaseline(resultPath: string): WebBaselineState | null {
   try {
     const p = getBaselinePath(resultPath)
@@ -89,6 +99,8 @@ function loadBaseline(resultPath: string): WebBaselineState | null {
         prevCount: raw.prevCount,
         prevLastText: raw.prevLastText,
       }
+      if (typeof raw.pageLabel === 'string') state.pageLabel = raw.pageLabel
+      if (typeof raw.spaceId === 'number') state.spaceId = raw.spaceId
       if (typeof raw.promptFirstLine === 'string') state.promptFirstLine = raw.promptFirstLine
       if (typeof raw.promptLastLine === 'string') state.promptLastLine = raw.promptLastLine
       if (typeof raw.promptSnippet === 'string') state.promptSnippet = raw.promptSnippet
@@ -1922,6 +1934,8 @@ function buildTaskSpaceAcquireJs(createIfMissing: boolean): string {
 
 export function buildWebDispatchScript(params: {
   taskSpaceName: string
+  /** The tab the slot had last. */
+  tab?: WebTab
   prompt: string
   isFollowup: boolean
   webMode?: WebMode
@@ -1931,6 +1945,9 @@ export function buildWebDispatchScript(params: {
   convUrl?: string | null
   /** Absolute path of the file the script writes right before it can send. */
   stagePath: string
+  /** The stored task, and which round of it this is. A round that has ended by the time it would be sent is not. */
+  recordPath?: string
+  resultPath?: string
   marker?: string
   language?: BridgeLanguage
 }): string {
@@ -1947,6 +1964,8 @@ export function buildWebDispatchScript(params: {
 
   return `
 const NAME = ${JSON.stringify(params.taskSpaceName)};
+const PAGE_LABEL = ${JSON.stringify(params.tab?.pageLabel ?? 'p1')};
+const SPACE_ID = ${JSON.stringify(params.tab?.spaceId ?? null)};
 const PROMPT = ${JSON.stringify(params.prompt)};
 const PROMPT_ANCHOR = ${JSON.stringify(anchor)};
 const IS_FOLLOWUP = ${JSON.stringify(params.isFollowup)};
@@ -1957,7 +1976,10 @@ const THINKING_EN = ${JSON.stringify(thinkingLabels?.en ?? '')};
 const CONV_URL = ${JSON.stringify(params.convUrl ?? '')};
 const MARKER = ${JSON.stringify(marker)};
 const STAGE_PATH = ${JSON.stringify(params.stagePath)};
+const RECORD_PATH = ${JSON.stringify(params.recordPath ?? null)};
+const RESULT_PATH = ${JSON.stringify(params.resultPath ?? null)};
 const TEXT = ${JSON.stringify({
+    nothingSent: t(params.language ?? 'zh').nothingSent,
     stageFileFailed: text.webStageFileFailed('{cause}'),
     notSignedIn: text.webNotSignedIn,
     noInputBox: text.webNoInputBox,
@@ -1971,21 +1993,49 @@ const TEXT = ${JSON.stringify({
 
 // The only judge of whether anything was pressed: every failure below reports it as maybeSent.
 let sendStarted = false;
+// Which tab this is in. Whoever looks at the round later has to look there.
+let tab = {};
+// Whether the text of a round that was cancelled could not be taken out of the input box.
+let textLeft = false;
 
 function emit(obj) {
-  console.log(MARKER + JSON.stringify(obj));
+  console.log(MARKER + JSON.stringify({ ...obj, ...tab }));
+}
+
+// Whether the round is still to be sent. A cancel writes that down first and looks for the stage file after that.
+async function isWanted() {
+  if (!RECORD_PATH) return true;
+  const { readFileSync } = await import("node:fs");
+  try {
+    const { status, resultPath } = JSON.parse(readFileSync(RECORD_PATH, "utf8"));
+    return resultPath === RESULT_PATH && (status === "queued" || status === "running");
+  } catch {
+    return false;
+  }
 }
 
 // Must finish before any action that can send. No stage file, no send.
-async function markSending() {
-  if (sendStarted) return;
-  try {
-    const { writeFileSync } = await import("node:fs");
-    writeFileSync(STAGE_PATH, '{"stage":"sending"}\\n', { mode: 0o600 });
-  } catch (err) {
-    throw new Error(TEXT.stageFileFailed.replace("{cause}", () => String((err && err.code) || err)));
+async function markSending(page) {
+  const { rmSync, writeFileSync } = await import("node:fs");
+  const isFirst = !sendStarted;
+  if (isFirst) {
+    try {
+      writeFileSync(STAGE_PATH, JSON.stringify({ stage: "sending", ...tab }) + "\\n", { mode: 0o600 });
+    } catch (err) {
+      throw new Error(TEXT.stageFileFailed.replace("{cause}", () => String((err && err.code) || err)));
+    }
+    sendStarted = true;
   }
-  sendStarted = true;
+  if (await isWanted()) return;
+  if (isFirst) {
+    rmSync(STAGE_PATH);
+    sendStarted = false;
+  }
+  await clearComposer(page);
+  await new Promise((r) => setTimeout(r, 250));
+  textLeft = !(await clearComposer(page));
+  await cleanupMarkers(page);
+  throw new Error(TEXT.nothingSent);
 }
 
 function formatDiag(inspection, url) {
@@ -2142,6 +2192,52 @@ async function selectModelAndThinking(page, pickerInfo) {
   }
 }
 
+// Empties the input box. Says whether it was empty already, so a second call tells whether the first one helped.
+async function clearComposer(page) {
+  return await page.evaluate(() => {
+    const findDeep = (root) => {
+      const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
+      for (const el of list) {
+        if (el.getAttribute && el.getAttribute('data-gb-composer') === '1') return el;
+        if (el.shadowRoot) {
+          const hit = findDeep(el.shadowRoot);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
+    const el = findDeep(document);
+    if (!el) return false;
+    const wasEmpty = !String(typeof el.value === 'string' ? el.value : el.innerText || el.textContent || '').trim();
+    if (typeof el.focus === 'function') el.focus();
+    const tag = el.tagName ? el.tagName.toUpperCase() : '';
+    if (tag === 'TEXTAREA' || tag === 'INPUT') {
+      el.value = '';
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      return wasEmpty;
+    }
+    try {
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (sel && document.createRange) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      if (document.execCommand) {
+        document.execCommand('delete', false);
+      }
+    } catch (err) {
+      // ignore selection errors
+    }
+    if (String(el.innerText || el.textContent || '').trim()) {
+      el.textContent = '';
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    }
+    return wasEmpty;
+  }).catch(() => false);
+}
+
 async function fillComposer(page, text, inShadow, anchorSnip) {
   const verify = async () => await page.evaluate((snip) => {
     const findDeep = (root) => {
@@ -2164,46 +2260,7 @@ async function fillComposer(page, text, inShadow, anchorSnip) {
   }, anchorSnip).catch(() => ({ ok: false, text: '' }));
 
   // Clear any persisted draft before inserting the new prompt.
-  await page.evaluate(() => {
-    const findDeep = (root) => {
-      const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
-      for (const el of list) {
-        if (el.getAttribute && el.getAttribute('data-gb-composer') === '1') return el;
-        if (el.shadowRoot) {
-          const hit = findDeep(el.shadowRoot);
-          if (hit) return hit;
-        }
-      }
-      return null;
-    };
-    const el = findDeep(document);
-    if (!el) return;
-    if (typeof el.focus === 'function') el.focus();
-    const tag = el.tagName ? el.tagName.toUpperCase() : '';
-    if (tag === 'TEXTAREA' || tag === 'INPUT') {
-      el.value = '';
-      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-      return;
-    }
-    try {
-      const sel = window.getSelection ? window.getSelection() : null;
-      if (sel && document.createRange) {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-      if (document.execCommand) {
-        document.execCommand('delete', false);
-      }
-    } catch (err) {
-      // ignore selection errors
-    }
-    if (String(el.innerText || el.textContent || '').trim()) {
-      el.textContent = '';
-      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-    }
-  }).catch(() => {});
+  await clearComposer(page);
 
   let filled = false;
   if (!inShadow) {
@@ -2310,7 +2367,12 @@ try {
   const entry = spaces.find((s) => s.name === NAME);
   const task = ${buildTaskSpaceAcquireJs(true)};
 
-  const page = task.page("p1");
+  // A new Space comes with p1. In one that was there before, the tab of the slot may have been closed, or another Space
+  // of this name may have been made since, where the label may be that of a tab of the user. Then this gets a new tab.
+  const isSameSpace = entry && (SPACE_ID === null || SPACE_ID === task.spaceId);
+  const isOpen = isSameSpace && (await task.pages()).some((one) => one.label === PAGE_LABEL);
+  const page = !entry ? task.page("p1") : isOpen ? task.page(PAGE_LABEL) : await task.newPage();
+  tab = { pageLabel: page.label, spaceId: task.spaceId };
   const curUrl = await page.evaluate(() => location.href).catch(() => "");
   if (IS_FOLLOWUP) {
     if (CONV_URL && curUrl !== CONV_URL && CONV_URL.startsWith("https://gemini.google.com/app/")) {
@@ -2373,6 +2435,7 @@ try {
         prevBlockSignatures: [],
       }));
 
+      if (!(await isWanted())) throw new Error(TEXT.nothingSent);
       const filled = await fillComposer(page, PROMPT, Boolean(inspection.composerInShadow), PROMPT_ANCHOR.promptSnippet);
       if (!filled) {
         await cleanupMarkers(page);
@@ -2386,7 +2449,7 @@ try {
 
         let clicked = false;
         if (inspection.sendFound) {
-          await markSending();
+          await markSending(page);
           clicked = await clickMarked(page, 'data-gb-send', inspection.sendInShadow);
         }
 
@@ -2430,7 +2493,7 @@ try {
               const el = findDeep(document);
               if (el && typeof el.focus === 'function') el.focus();
             }).catch(() => {});
-            await markSending();
+            await markSending(page);
             enterPressed = await page.keyboard?.press?.("Enter").then(() => true).catch(() => false);
           }
           for (let j = 0; j < 4; j++) {
@@ -2483,7 +2546,7 @@ try {
     }
   }
 } catch (err) {
-  emit({ ok: false, maybeSent: sendStarted, error: err instanceof Error ? err.message : String(err) });
+  emit({ ok: false, maybeSent: sendStarted, textLeft, error: err instanceof Error ? err.message : String(err) });
 }
 `.trim()
 }
@@ -2492,6 +2555,7 @@ export function buildWebPollScript(
   taskSpaceName: string,
   marker = RESULT_MARKER,
   baseline?: WebBaselineState | null,
+  tab: WebTab = baseline ?? {},
 ): string {
   return `
 const NAME = ${JSON.stringify(taskSpaceName)};
@@ -2509,7 +2573,7 @@ try {
     emit({ reachable: false, busy: false, done: false, spaceMissing: true });
   } else {
     const task = ${buildTaskSpaceAcquireJs(false)};
-    const page = task.page("p1");
+    const page = task.page(${JSON.stringify(tab.pageLabel ?? 'p1')});
     const url = await page.evaluate(() => location.href);
     if (url.includes("accounts.google.com")) {
       emit({ reachable: true, busy: false, done: false, needsLogin: true });
@@ -2547,29 +2611,35 @@ try {
 
 /** How long a stop script looks. In Task mode Gemini was seen to go on for up to 6 seconds after it was told to stop. */
 const WEB_STOP_MS = 15_000
+/** How much of that a cancel may spend on a dispatch that has yet to say that it did not send. */
+const UNSENT_WAIT_MS = 10_000
 
 /**
  * Says `stopped` only if Gemini was seen to stop: it is not busy, and its conversation can be read. The page is never
- * left, because that stops nothing and takes the Stop button away from the user.
+ * left, because that stops nothing and takes the Stop button away from the user. In another Space of the same name there
+ * is nothing to stop but the tasks that came after.
  */
 export function buildWebStopScript(
   taskSpaceName: string,
   marker = RESULT_MARKER,
   baseline?: WebBaselineState | null,
+  tab: WebTab = baseline ?? {},
+  limitMs = WEB_STOP_MS,
 ): string {
   return `
 const NAME = ${JSON.stringify(taskSpaceName)};
+const SPACE_ID = ${JSON.stringify(tab.spaceId ?? null)};
 const MARKER = ${JSON.stringify(marker)};
 const BASELINE = ${JSON.stringify(baseline ?? null)};
 try {
   const spaces = await listTaskSpaces();
-  const entry = spaces.find((s) => s.name === NAME);
+  const entry = spaces.find((s) => s.name === NAME && (SPACE_ID === null || s.id === SPACE_ID));
   if (!entry) {
     console.log(MARKER + JSON.stringify({ stopped: false, spaceMissing: true }));
   } else {
     const task = ${buildTaskSpaceAcquireJs(false)};
-    const page = task.page("p1");
-    const until = Date.now() + ${WEB_STOP_MS};
+    const page = task.page(${JSON.stringify(tab.pageLabel ?? 'p1')});
+    const until = Date.now() + ${limitMs};
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
     // Says what the page shows. Either presses Stop, if it is there, or answers the dialog that Stop has opened.
@@ -2638,10 +2708,17 @@ export class GeminiWebDriver implements WebDriver {
   private readonly lastSeenText = new Map<string, { text: string; stableCount: number }>()
   private readonly unreachableStreaks = new Map<string, number>()
 
+  private readonly sleep: (ms: number) => Promise<void>
+
   /** `language` is asked each time there is something to say, so a change of the setting counts at once. */
-  constructor(options?: { runner?: EgoCommandRunner; language?: () => BridgeLanguage }) {
+  constructor(options?: {
+    runner?: EgoCommandRunner
+    sleep?: (ms: number) => Promise<void>
+    language?: () => BridgeLanguage
+  }) {
     this.language = options?.language ?? (() => 'zh')
     this.runner = options?.runner ?? new DefaultEgoRunner(this.language)
+    this.sleep = options?.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
   }
 
   private get text(): ReasonText {
@@ -2656,6 +2733,7 @@ export class GeminiWebDriver implements WebDriver {
     rmSync(stagePath, { force: true })
     const script = buildWebDispatchScript({
       taskSpaceName: spaceName,
+      tab: input.slot,
       prompt: input.prompt,
       isFollowup: input.isFollowup,
       webMode: input.webMode ?? 'chat',
@@ -2664,25 +2742,36 @@ export class GeminiWebDriver implements WebDriver {
       modelMenuKeywords: input.modelMenuKeywords ?? null,
       convUrl: input.slot.convId,
       stagePath,
+      recordPath: input.recordPath,
+      resultPath: input.resultPath,
       language: this.language(),
     })
     const res = await this.runner.runScript(script, input.egoServerName, Math.min(60000, input.timeoutSec * 1000))
     // Only a file: that is what the script writes there.
     const sendStarted = statSync(stagePath, { throwIfNoEntry: false })?.isFile() ?? false
+    const stage = loadStage(input.resultPath)
     try {
       rmSync(stagePath, { force: true })
     } catch {
       // the next dispatch on this path clears it
     }
     const parsed = parseEgoFromStreams<
-      WebDispatchOutput & { prevCount?: number; prevLastText?: string; prevBlockSignatures?: string[] }
+      Omit<WebDispatchOutput, 'textLeft'> & {
+        textLeft?: boolean
+        prevCount?: number
+        prevLastText?: string
+        prevBlockSignatures?: string[]
+      }
     >(res.stdout, res.stderr)
+    const { pageLabel, spaceId } = parsed ?? stage ?? {}
     // Either one is enough to doubt it, and it takes both to rule it out.
     const maybeSent = !parsed?.ok && (sendStarted || Boolean(parsed?.maybeSent))
     // Also for a send nobody saw: to stop it, the question has to be told from the reply.
     if (parsed?.ok || maybeSent) {
       const anchor = makePromptAnchor(input.prompt)
       saveBaseline(input.resultPath, {
+        pageLabel,
+        spaceId,
         prevCount: typeof parsed?.prevCount === 'number' ? parsed.prevCount : 0,
         prevLastText: typeof parsed?.prevLastText === 'string' ? parsed.prevLastText : '',
         promptFirstLine: anchor.promptFirstLine,
@@ -2701,12 +2790,15 @@ export class GeminiWebDriver implements WebDriver {
       return {
         ok: parsed.ok,
         taskSpaceName: parsed.taskSpaceName,
+        pageLabel,
+        spaceId,
         convUrl: parsed.convUrl,
         appliedModeLabel: cleanAppliedModeLabel(parsed.appliedModeLabel),
         responseText: parsed.responseText,
         done: parsed.done,
         maybeSent,
         notSent: !parsed.ok && !sendStarted && parsed.maybeSent === false,
+        textLeft: parsed.textLeft ? this.text.textLeft.web : undefined,
         error: parsed.error,
         needsLogin: parsed.needsLogin,
       }
@@ -2715,6 +2807,8 @@ export class GeminiWebDriver implements WebDriver {
     // that file nothing is proven either: the script may still be running when it is looked for.
     return {
       ok: false,
+      pageLabel,
+      spaceId,
       maybeSent,
       notSent: res.started === false,
       error: res.stderr.trim() || res.stdout.trim() || this.text.webUnreadableReply,
@@ -2724,7 +2818,7 @@ export class GeminiWebDriver implements WebDriver {
   async poll(slot: SlotRecord, resultPath: string, egoServerName: string): Promise<WebPollOutput> {
     const spaceName = slot.taskSpaceName || `gemini-bridge-web-${slot.index}`
     const baseline = loadBaseline(resultPath)
-    const script = buildWebPollScript(spaceName, RESULT_MARKER, baseline)
+    const script = buildWebPollScript(spaceName, RESULT_MARKER, baseline, baseline ?? slot)
     const res = await this.runner.runScript(script, egoServerName, 25000)
     const parsed = parseEgoFromStreams<{
       reachable: boolean
@@ -2895,11 +2989,31 @@ export class GeminiWebDriver implements WebDriver {
     }
   }
 
-  async stopTask(slot: SlotRecord, egoServerName: string, resultPath: string): Promise<StopOutcome> {
+  async stopTask(
+    slot: SlotRecord,
+    egoServerName: string,
+    resultPath: string,
+    isUnsent?: () => boolean,
+  ): Promise<StopOutcome> {
     const spaceName = slot.taskSpaceName || `gemini-bridge-web-${slot.index}`
+    let left = WEB_STOP_MS
+    if (isUnsent && !existsSync(getStagePath(resultPath))) {
+      // The script that would send it looks for the cancel first, and then the dispatch says that it did not send.
+      while (!isUnsent() && !existsSync(getBaselinePath(resultPath)) && left > WEB_STOP_MS - UNSENT_WAIT_MS) {
+        await this.sleep(250)
+        left -= 250
+      }
+    }
+    if (isUnsent?.()) return 'not_sent'
     const baseline = loadBaseline(resultPath)
-    const script = buildWebStopScript(spaceName, RESULT_MARKER, baseline)
-    const res = await this.runner.runScript(script, egoServerName, WEB_STOP_MS + 5000)
+    const script = buildWebStopScript(
+      spaceName,
+      RESULT_MARKER,
+      baseline,
+      baseline ?? loadStage(resultPath) ?? slot,
+      left,
+    )
+    const res = await this.runner.runScript(script, egoServerName, left + 5000)
     const parsed = parseEgoFromStreams<{ stopped?: boolean; pressed?: boolean; spaceMissing?: boolean }>(
       res.stdout,
       res.stderr,

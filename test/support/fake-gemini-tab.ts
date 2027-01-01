@@ -46,7 +46,7 @@ type Words = { nodeType: 3; nodeValue: string; textContent: string }
 type Child = El | Words
 
 /** As much of a DOM element as the scripts use. */
-class El {
+export class El {
   readonly nodeType = 1
   readonly tagName: string
   readonly style = {}
@@ -81,8 +81,15 @@ class El {
   get textContent(): string {
     return this.childNodes.map((child) => child.textContent).join('')
   }
+  set textContent(words: string) {
+    this.childNodes = []
+    if (words) this.append(words)
+  }
   get innerText() {
     return this.textContent
+  }
+  dispatchEvent() {
+    return true
   }
   getRootNode() {
     return {}

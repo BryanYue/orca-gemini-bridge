@@ -132,8 +132,9 @@ test('a task may be sent again only where it is certain that Gemini got nothing'
                 for (const [error, notSent] of errors.flatMap((error) => [[error], [error, true]] as [string | null, true?][])) {
                   const attention = attentionOf(record({ status, reason, target, startedAt, followups, error, notSent }), stateDir)
                   const label = JSON.stringify([status, reason, target, startedAt, followups.length, error, notSent])
+                  // The error of a cancelled task that was not sent is about its text in the input box.
                   const expected =
-                    status === 'failed' || status === 'needs_approval' || (status === 'cancelled' && error !== null)
+                    status === 'failed' || status === 'needs_approval' || (status === 'cancelled' && error !== null && !notSent)
                   assert.equal(attention !== undefined, expected, label)
                   if (!attention) continue
                   assert.deepEqual(Object.keys(attention), ['code', 'phase', 'retry_safe', 'next_steps'], label)

@@ -4,6 +4,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.1] - Unreleased
+
+### Fixed
+
+- When a task ran out of time and Gemini was seen to stop, the next steps no longer ask you to check whether it has stopped, to stop it, or to release the slot. They only say where the answer so far is and how to go on. If the stop could not be confirmed, they are the same as before.
+- The notification for a task that ran out of time now waits until it is known whether Gemini has stopped, and says so. If the stop could not be confirmed, it says that the slot waits for you to release it. If you ask for the status before that, it says that the bridge is still checking.
+- A Web slot works again after you close the bridge's tab in ego lite. If other tabs kept the Space open, every later task in that slot used to fail. Now the next task or follow-up opens a new tab there. Your own tabs are left alone.
+- A task that you cancel before Send was pressed is not sent any more, on the Web and in Gemini.app. It used to go out, and was stopped after that. Its text is removed from the input box, its slot is free, and the cancel says that nothing reached Gemini, in `message` with `--json` and over MCP. If the text could not be removed, it says so.
+
 ## [0.3.0] - 2027-01-01
 
 ### Upgrade notes
@@ -135,7 +144,8 @@ This is the first release published to npm. It contains everything since 0.1.3. 
 - Releasing a slot is refused while its task is active.
 - Symlinks in the App handoff folder are refused.
 
-[Unreleased]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.1.2...v0.1.3

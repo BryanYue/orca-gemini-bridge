@@ -111,14 +111,16 @@ export interface TaskRecord {
   reason: string | null
   maybeSent: boolean
   /**
-   * Web tasks: the current round failed and it is certain that nothing was pressed. Absent when that is not
-   * certain, and in the records of earlier versions, which could not tell.
+   * The current round was cancelled, or is one of a Web task and failed, and it is certain that nothing was pressed.
+   * Absent when that is not certain, and in the records of earlier versions, which could not tell. A cancelled round
+   * then only has an `error` if its text could not be taken out of the input box.
    */
   notSent?: true
   /**
    * The current round ran out of time or was no longer followed, and its slot stays in `error` until the user
    * releases it. Absent in the records of earlier versions, and where the rest of the record says as much.
-   * false: the round was cancelled and Gemini was seen to stop, so nothing has to be held for it.
+   * false: the round was cancelled or ran out of time, and Gemini was seen to stop or got nothing, so nothing has to be
+   * held for it.
    */
   slotHeld?: boolean
   workerPid: number | null
@@ -134,7 +136,18 @@ export interface TaskRecord {
   workspace?: { before: string; changed: boolean | null }
 }
 
-export interface SlotRecord {
+/**
+ * A tab of the bridge in ego lite: its label, and the Space the label counts in. In a Space that was closed and made
+ * anew, labels start from p1 again, and the same one may be a tab of the user. Earlier versions always used p1 and kept
+ * neither.
+ */
+export interface WebTab {
+  pageLabel?: string
+  spaceId?: number
+}
+
+/** Of a Web slot it also says which tab was used last. That is for the bridge itself: see `publicSlot`. */
+export interface SlotRecord extends WebTab {
   id: string
   target: TargetKind
   index: number
