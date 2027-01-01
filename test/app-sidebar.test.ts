@@ -119,7 +119,7 @@ test('a new task after one that was stopped finds 库 at the top of the sidebar,
     app.topRow = app.lastTopRow
     app.log.length = 0
     assert.equal((await env.start()).status, 'running')
-    assert.deepEqual(app.log, ['new-chat', 'scroll:to 0', 'write:new-chat', 'library', 'new-chat', 'write:new-chat', 'send:new-2'])
+    assert.deepEqual(app.log, ['new-chat', 'scroll:to 0', 'library', 'new-chat', 'write:new-chat', 'write:new-chat', 'send:new-2'])
   } finally {
     env.cleanup()
   }

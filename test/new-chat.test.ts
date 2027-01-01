@@ -4,13 +4,13 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import type { BridgeLanguage } from '../src/core/i18n.ts'
 import { reasonText } from '../src/core/reasons.ts'
-import type { FakeConversation } from './support/fake-gemini-app.ts'
+import type { FakeConversation, FakeGeminiApp } from './support/fake-gemini-app.ts'
 import { withOutside, type Outside } from './support/outside.ts'
 
 const MINE: FakeConversation = { name: 'mine', title: 'Holiday plans', sent: ['where to go in May'], reply: 'South.', state: 'idle' }
 
-/** What is done to send a second task right after a first was stopped. */
-const LEFT = ['new-chat', 'write:new-chat', 'library', 'new-chat', 'write:new-chat', 'send:new-2']
+/** What is done to send a second task right after a first was stopped. The text of that is taken out last. */
+const LEFT = ['new-chat', 'library', 'new-chat', 'write:new-chat', 'write:new-chat', 'send:new-2']
 
 const dispatch = ({ cli, projectDir }: Outside, t: TestContext, text: string) =>
   cli(t, 'dispatch', '--target', 'app', '--dir', projectDir, '--brief-text', text, '--background')
@@ -41,7 +41,7 @@ test('a task that comes right after another was stopped gets a conversation of i
     const second = await dispatch(world, t, 'the second')
     assert.deepEqual([second.status, second.error], ['running', undefined])
     assert.deepEqual(tasksIn(world), { 'new-2': [second.task_id], 'new-1': [first], mine: MINE.sent })
-    // It took the text of the first out and went there without a look at any other conversation.
+    // It went there without a look at any other conversation.
     assert.deepEqual(app.log, LEFT)
   })
 })
@@ -74,7 +74,8 @@ for (const title of ['提交 周报模板', 'Send the invoices', '任务', 'Task
       const { task_id: id, status, error } = await dispatch(world, t, 'the task')
       assert.deepEqual([status, error], ['running', undefined])
       assert.deepEqual(tasksIn(world), { 'new-1': [id], mine: MINE.sent })
-      assert.deepEqual(app.log, ['new-chat', 'write:new-chat', 'send:new-1'])
+      // The window was at an empty new chat already.
+      assert.deepEqual(app.log, ['write:new-chat', 'send:new-1'])
     })
   })
 
@@ -119,14 +120,52 @@ for (const language of ['zh', 'en'] as BridgeLanguage[])
     })
   })
 
-test('an empty input box is no proof of a new chat: if Library does not open, nothing is sent', async (t) => {
+// An empty input box would pass for a new chat at the next try, and that would be sent into the conversation of the first.
+for (const [what, goesWrong, log, error] of [
+  ['Library does not open', (app) => void (app.library = 'stuck'), ['new-chat', 'library'], 'appTextInTheWay'],
+  ['New chat does not open after Library', (app, { click }) => {
+    app.click = async (...args) => (app.log.at(-1) === 'library' ? { ok: true } : click.apply(app, args))
+  }, ['new-chat', 'library'], 'appNewChatFailed'],
+  ['the text cannot be taken out', (app, { setValue }) => {
+    app.setValue = async (...args) => (args[2] ? setValue.apply(app, args) : { ok: true })
+  }, ['new-chat', 'library', 'new-chat'], 'appTextInTheWay'],
+  ['the text cannot be taken out, and only the Send button goes', (app, { setValue, render }) => {
+    let isGone = false
+    app.setValue = async (...args) => (args[2] ? setValue.apply(app, args) : { ok: (isGone = true) })
+    app.render = () => (isGone ? render.call(app).replace(/^.*button 提交$/m, '') : render.call(app))
+  }, ['new-chat', 'library', 'new-chat'], 'appTextInTheWay'],
+] as Array<[string, (app: FakeGeminiApp, real: Pick<FakeGeminiApp, 'click' | 'setValue' | 'render'>) => void, string[], 'appTextInTheWay' | 'appNewChatFailed']>)
+  test(`a try that fails on its way to a new chat keeps the text, so that the next one knows as well (${what})`, async (t) => {
+    await withOutside({}, async (world) => {
+      const { app } = world
+      const first = await stopOne(world, t)
+      const left = app.draft
+      const { click, setValue, render } = app
+      goesWrong(app, { click, setValue, render })
+      const second = await dispatch(world, t, 'the second')
+      assert.deepEqual([second.status, second.error, second.attention.code], ['failed', reasonText('zh')[error], 'not_sent'])
+      assert.deepEqual([tasksIn(world), app.log, app.draft], [{ 'new-1': [first] }, log, left])
+
+      Object.assign(app, { library: 'opens', click, setValue, render })
+      const again = await dispatch(world, t, 'the second once more')
+      assert.deepEqual(tasksIn(world), { 'new-2': [again.task_id], 'new-1': [first] })
+    })
+  })
+
+test('a text of the user that is in the input box after the way over Library is not taken out', async (t) => {
   await withOutside({}, async (world) => {
     const { app } = world
     const first = await stopOne(world, t)
-    app.library = 'stuck'
+    const { click } = app
+    app.click = async (...args) => {
+      const wasInLibrary = app.log.at(-1) === 'library'
+      const done = await click.apply(app, args)
+      if (wasInLibrary) app.draft = 'where to go in May'
+      return done
+    }
     const reply = await dispatch(world, t, 'the second')
-    assert.deepEqual([tasksIn(world), app.log, app.draft], [{ 'new-1': [first] }, ['new-chat', 'write:new-chat', 'library'], ''])
-    assert.deepEqual([reply.status, reply.error, reply.attention.code], ['failed', reasonText('zh').appNewChatFailed, 'not_sent'])
+    assert.deepEqual([reply.status, reply.error, reply.attention.code], ['failed', reasonText('zh').appTextInTheWay, 'not_sent'])
+    assert.deepEqual([tasksIn(world), app.draft], [{ 'new-1': [first] }, 'where to go in May'])
   })
 })
 

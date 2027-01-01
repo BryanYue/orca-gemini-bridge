@@ -832,23 +832,24 @@ export class GeminiAppDriver implements AppDriver {
   }
 
   /**
-   * Takes the message of a stopped task out of the input box and goes to a new chat over Library, whose row is above all
-   * conversations. Without that row the message stays: nothing else tells that the window still belongs to the task.
+   * Goes to a new chat over Library, whose row is above all conversations, and takes the message of the stopped task out
+   * of the input box there. That comes last: nothing but the message tells that the window may still belong to the task,
+   * and if something fails on the way, the next try has to know it as well.
    */
   private async leaveStoppedTask(nodes: AxNode[]): Promise<WindowRead> {
-    const findLibrary = (all: AxNode[]) => readSidebar(all)?.find((n) => n.role === 'button' && LIBRARY_LABELS.test(n.label))
     let snap = await this.startOfSidebar(nodes)
-    if (!snap.ok || !findLibrary(snap.nodes)) return snap
-    await this.clearComposer(snap.nodes)
-    snap = await this.ensureSnapshot()
-    const library = findLibrary(snap.nodes)
-    if (library) await this.computer.click(APP_NAME, library.index)
+    const library = readSidebar(snap.nodes)?.find((n) => n.role === 'button' && LIBRARY_LABELS.test(n.label))
+    if (!snap.ok || !library) return snap
+    await this.computer.click(APP_NAME, library.index)
     await this.sleep(400)
     snap = await this.ensureSnapshot()
     const newChat = findNewChatButton(snap.nodes)
-    // An empty box looks like a new chat by now, so what counts is that the window has been elsewhere.
     if (!snap.ok || !newChat || newChat.selected) return { ...snap, ok: false, error: snap.error ?? this.explainNoNewChat(snap.nodes) }
-    return this.openNewChat(newChat)
+    snap = await this.openNewChat(newChat)
+    if (!snap.ok || !this.holdsOwnMessage(snap.nodes)) return snap
+    const isCleared = await this.clearComposer(snap.nodes)
+    snap = await this.ensureSnapshot()
+    return isCleared || !snap.ok ? snap : { ...snap, ok: false, error: this.explainNoNewChat(snap.nodes) }
   }
 
   /** For the user, when the window is not at a new chat. A text in the input box would be there again after a detour. */
@@ -891,7 +892,7 @@ export class GeminiAppDriver implements AppDriver {
             error: this.text.appNoNewChatButton,
           }
         }
-        snap = await this.openNewChat(newChatBtn)
+        if (!isNewChat(snap.nodes)) snap = await this.openNewChat(newChatBtn)
         // After a task was stopped within seconds that changes nothing. The button is selected already, the message is in
         // the input box again, and what is sent next may join that task.
         if (snap.ok && !isNewChat(snap.nodes) && this.holdsOwnMessage(snap.nodes)) {

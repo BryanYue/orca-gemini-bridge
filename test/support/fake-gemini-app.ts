@@ -37,8 +37,8 @@ const AT_TOP = '1.1894533877453011e-07'
  *   like a new chat, 发起新对话 is selected, and yet what is sent next may go into that conversation. Here it always does;
  * - pressing 发起新对话 while it is selected changes nothing, and the text stays in the input box;
  * - that text is there again after a visit to 库, unless it was taken out before.
- * One thing was not seen, because it takes luck to get there: that after such a visit without the text, what is sent
- * next goes into a conversation of its own even if the stopped one had got its own by then.
+ * One thing was not seen, because it takes luck to get there: that after such a visit what is sent next goes into a
+ * conversation of its own even if the stopped one had got its own by then.
  */
 export class FakeGeminiApp implements OrcaComputerRunner {
   /** Newest first, like the sidebar. */
@@ -148,7 +148,8 @@ export class FakeGeminiApp implements OrcaComputerRunner {
         row('button 库', () => {
           this.log.push('library')
           if (this.library === 'stuck') return
-          if (open || !this.draft) this.show(null)
+          if (open) this.show(null)
+          this.behind = null
           this.inLibrary = true
         })
       }
