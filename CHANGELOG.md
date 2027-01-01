@@ -4,6 +4,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.2] - Unreleased
+
+### Fixed
+
+- A Web task is sent as soon as the Gemini page can be used. It used to wait for the whole page to load, and failed after 15 seconds if something on the page never came. If the page does not open at all, the error now says so in plain words.
+- A Web task in which Gemini leaves the work to sub-agents is done when the report is written. It used to end minutes earlier, with only the opening words in `result.md`. While only the sub-agents are at work, Gemini shows no Stop button. If you cancel then, the bridge now says that it could not confirm the stop, and keeps the slot until you release it.
+- On a Gemini page that the bridge cannot make sense of, a Web task now goes on until its time runs out. It used to count as done once the same text was read three times, even if that was half an answer. What was read is in `result.md` either way.
+- After you stop a Gemini.app task, the next one is no longer sent from the chat that the stopped one has left behind. It could end up in the same conversation. If the bridge cannot get to a new chat, it sends nothing and tells you what to do. A draft of your own in the input box is not touched.
+- The titles in the sidebar of Gemini.app are no longer taken for buttons. With a conversation whose title began with “Send”, or was just “Task”, no new task could be sent. With one that began with “Stop”, a cancel opened that conversation and the task ran on.
+
 ## [0.3.1] - 2027-01-01
 
 ### Upgrade notes
@@ -149,7 +159,8 @@ This is the first release published to npm. It contains everything since 0.1.3. 
 - Releasing a slot is refused while its task is active.
 - Symlinks in the App handoff folder are refused.
 
-[Unreleased]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/BryanYue/orca-gemini-bridge/compare/v0.1.3...v0.2.0
