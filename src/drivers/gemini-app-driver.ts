@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { buildAppInitialPrompt } from '../core/handoff.ts'
 import type { BridgeLanguage } from '../core/i18n.ts'
 import { withLock } from '../core/lock.ts'
 import { evaluateConfirmationPolicy } from '../core/orchestrator.ts'
 import { reasonText, type ReasonText } from '../core/reasons.ts'
-import { isPinnedAppSlotTitle, loadTasks } from '../core/store.ts'
+import { isPinnedAppSlotTitle, loadTask, loadTasks } from '../core/store.ts'
 import type { PermissionLevel, SlotRecord } from '../core/types.ts'
 import type {
   AppDispatchInput,
@@ -48,6 +49,7 @@ const SEND_LABELS = /^(?:发送|Send|提交|Submit)(?:[，,\s].*)?$/i
 const STOP_LABELS = /^(?:停止|停止回答|停止生成|Stop|Stop generating)(?:[，,\s].*)?$/i
 const TASK_MODE_LABELS = /^(?:任务|Task)$/i
 const NEW_CHAT_LABELS = /^(?:发起新对话|New chat)$/i
+const LIBRARY_LABELS = /^(?:库|Library)$/i
 const SIDEBAR_TOGGLE_LABELS = /^(?:打开\/关闭边栏|Toggle sidebar|Show sidebar)$/i
 const WAITING_MARK = /[，,]\s*(?:需要注意|Needs attention)$/i
 /** Rows of conversations with something to stop. 准备就绪 is left out: opening those would mark them as read. */
@@ -257,6 +259,11 @@ export function extractWindowConversationTitle(nodes: AxNode[]): string | null {
   if (!match || !match[1]) return null
   const cleaned = normalizeSidebarTitle(match[1])
   return isPlaceholderChatTitle(cleaned) ? null : cleaned
+}
+
+/** With nothing in the input box there is no Send button. */
+function isNewChat(nodes: AxNode[]): boolean {
+  return Boolean(findNewChatButton(nodes)?.selected) && !findSendButton(nodes)
 }
 
 /** Sent messages are headings, and a conversation shows all of them at once when it has loaded. */
@@ -813,6 +820,47 @@ export class GeminiAppDriver implements AppDriver {
     return after.ok && composer !== null && isComposerEmpty(after.nodes, composer)
   }
 
+  /** What the click returns is not used, only what the window shows. */
+  private async openNewChat(button: AxNode): Promise<WindowRead> {
+    await this.computer.click(APP_NAME, button.index)
+    let snap: WindowRead = { ok: true, nodes: [] }
+    for (let wait = 0; wait < 5 && snap.ok && !isNewChat(snap.nodes); wait++) {
+      await this.sleep(400)
+      snap = await this.ensureSnapshot()
+    }
+    return snap
+  }
+
+  /**
+   * Takes the message of a stopped task out of the input box and goes to a new chat over Library, whose row is above all
+   * conversations. Without that row the message stays: nothing else tells that the window still belongs to the task.
+   */
+  private async leaveStoppedTask(nodes: AxNode[]): Promise<WindowRead> {
+    const findLibrary = (all: AxNode[]) => readSidebar(all)?.find((n) => n.role === 'button' && LIBRARY_LABELS.test(n.label))
+    let snap = await this.startOfSidebar(nodes)
+    if (!snap.ok || !findLibrary(snap.nodes)) return snap
+    await this.clearComposer(snap.nodes)
+    snap = await this.ensureSnapshot()
+    const library = findLibrary(snap.nodes)
+    if (library) await this.computer.click(APP_NAME, library.index)
+    await this.sleep(400)
+    snap = await this.ensureSnapshot()
+    const newChat = findNewChatButton(snap.nodes)
+    // An empty box looks like a new chat by now, so what counts is that the window has been elsewhere.
+    if (!snap.ok || !newChat || newChat.selected) return { ...snap, ok: false, error: snap.error ?? this.text.appNewChatFailed }
+    return this.openNewChat(newChat)
+  }
+
+  /** Whether the input box holds, word for word, what the bridge wrote for a task. Anything else may be the user's. */
+  private holdsOwnMessage(nodes: AxNode[]): boolean {
+    const box = findComposerTextArea(nodes)
+    const text = nodes.find((n) => n.index === box?.parentIndex)?.value ?? ''
+    const id = text.match(/\.gemini-bridge\/([\w-]+)\/brief\.md/)?.[1]
+    const task = id ? loadTask(id, this.stateDir) : null
+    if (!task?.projectDir) return false
+    return text === buildAppInitialPrompt(task.projectDir, task.mountDir, task.id)
+  }
+
   async dispatch(input: AppDispatchInput): Promise<AppDispatchOutput> {
     return this.runExclusive(async () => {
       // Another task may have had the window for a while.
@@ -837,20 +885,16 @@ export class GeminiAppDriver implements AppDriver {
             error: this.text.appNoNewChatButton,
           }
         }
-        // Also if it is selected already: after a task was stopped within seconds the window looks like a new chat, with
-        // the message in the input box again, and what is sent then may join that task. In a real one the box is empty,
-        // so there is no Send button. The result of the click is not used, only what the window shows.
-        await this.computer.click(APP_NAME, newChatBtn.index)
-        let isNew = false
-        for (let wait = 0; wait < 5 && snap.ok && !isNew; wait++) {
-          await this.sleep(400)
-          snap = await this.ensureSnapshot()
-          isNew = Boolean(findNewChatButton(snap.nodes)?.selected) && !findSendButton(snap.nodes)
+        snap = await this.openNewChat(newChatBtn)
+        // After a task was stopped within seconds that changes nothing. The button is selected already, the message is in
+        // the input box again, and what is sent next may join that task.
+        if (snap.ok && !isNewChat(snap.nodes) && this.holdsOwnMessage(snap.nodes)) {
+          snap = await this.leaveStoppedTask(snap.nodes)
         }
         if (!snap.ok) {
           return { ok: false, error: snap.error }
         }
-        if (!isNew) {
+        if (!isNewChat(snap.nodes)) {
           return { ok: false, error: this.text.appNewChatFailed }
         }
       }

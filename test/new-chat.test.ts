@@ -9,6 +9,9 @@ import { withOutside, type Outside } from './support/outside.ts'
 
 const MINE: FakeConversation = { name: 'mine', title: 'Holiday plans', sent: ['where to go in May'], reply: 'South.', state: 'idle' }
 
+/** What is done to send a second task right after a first was stopped. */
+const LEFT = ['new-chat', 'write:new-chat', 'library', 'new-chat', 'write:new-chat', 'send:new-2']
+
 const dispatch = ({ cli, projectDir }: Outside, t: TestContext, text: string) =>
   cli(t, 'dispatch', '--target', 'app', '--dir', projectDir, '--brief-text', text, '--background')
 
@@ -38,10 +41,29 @@ test('a task that comes right after another was stopped gets a conversation of i
     const second = await dispatch(world, t, 'the second')
     assert.deepEqual([second.status, second.error], ['running', undefined])
     assert.deepEqual(tasksIn(world), { 'new-2': [second.task_id], 'new-1': [first], mine: MINE.sent })
-    // It went there without a look at any other conversation.
-    assert.deepEqual(app.log, ['new-chat', 'write:new-chat', 'send:new-2'])
+    // It took the text of the first out and went there without a look at any other conversation.
+    assert.deepEqual(app.log, LEFT)
   })
 })
+
+// Word for word what the bridge has written for a task, or else it is the user's.
+for (const [whose, draft] of [
+  ['of the user', () => 'where to go in May'],
+  ['the user went on with', (left: string) => `${left} But in English.`],
+  ['the user began with a line of their own', (left: string) => `Please: ${left}`],
+  ['for a task the bridge does not know', (left: string) => left.replaceAll(/\d{8}-\d{6}-\w{6}/g, '20260101-080000-abcdef')],
+] as const)
+  test(`a text in the input box ${whose} stays there, and nothing is sent`, async (t) => {
+    await withOutside({}, async (world) => {
+      const { app } = world
+      const first = await stopOne(world, t)
+      const text = draft(app.draft)
+      app.draft = text
+      const reply = await dispatch(world, t, 'the second')
+      assert.deepEqual([reply.status, reply.error, reply.attention.code], ['failed', reasonText('zh').appNewChatFailed, 'not_sent'])
+      assert.deepEqual([tasksIn(world), app.log, app.draft], [{ 'new-1': [first] }, ['new-chat'], text])
+    })
+  })
 
 // Gemini makes titles up from what the user wrote, so they may read like a button of its window.
 for (const title of ['提交 周报模板', 'Send the invoices', '任务', 'Task'])
@@ -65,7 +87,7 @@ for (const title of ['提交 周报模板', 'Send the invoices'])
       const { task_id: id, status, error } = await dispatch(world, t, 'the second')
       assert.deepEqual([status, error], ['running', undefined])
       assert.deepEqual(tasksIn(world), { 'new-2': [id], 'new-1': [first], mine: MINE.sent })
-      assert.deepEqual(app.log, ['new-chat', 'write:new-chat', 'send:new-2'])
+      assert.deepEqual(app.log, LEFT)
     })
   })
 
@@ -74,10 +96,12 @@ for (const language of ['zh', 'en'] as BridgeLanguage[])
     await withOutside({ language }, async (world) => {
       const { app, cli, call, slot, task } = world
       const first = await stopOne(world, t)
-      app.ignoresNewChat = true
+      const left = app.draft
+      app.library = 'missing'
       const second = await dispatch(world, t, 'the second')
       const { task_id: id } = second
-      assert.deepEqual([tasksIn(world), app.log], [{ 'new-1': [first] }, ['new-chat']])
+      // The text is the only sign of the first task, so it is still there for the next try.
+      assert.deepEqual([tasksIn(world), app.log, app.draft], [{ 'new-1': [first] }, ['new-chat'], left])
       for (const seen of [second, await cli(t, 'status', '--task-id', id), await call('status', { task_id: id })]) {
         assert.deepEqual(
           [seen.status, seen.reason, seen.error, seen.attention.code, seen.attention.phase, seen.attention.retry_safe],
@@ -93,6 +117,17 @@ for (const language of ['zh', 'en'] as BridgeLanguage[])
       assert.deepEqual(tasksIn(world), { 'new-2': [again.task_id], 'new-1': [first], mine: MINE.sent })
     })
   })
+
+test('an empty input box is no proof of a new chat: if Library does not open, nothing is sent', async (t) => {
+  await withOutside({}, async (world) => {
+    const { app } = world
+    const first = await stopOne(world, t)
+    app.library = 'stuck'
+    const reply = await dispatch(world, t, 'the second')
+    assert.deepEqual([tasksIn(world), app.log, app.draft], [{ 'new-1': [first] }, ['new-chat', 'write:new-chat', 'library'], ''])
+    assert.deepEqual([reply.status, reply.error, reply.attention.code], ['failed', reasonText('zh').appNewChatFailed, 'not_sent'])
+  })
+})
 
 test('a follow-up still goes into the conversation of its task, also right after another was stopped', async (t) => {
   await withOutside({}, async (world) => {

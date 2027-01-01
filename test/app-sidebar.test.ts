@@ -107,6 +107,24 @@ for (const title of ['停止 定时任务', 'Stop the timer'])
     }
   })
 
+test('a new task after one that was stopped finds 库 at the top of the sidebar, wherever that is scrolled to', async () => {
+  const env = createEnv('full_access', unrelated(30))
+  const { app, orch } = env
+  try {
+    app.titleDelayMs = 60_000
+    await orch.cancel((await env.start()).id)
+    assert.equal(app.conversation(MINE).state, 'idle')
+    // The bridge did not see it stop: the window went to a new chat.
+    await orch.releaseSlot('app-1')
+    app.topRow = app.lastTopRow
+    app.log.length = 0
+    assert.equal((await env.start()).status, 'running')
+    assert.deepEqual(app.log, ['new-chat', 'scroll:to 0', 'write:new-chat', 'library', 'new-chat', 'write:new-chat', 'send:new-2'])
+  } finally {
+    env.cleanup()
+  }
+})
+
 test('the scroll bar of the conversation is never moved', async () => {
   // Few enough conversations for the sidebar to have no scroll bar of its own.
   const env = createEnv('full_access', [...unrelated(4)])
