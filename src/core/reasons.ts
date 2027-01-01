@@ -96,6 +96,7 @@ export interface ReasonText {
   webStageFileFailed: (cause: string) => string
   webNotOpened: string
   webNotSignedIn: string
+  webNotAtNewChat: string
   webNoInputBox: string
   webTaskModeFailed: string
   webPromptNotEntered: string
@@ -215,6 +216,7 @@ const ZH: ReasonText = {
   webStageFileFailed: (cause) => `无法写入发送阶段文件，已放弃发送（${cause}）`,
   webNotOpened: '没能打开 Gemini 网页',
   webNotSignedIn: 'ego-browser 中的 Gemini 网页版未登录，请先在 ego lite 打开 gemini.google.com 登录个人账号',
+  webNotAtNewChat: '工具用的标签页已经不在新对话上，可能点开了别的对话',
   webNoInputBox: '未在 Gemini 网页版找到输入框（页面可能仍在加载或结构已变化）',
   webTaskModeFailed: '未能切换到 Gemini 网页版「任务」模式（未确认任务模式激活）',
   webPromptNotEntered: '未能将提示词写入 Gemini 网页版输入框',
@@ -329,6 +331,7 @@ const EN: ReasonText = {
   webStageFileFailed: (cause) => `Could not write the file that marks the start of sending, so nothing was sent (${cause})`,
   webNotOpened: 'Could not open the Gemini page',
   webNotSignedIn: 'Not signed in to Gemini Web in ego lite',
+  webNotAtNewChat: 'The tab of the bridge is no longer at a new chat. Another conversation may have been opened in it',
   webNoInputBox: 'No input box was found on the Gemini page (it may still be loading, or have changed)',
   webTaskModeFailed: 'Could not confirm that Gemini Web switched to Task mode',
   webPromptNotEntered: 'Could not enter the prompt on the Gemini page',

@@ -33,6 +33,8 @@ interface Conversation {
   writing: boolean
   /** What the page shows of it, if not that each question has its answer. See showMoment(). */
   turns?: El[]
+  /** When the address of the tab begins to name it. Until then that is the one of a new chat. */
+  namedAt?: number
 }
 
 /**
@@ -75,10 +77,16 @@ export class FakeEgoLite {
   conversations: Conversation[] = []
   /** false: Gemini writes on until it is told to stop. */
   answersAtOnce = true
-  /** A script waits for these: when it opens a page, when the text is in the input box, and when it presses Send. */
+  /**
+   * A script waits for these: when it opens a page or the menu of models, when the text is in the input box, and when it
+   * presses Send.
+   */
   onGoto = async () => {}
+  onMenu = async () => {}
   onFilled = async () => {}
   onPress = async () => {}
+  /** How long the address of a new conversation takes to name it: 3 to 16 seconds in the recordings of 2027-01-02. */
+  namedAfter = 3000
   /** The input box cannot be emptied any more. */
   keepsText = false
   /** What was written into an input box, sent or not. */
@@ -112,6 +120,12 @@ export class FakeEgoLite {
   closeSpace(name: string): void {
     for (const tab of this.tabs(name)) tab.closed = true
     this.spaces = this.spaces.filter((space) => space.name !== name)
+  }
+
+  /** The user opens a conversation in that tab: one of their own, or one that was there before. */
+  open(tab: Tab, conversation: Conversation = { url: `${HOME}/own`, asked: ['What is for dinner?'], writing: false }): Conversation {
+    Object.assign(tab, { shows: conversation, url: conversation.url })
+    return conversation
   }
 
   /** Lets the page of the last conversation look as it did at that moment, but for the element `without`. */
@@ -160,7 +174,7 @@ export class FakeEgoLite {
     if (!words) return
     tab.input.textContent = ''
     if (!tab.shows) {
-      tab.shows = { url: `${HOME}/c${this.conversations.length + 1}`, asked: [], writing: false }
+      tab.shows = { url: `${HOME}/c${this.conversations.length + 1}`, asked: [], writing: false, namedAt: this.clock + this.namedAfter }
       this.conversations.push(tab.shows)
       tab.url = tab.shows.url
     }
@@ -230,7 +244,10 @@ export class FakeEgoLite {
         const mark = selector.match(/^loc=css:\[([\w-]+)="1"\]$/)?.[1]
         const tab = look(`click ${selector}`)
         if (mark === 'data-gb-task') return void (tab.mode = 'task')
-        if (mark === 'data-gb-picker') return void (tab.menuOpen = true)
+        if (mark === 'data-gb-picker') {
+          tab.menuOpen = true
+          return this.onMenu()
+        }
         if (mark !== 'data-gb-send') throw new Error('nothing to click')
         await this.onPress()
         if (tab.closed) throw new Error('No target with given id found')
@@ -247,7 +264,7 @@ export class FakeEgoLite {
       evaluate: async (fn: unknown, arg?: unknown) => {
         const tab = look('evaluate')
         const body = tab.url.startsWith(HOME) ? this.draw(tab) : new El('body')
-        const location = { href: tab.url }
+        const location = { href: this.clock < (tab.shows?.namedAt ?? 0) ? HOME : tab.url }
         const document = {
           body,
           readyState: this.has(tab, 'loaded') ? 'complete' : 'interactive',

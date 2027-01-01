@@ -29,6 +29,8 @@ export interface EgoCommandRunner {
 
 /** With the tab the round was sent from. */
 export interface WebBaselineState extends WebTab {
+  /** The number of its conversation, as soon as that is known. The user may open others in the tab. */
+  conversation?: string
   prevCount: number
   prevLastText: string
   promptFirstLine?: string
@@ -100,6 +102,7 @@ function loadBaseline(resultPath: string): WebBaselineState | null {
       }
       if (typeof raw.pageLabel === 'string') state.pageLabel = raw.pageLabel
       if (typeof raw.spaceId === 'number') state.spaceId = raw.spaceId
+      if (typeof raw.conversation === 'string') state.conversation = raw.conversation
       if (typeof raw.promptFirstLine === 'string') state.promptFirstLine = raw.promptFirstLine
       if (typeof raw.promptLastLine === 'string') state.promptLastLine = raw.promptLastLine
       if (typeof raw.promptSnippet === 'string') state.promptSnippet = raw.promptSnippet
@@ -1923,6 +1926,13 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
   }
 }
 
+// Injected into the scripts via .toString(). Which conversation is open at this address: its number, '' at a new chat,
+// and null at any other page.
+export function readConversationNumber(href: string): string | null {
+  const match = /^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?app(?:\/([^/?#]*))?(?:[?#]|$)/.exec(href)
+  return match ? match[1] || '' : null
+}
+
 function buildTaskSpaceAcquireJs(createIfMissing: boolean): string {
   const missingBranch = createIfMissing ? 'await createTaskSpace(NAME)' : 'null'
   return `(!entry
@@ -1981,6 +1991,7 @@ const TEXT = ${JSON.stringify({
     stageFileFailed: text.webStageFileFailed('{cause}'),
     notOpened: text.webNotOpened,
     notSignedIn: text.webNotSignedIn,
+    notAtNewChat: text.webNotAtNewChat,
     noInputBox: text.webNoInputBox,
     taskModeFailed: text.webTaskModeFailed,
     promptNotEntered: text.webPromptNotEntered,
@@ -2013,6 +2024,12 @@ async function isWanted() {
   }
 }
 
+const readConversationNumber = ${readConversationNumber.toString()};
+// The user may open a conversation of their own in the tab at any time. Nothing is written or sent there.
+async function isAtNewChat(page) {
+  return readConversationNumber(await page.evaluate(() => location.href).catch(() => "")) === "";
+}
+
 // Must finish before any action that can send. No stage file, no send.
 async function markSending(page) {
   const { rmSync, writeFileSync } = await import("node:fs");
@@ -2025,11 +2042,13 @@ async function markSending(page) {
     }
     sendStarted = true;
   }
-  if (await isWanted()) return;
+  const atNewChat = await isAtNewChat(page);
+  if (atNewChat && (await isWanted())) return;
   if (isFirst) {
     rmSync(STAGE_PATH);
     sendStarted = false;
   }
+  if (!atNewChat) throw new Error(TEXT.notAtNewChat);
   await clearComposer(page);
   await new Promise((r) => setTimeout(r, 250));
   textLeft = !(await clearComposer(page));
@@ -2383,7 +2402,7 @@ try {
   for (let attempt = 0; attempt < 30; attempt++) {
     inspection = await inspectPage(page, true);
     if (inspection) {
-      if (inspection.url && !inspection.url.startsWith("https://gemini.google.com/")) break;
+      if (inspection.url && readConversationNumber(inspection.url) !== "") break;
       const lacksButtons = (WEB_MODE === "task" && !inspection.taskFound) || ((MODEL_KEYWORDS.length > 0 || THINKING_ZH) && !inspection.pickerFound);
       if (inspection.composerFound && !(inspection.loading && lacksButtons)) break;
     }
@@ -2393,6 +2412,8 @@ try {
   const checkUrl = (inspection && inspection.url) || await page.evaluate(() => location.href).catch(() => "");
   if (checkUrl.includes("accounts.google.com") || (inspection && inspection.needsLogin)) {
     emit({ ok: false, needsLogin: true, maybeSent: sendStarted, error: TEXT.notSignedIn + " " + formatDiag(inspection, checkUrl) });
+  } else if (checkUrl.startsWith("https://gemini.google.com/") && readConversationNumber(checkUrl) !== "") {
+    throw new Error(TEXT.notAtNewChat);
   } else if (!inspection || !inspection.composerFound) {
     emit({ ok: false, maybeSent: sendStarted, error: TEXT.noInputBox + " " + formatDiag(inspection, checkUrl) });
   } else {
@@ -2432,6 +2453,7 @@ try {
       }));
 
       if (!(await isWanted())) throw new Error(TEXT.nothingSent);
+      if (!(await isAtNewChat(page))) throw new Error(TEXT.notAtNewChat);
       const filled = await fillComposer(page, PROMPT, Boolean(inspection.composerInShadow), PROMPT_ANCHOR.promptSnippet);
       if (!filled) {
         await cleanupMarkers(page);
@@ -2575,10 +2597,17 @@ try {
       emit({ reachable: true, busy: false, done: false, needsLogin: true });
     } else {
       const state = await page.evaluate((base) => {
+        const readNumber = ${readConversationNumber.toString()};
+        // What another conversation says is no reply to this round, which goes on until its own can be seen again.
+        if (base && base.conversation && readNumber(location.href) !== base.conversation) return { busy: true };
         const extractFn = ${extractGeminiWebState.toString()};
         const serFn = ${serializeGeminiMessageElement.toString()};
         const res = extractFn(document, base, serFn);
+        const main = document.querySelector('main, [role="main"]') || document.body;
+        const shown = String(main.innerText || main.textContent || '').replace(/\\s+/g, ' ');
+        const shows = (words) => Boolean(words) && shown.includes(words);
         return {
+          isOwn: Boolean(base) && (shows(base.promptSnippet) || (shows(base.promptFirstLine) && shows(base.promptLastLine))),
           busy: Boolean(res && (res.busy || res.handedOver)),
           responseCount: (res && res.responseCount) || 0,
           text: (res && res.text) || "",
@@ -2597,7 +2626,8 @@ try {
         source: state.source || "selector",
         hasResponseToolbar: Boolean(state.hasResponseToolbar),
         gaveUp: Boolean(state.gaveUp),
-        convUrl: state.url || url,
+        convUrl: state.url,
+        isOwn: Boolean(state.isOwn),
       });
     }
   }
@@ -2642,6 +2672,9 @@ try {
 
     // Says what the page shows. Either presses Stop, if it is there, or answers the dialog that Stop has opened.
     const look = (pressStop) => page.evaluate(({ pressStop, base }) => {
+      const readNumber = ${readConversationNumber.toString()};
+      // Another conversation is not stopped, and that it is not at work says nothing about this round.
+      if (base && base.conversation && readNumber(location.href) !== base.conversation) return { pressed: false, busy: true };
       const inspectFn = ${inspectGeminiWebPage.toString()};
       const extractFn = ${extractGeminiWebState.toString()};
       const info = inspectFn(document, { markTargets: pressStop, behindDialog: true });
@@ -2828,6 +2861,8 @@ export class GeminiWebDriver implements WebDriver {
       hasResponseToolbar?: boolean
       gaveUp?: boolean
       convUrl?: string | null
+      /** The page shows the question of this round. */
+      isOwn?: boolean
       error?: string | null
     }>(res.stdout, res.stderr)
 
@@ -2905,6 +2940,12 @@ export class GeminiWebDriver implements WebDriver {
       }
     }
     this.unreachableStreaks.delete(resultPath)
+    // The address names a new conversation only after some seconds. The user may have opened another one by then, so the
+    // question has to be there as well.
+    if (baseline && !baseline.conversation && parsed.isOwn) {
+      baseline.conversation = readConversationNumber(parsed.convUrl ?? '') || undefined
+      if (baseline.conversation) saveBaseline(resultPath, baseline)
+    }
 
     const text = (parsed.responseText ?? '').trim()
     const count = typeof parsed.responseCount === 'number' ? parsed.responseCount : 0
