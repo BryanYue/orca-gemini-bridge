@@ -39,6 +39,7 @@ export interface CliText extends SharedText {
   noActiveTasks: (appBusy: number, appTotal: number, webBusy: number, webTotal: number) => string
   cancelNeedsTaskId: string
   cancelledUnconfirmed: (taskId: string, error: string) => string
+  cancelledUnsent: (taskId: string, error: string | null) => string
   cancelled: (taskId: string) => string
   alreadyEnded: (taskId: string, status: string) => string
   badMaxAgeDays: (value: string | undefined) => string
@@ -187,6 +188,7 @@ const CLI_ZH: CliText = {
     `当前无活跃任务（App ${appBusy}/${appTotal}, Web ${webBusy}/${webTotal}）`,
   cancelNeedsTaskId: 'cancel 需要 --task-id',
   cancelledUnconfirmed: (taskId, error) => `任务 ${taskId} 已取消，但不确定 Gemini 是否已停下：${error}`,
+  cancelledUnsent: (taskId, error) => `已中止任务 ${taskId}，这次没有发给 Gemini${error ? `。${error}` : ''}`,
   cancelled: (taskId) => `已中止任务 ${taskId}`,
   alreadyEnded: (taskId, status) => `任务 ${taskId} 早已结束，状态是 ${status}，这次没有取消任何东西`,
   badMaxAgeDays: (value) => `非法 max-age-days: ${value}（需为非负整数）`,
@@ -284,6 +286,7 @@ Commands:
     `No active tasks (App ${appBusy}/${appTotal}, Web ${webBusy}/${webTotal})`,
   cancelNeedsTaskId: 'cancel requires --task-id',
   cancelledUnconfirmed: (taskId, error) => `Cancelled task ${taskId}, but Gemini may not have stopped: ${error}`,
+  cancelledUnsent: (taskId, error) => `Cancelled task ${taskId}. Nothing reached Gemini${error ? `. ${error}` : ''}`,
   cancelled: (taskId) => `Cancelled task ${taskId}`,
   alreadyEnded: (taskId, status) => `Task ${taskId} had already ended with status ${status}, so nothing was cancelled`,
   badMaxAgeDays: (value) => `Invalid max-age-days: ${value} (use a whole number, 0 or more)`,

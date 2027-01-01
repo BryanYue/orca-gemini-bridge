@@ -1,10 +1,11 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { saveConfig } from '../src/core/config.ts'
 import { BridgeOrchestrator } from '../src/core/orchestrator.ts'
-import { bindPollerPidLocked, loadTask, saveTask } from '../src/core/store.ts'
+import { bindPollerPidLocked, loadSlots, loadTask, saveSlots, saveTask } from '../src/core/store.ts'
 import type { TaskRecord } from '../src/core/types.ts'
 import type { AppDriver, WebDispatchOutput } from '../src/drivers/driver.ts'
 import * as workerMain from '../src/worker.ts'
+import { createBridge, type Bridge } from './support/bridge.ts'
 import { withStateSandbox } from './support/sandbox.ts'
 
 const ANSWER = 'SECRET-ANSWER-TEXT'
@@ -15,6 +16,18 @@ const RUNNING: WebDispatchOutput = { ok: true }
 interface Notice {
   title: string
   body?: string
+}
+
+const startWorker = (language: 'zh' | 'en') => async () => {
+  const host = mockHost({ settings: { language, systemNotifications: true } })
+  const worker = await mountWorker(workerMain, { host })
+  const refresh = async () => {
+    await worker.request('bridge.refresh')
+    assert.deepEqual(host.refusals, [])
+    return host.callsOf('notifications.show') as Notice[]
+  }
+  await refresh()
+  return { refresh, stop: () => worker.deactivate() }
 }
 
 async function withWorker(
@@ -42,18 +55,7 @@ async function withWorker(
         stopTask: async () => true,
       },
     })
-    const start = async () => {
-      const host = mockHost({ settings: { language, systemNotifications: true } })
-      const worker = await mountWorker(workerMain, { host })
-      const refresh = async () => {
-        await worker.request('bridge.refresh')
-        assert.deepEqual(host.refusals, [])
-        return host.callsOf('notifications.show') as Notice[]
-      }
-      await refresh()
-      return { refresh, stop: () => worker.deactivate() }
-    }
-    await run({ stateDir, orch, next, start })
+    await run({ stateDir, orch, next, start: startWorker(language) })
   })
 }
 
@@ -278,5 +280,100 @@ test('a follow-up on a task too old for the panel list is still announced', asyn
     await orch.startFollowup({ taskId: old.id, text: '接着问' })
     assert.deepEqual((await worker.refresh()).map((n) => n.title), ['Gemini 任务完成：很早的任务'])
     await worker.stop()
+  })
+})
+
+/** A task that runs out of time. The record says so before the bridge has asked Gemini to stop, which takes seconds. */
+const OUT_OF_TIME = [
+  ['web', ({ orch }: Bridge, id: string) => orch.pollUntilSettled(id, 1)],
+  ['app', ({ orch }: Bridge, id: string) => orch.pollUntilSettled(id, 1)],
+  ['app', async ({ orch, gemini }: Bridge, id: string) => {
+    gemini.asks = true
+    await orch.pollOnce(id)
+    gemini.clock += 11 * 60_000
+    await orch.pollOnce(id)
+  }],
+] as const
+const TO_RELEASE = /等手动释放|until you release it/
+
+test('a task that ran out of time is announced once it is known whether Gemini has stopped, and says so', async () => {
+  for (const language of ['zh', 'en'] as const)
+    for (const [target, runOut] of OUT_OF_TIME)
+      for (const stopped of [true, false])
+        await withStateSandbox(async (stateDir) => {
+          const bridge = createBridge(stateDir, { language })
+          const worker = await startWorker(language)()
+          const task = await bridge.start(target)
+          const meanwhile: Notice[][] = []
+          bridge.gemini.stop = async () => {
+            meanwhile.push(await worker.refresh(), await worker.refresh())
+            return stopped
+          }
+          await runOut(bridge, task.id)
+          for (let i = 0; i < 3; i += 1) await worker.refresh()
+          const ofTheEnd = (notices: Notice[]) => notices.filter(({ title }) => /失败|failed/.test(title))
+          assert.deepEqual(meanwhile.map(ofTheEnd), [[], []])
+          const [notice, ...more] = ofTheEnd(await worker.refresh())
+          assert.deepEqual(more, [])
+          assert.equal(notice.body, bridge.task(task.id).error)
+          assert.equal(TO_RELEASE.test(notice.body!), !stopped, notice.body)
+          assert.equal(/已停止并|已自动中止并|It was stopped/.test(notice.body!), stopped, notice.body)
+          assert.equal(HAN.test(notice.body!), language === 'zh')
+          await worker.stop()
+        })
+})
+
+test('a task is also announced if its process died while it was stopping Gemini', async () => {
+  for (const language of ['zh', 'en'] as const)
+    for (const [target, held] of [['web', true], ['app', true], ['app', false]] as const)
+      await withStateSandbox(async (stateDir) => {
+        const bridge = createBridge(stateDir, { language })
+        // Any other App slot than a "Bridge Slot N" is free again: the next task gets a conversation of its own there.
+        if (!held) saveSlots(loadSlots(stateDir).map((slot) => ({ ...slot, convTitle: slot.target === 'app' ? 'mine' : null })), stateDir)
+        const worker = await startWorker(language)()
+        const task = await bridge.start(target)
+        const stopping = new Promise<void>((begun) => {
+          bridge.gemini.stop = () => {
+            begun()
+            return new Promise(() => {})
+          }
+        })
+        void bridge.orch.pollUntilSettled(task.id, 1)
+        await stopping
+        assert.deepEqual(await worker.refresh(), [])
+
+        // No process has this pid.
+        const dead = 2 ** 31 - 2
+        saveTask({ ...bridge.task(task.id), workerPid: dead }, stateDir)
+        saveSlots(loadSlots(stateDir).map((slot) => ({ ...slot, leasePid: slot.leasePid && dead })), stateDir)
+        await worker.refresh()
+        const [notice, ...more] = await worker.refresh()
+        assert.deepEqual(more, [])
+        assert.equal(bridge.slot(task.slotId!).status, held ? 'error' : 'idle')
+        assert.match(notice.body!, /没能确认 Gemini 已停下|Could not confirm that Gemini has stopped/)
+        assert.equal(TO_RELEASE.test(notice.body!), held, notice.body)
+        assert.equal(HAN.test(notice.body!), language === 'zh')
+        assert.equal(notice.body, bridge.task(task.id).error)
+        await worker.stop()
+      })
+})
+
+test('a task that was still being stopped when the plugin started is announced, one that had ended is not', async () => {
+  await withStateSandbox(async (stateDir) => {
+    const bridge = createBridge(stateDir, { maxWebSlots: 2 })
+    await bridge.orch.pollUntilSettled((await bridge.start('web')).id, 1)
+    const task = await bridge.start('web')
+    let worker: Awaited<ReturnType<ReturnType<typeof startWorker>>>
+    let meanwhile: Notice[] | undefined
+    bridge.gemini.stop = async () => {
+      worker = await startWorker('zh')()
+      meanwhile = await worker.refresh()
+      return true
+    }
+    await bridge.orch.pollUntilSettled(task.id, 1)
+    assert.deepEqual(meanwhile, [])
+    await worker!.refresh()
+    assert.deepEqual((await worker!.refresh()).map(({ body }) => body), [bridge.task(task.id).error])
+    await worker!.stop()
   })
 })

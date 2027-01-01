@@ -83,6 +83,15 @@ export function isActiveStatus(status: TaskRecord['status']): boolean {
   return status === 'queued' || status === 'running' || status === 'needs_approval'
 }
 
+/**
+ * A round that ran out of time is recorded as failed and then stopped, which takes seconds. It gives up its slot last:
+ * until then nobody knows whether Gemini stopped. Whoever waits for that reads the slots before the task, or a stop
+ * that ends in between looks like one that could not be confirmed.
+ */
+export function isBeingStopped(task: TaskRecord, slots: SlotRecord[]): boolean {
+  return task.status === 'failed' && slots.some((slot) => slot.currentTaskId === task.id)
+}
+
 export function loadTasks(
   stateDir?: string,
   limit = 100,
@@ -273,7 +282,7 @@ export function endLease(slot: SlotRecord, now: number, heldFor: string | null =
  */
 function endLostLease(slot: SlotRecord, task: TaskRecord | null, now: number, text: ReasonText): void {
   const finished = task?.status === 'done' || (task?.target === 'app' && checkResultDone(task.resultPath).done)
-  const stopped = task?.status === 'cancelled' && task.slotHeld === false
+  const stopped = task?.slotHeld === false
   const inTheWay = slot.target === 'web' || isPinnedAppSlotTitle(slot.convTitle)
   endLease(slot, now, inTheWay && !finished && !stopped ? text.stopUnconfirmed[slot.target] : null)
   // On the Web a later round may be in another slot, and it speaks of that one.
@@ -310,7 +319,10 @@ export function reapDeadLeases(stateDir?: string): { slotsChanged: boolean; task
     if (active && (task.workerPid ? isPidAlive(task.workerPid) : slot.leasePid)) continue
 
     const text = reasonText(loadConfig(stateDir).language)
+    // Nobody is left to find that out, so the record says how it stands now.
+    const unknown = task !== null && isBeingStopped(task, slots) && task.slotHeld === undefined
     endLostLease(slot, task, now, text)
+    if (unknown) task.error = `${task.error ?? ''}${text.stopNotSeen(Boolean(task.slotHeld))}`
     slotsChanged = true
     if (active) {
       task.status = 'failed'
@@ -321,7 +333,7 @@ export function reapDeadLeases(stateDir?: string): { slotsChanged: boolean; task
       slot.lastError ??= task.error
     }
     // Also one that had ended, but whose process died before it had stopped Gemini.
-    if (active || task?.slotHeld) saveTask(task, stateDir)
+    if (active || unknown || task?.slotHeld) saveTask(task!, stateDir)
   }
 
   if (slotsChanged) {

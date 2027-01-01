@@ -28,11 +28,12 @@ import {
   DEFAULT_PRUNE_MAX_AGE_DAYS,
   DEFAULT_PRUNE_MAX_TERMINAL,
   ensureSlotsLocked,
+  loadSlots,
   loadTask,
   pruneHistoryLocked,
   reapDeadLeasesLocked,
 } from '../core/store.ts'
-import { buildTaskListPayload, buildTaskPayload } from '../core/task-payload.ts'
+import { buildTaskListPayload, buildTaskPayload, publicSlot } from '../core/task-payload.ts'
 import type { PermissionLevel, TargetRequest, TaskMode, TaskRecord, TaskStatus } from '../core/types.ts'
 import { GeminiAppDriver } from '../drivers/gemini-app-driver.ts'
 import { GeminiWebDriver } from '../drivers/gemini-web-driver.ts'
@@ -186,8 +187,8 @@ function printProblem(out: NodeJS.WriteStream, error: string | null, attention: 
   }
 }
 
-function printTaskProblem(out: NodeJS.WriteStream, task: TaskRecord): void {
-  printProblem(out, task.error, taskAttention(task, loadConfig().language))
+function printTaskProblem(out: NodeJS.WriteStream, task: TaskRecord, problem = task.error): void {
+  printProblem(out, problem, taskAttention(task, loadConfig().language, loadSlots()))
 }
 
 /** What `status --task-id` prints, and `wait` with it. */
@@ -355,13 +356,13 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       const releaseId = strFlag(flags, 'release')
       if (releaseId) {
         const released = await orch.releaseSlot(releaseId)
-        if (asJson) printJson(released)
+        if (asJson) printJson(publicSlot(released))
         else process.stdout.write(`${say().slotReleased(released.id, released.status)}\n`)
         return 0
       }
       const slots = await ensureSlotsLocked(loadConfig())
       if (asJson) {
-        printJson(slots)
+        printJson(slots.map(publicSlot))
       } else {
         for (const s of slots) {
           process.stdout.write(
@@ -585,10 +586,12 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       const outcome =
         task.status !== 'cancelled' || (before?.status === 'cancelled' && !task.error)
           ? say().alreadyEnded(task.id, task.status)
-          : task.error
-            ? say().cancelledUnconfirmed(task.id, task.error)
-            : say().cancelled(task.id)
-      printProblem(process.stdout, outcome, taskAttention(task, loadConfig().language))
+          : task.notSent
+            ? say().cancelledUnsent(task.id, task.error)
+            : task.error
+              ? say().cancelledUnconfirmed(task.id, task.error)
+              : say().cancelled(task.id)
+      printTaskProblem(process.stdout, task, outcome)
       return 0
     }
 

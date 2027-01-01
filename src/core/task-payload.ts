@@ -6,11 +6,14 @@ import { taskAttention, type TaskAttention } from './attention.ts'
 import { loadConfig } from './config.ts'
 import { readResultText } from './handoff.ts'
 import { t } from './i18n.ts'
-import { buildSnapshot, isActiveStatus } from './store.ts'
-import type { TaskRecord } from './types.ts'
+import { buildSnapshot, isActiveStatus, loadSlots } from './store.ts'
+import type { SlotRecord, TaskRecord } from './types.ts'
 
 export interface TaskPayloadOptions {
-  /** The two replies differ: only MCP has a `message`, only the command line has `approval_required_at`. */
+  /**
+   * The two replies differ: only MCP has a `message` while a task goes on, only the command line has
+   * `approval_required_at`.
+   */
   surface: 'cli' | 'mcp'
   /** Send the whole result, not the preview. */
   includeResult: boolean
@@ -54,6 +57,7 @@ export function buildTaskPayload(
   if (task.status === 'running' && surface === 'mcp') {
     payload.message = t(config.language).mcpTaskRunning
   }
+  if (task.status === 'cancelled' && task.notSent) payload.message = t(config.language).nothingSent
   if (task.status === 'needs_approval') {
     payload.approval_prompt = task.approvalPrompt
     payload.approval_reason = task.approvalReason
@@ -63,7 +67,7 @@ export function buildTaskPayload(
   }
   if (task.error) payload.error = task.error
   if (task.reason) payload.reason = task.reason
-  const attention = taskAttention(task, config.language)
+  const attention = taskAttention(task, config.language, loadSlots(stateDir))
   if (attention) payload.attention = attention
   Object.assign(payload, workspaceReport(task))
   if (includeResult) {
@@ -84,8 +88,13 @@ export function buildTaskListPayload(showAll: boolean, stateDir?: string) {
   const listed = showAll ? snap.tasks : snap.tasks.filter((task) => isActiveStatus(task.status))
   const tasks = listed.map((task) => {
     const { workspace, notSent, slotHeld, ...record } = task
-    const attention: TaskAttention | undefined = taskAttention(task, snap.config.language)
+    const attention: TaskAttention | undefined = taskAttention(task, snap.config.language, snap.slots)
     return { ...record, ...(attention ? { attention } : {}), ...workspaceReport(task) }
   })
-  return { counts: snap.counts, tasks, slots: snap.slots }
+  return { counts: snap.counts, tasks, slots: snap.slots.map(publicSlot) }
+}
+
+/** A slot as it is stored, without the tab, which is the bridge's own business. */
+export function publicSlot({ pageLabel, spaceId, ...slot }: SlotRecord) {
+  return slot
 }

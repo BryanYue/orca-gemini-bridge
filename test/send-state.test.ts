@@ -28,6 +28,7 @@ function bridge(stateDir: string, rounds: Round[], stopped = true) {
   /** Per script that was played: how it sent. */
   const sends: string[][] = []
   const webDriver = new GeminiWebDriver({
+    sleep: async () => {},
     runner: {
       runScript: async (script) => {
         const stagePath = script.match(/^const STAGE_PATH = (".*");$/m)?.[1]
@@ -252,14 +253,38 @@ test('cancelled while it was being sent: it stays cancelled, and nothing says it
             const { id } = await env.start()
             if (followup) await env.ask(id)
             const task = loadTask(id, stateDir)!
-            assert.deepEqual([task.status, task.reason, task.notSent], ['cancelled', 'user_cancelled', undefined], label)
+            // Cancelled before the text is written, it is not sent. Nor is it if a dialog is in the way of Send.
+            const isSent = env.sends.at(-1)!.length > 0
+            assert.equal(isSent, cutAt === 'clicked' && page.sendFound !== false, label)
+            assert.deepEqual(
+              [task.status, task.reason, task.notSent],
+              ['cancelled', 'user_cancelled', isSent ? undefined : true],
+              label,
+            )
             const told = verdict(stateDir, id)
             assert.deepEqual(
               [told.code, told.retry_safe, told.slot],
-              stopped ? [undefined, undefined, 'idle'] : ['stop_unconfirmed', false, 'error'],
+              stopped || !isSent ? [undefined, undefined, 'idle'] : ['stop_unconfirmed', false, 'error'],
               label,
             )
           })
+})
+
+test('cancelled after the click on Send has failed: Enter is not pressed in its place', async () => {
+  await withStateSandbox(async (stateDir) => {
+    const env = bridge(stateDir, [
+      (play) =>
+        play({
+          clickWorks: false,
+          cutAt: 'marked',
+          onCut: () => env.orch.cancel(buildSnapshot(stateDir).tasks[0].id).then(throwAtCut),
+        }),
+    ])
+    const { id, status, notSent } = await env.start()
+    assert.deepEqual([env.sends, status, notSent], [[[]], 'cancelled', undefined])
+    // A click that reports a failure may have worked all the same, so the page was looked at, and it stands still.
+    assert.deepEqual([verdict(stateDir, id).code, verdict(stateDir, id).slot], [undefined, 'idle'])
+  })
 })
 
 test('a record of 0.2.0 does not say, so it is not safe to send again', async () => {

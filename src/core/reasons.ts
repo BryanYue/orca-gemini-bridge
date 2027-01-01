@@ -46,6 +46,10 @@ export interface ReasonText {
   /** `stopped` is null as long as nobody knows, or if there was nothing to stop. */
   taskTimedOut: (minutes: number, stopped: boolean | null) => string
   approvalTimedOut: (minutes: number, stopped: boolean | null) => string
+  /** Goes on from either of them. `held`: the slot waits for the user. */
+  stopNotSeen: (held: boolean) => string
+  /** Of a round that was cancelled and not sent. */
+  textLeft: Record<TargetKind, string>
   pollerExited: string
   pollerNotStarted: (heldFor: string | null) => string
 
@@ -108,9 +112,10 @@ const permissionLabel = (language: BridgeLanguage, level: PermissionLevel): stri
   return { ask: s.permissionAsk, safe_auto: s.permissionSafeAuto, full_access: s.permissionFullAccess }[level]
 }
 
-const heldAfterTimeout = {
-  zh: '，但没能确认 Gemini 已停下，槽位留着等手动释放',
-  en: '. Could not confirm that Gemini has stopped. The slot stays held until you release it.',
+const stopNotSeen: Record<BridgeLanguage, ReasonText['stopNotSeen']> = {
+  zh: (held) => `，但没能确认 Gemini 已停下${held ? '，槽位留着等手动释放' : ''}`,
+  en: (held) =>
+    `. Could not confirm that Gemini has stopped.${held ? ' The slot stays held until you release it.' : ''}`,
 }
 
 const ZH: ReasonText = {
@@ -150,9 +155,14 @@ const ZH: ReasonText = {
   sendFailed: { app: '向 Gemini.app 派发失败', web: '向 Gemini 网页版派发失败' },
   followupFailed: { app: '追问投递失败', web: '网页版追问失败' },
   taskTimedOut: (minutes, stopped) =>
-    `任务执行超过 ${minutes} 分钟${stopped === null ? '' : stopped ? '，已停止并返回当前进度' : heldAfterTimeout.zh}`,
+    `任务执行超过 ${minutes} 分钟${stopped === null ? '' : stopped ? '，已停止并返回当前进度' : stopNotSeen.zh(true)}`,
   approvalTimedOut: (minutes, stopped) =>
-    `等待审批超过 ${minutes} 分钟${stopped === null ? '' : stopped ? '，已自动中止并返回已有中间进度' : heldAfterTimeout.zh}`,
+    `等待审批超过 ${minutes} 分钟${stopped === null ? '' : stopped ? '，已自动中止并返回已有中间进度' : stopNotSeen.zh(true)}`,
+  stopNotSeen: stopNotSeen.zh,
+  textLeft: {
+    app: 'Gemini.app 的输入框里还留着这次的文字，没能清掉，请手动删除',
+    web: 'Gemini 网页的输入框里还留着这次的文字，没能清掉',
+  },
   pollerExited: '后台轮询进程已意外退出',
   pollerNotStarted: (heldFor) =>
     heldFor ? `无法启动后台轮询进程。${heldFor}` : '无法启动后台轮询进程，已自动释放槽位',
@@ -253,9 +263,14 @@ const EN: ReasonText = {
     web: 'Could not send the follow-up to Gemini Web',
   },
   taskTimedOut: (minutes, stopped) =>
-    `The task ran for more than ${minutes} min${stopped === null ? '' : stopped ? '. It was stopped, and its progress so far was kept.' : heldAfterTimeout.en}`,
+    `The task ran for more than ${minutes} min${stopped === null ? '' : stopped ? '. It was stopped, and its progress so far was kept.' : stopNotSeen.en(true)}`,
   approvalTimedOut: (minutes, stopped) =>
-    `The task waited more than ${minutes} min for approval${stopped === null ? '' : stopped ? '. It was stopped, and its progress so far was kept.' : heldAfterTimeout.en}`,
+    `The task waited more than ${minutes} min for approval${stopped === null ? '' : stopped ? '. It was stopped, and its progress so far was kept.' : stopNotSeen.en(true)}`,
+  stopNotSeen: stopNotSeen.en,
+  textLeft: {
+    app: 'The text could not be removed from the input box of Gemini.app. Delete it there by hand.',
+    web: 'The text could not be removed from the input box of the Gemini page.',
+  },
   pollerExited: 'The background poller exited unexpectedly',
   pollerNotStarted: (heldFor) => `Could not start the background poller. ${heldFor ?? 'The slot was released.'}`,
 
