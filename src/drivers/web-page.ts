@@ -8,6 +8,12 @@ import type { WebBaselineState } from './web-round-files.ts'
  * injected into needs `const pageTools = ${pageTools.toString()}` as well. Keep the body free of anything from outside.
  */
 export function pageTools() {
+  // What a Stop button says: one of these and nothing else, or one of these somewhere in its label. Next to the input box
+  // the word Stop anywhere will do.
+  var stopExactRe = /^(?:停止|停止回答|停止生成|Stop|Stop generating|Stop response|Cancel generation|Interrupt)$/i
+  var stopAriaRe = /停止回答|停止生成|Stop generating|Stop response|Cancel generation|Interrupt/i
+  var stopLooseRe = /停止|Stop/i
+
   function getAttr(el: any, name: any): string {
     if (!el || typeof el.getAttribute !== 'function') return ''
     var val = el.getAttribute(name)
@@ -156,6 +162,9 @@ export function pageTools() {
   }
 
   return {
+    stopExactRe,
+    stopAriaRe,
+    stopLooseRe,
     getAttr,
     getTag,
     getParent,
@@ -182,7 +191,7 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
   var behindDialog = Boolean(opts.behindDialog)
   var {
     getAttr, getTag, getParent, deepElements, containsDeep, hasAncestorMatch,
-    isButtonLike, isDisabled, isSidebarNode, getText,
+    isButtonLike, isDisabled, isSidebarNode, getText, stopExactRe, stopAriaRe, stopLooseRe,
   } = pageTools()
 
   function isInShadow(el: any): boolean {
@@ -518,10 +527,7 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
   }
 
   var stopBtn: any = null
-  var stopExactRe = /^(?:停止|停止回答|停止生成|Stop|Stop generating|Stop response|Cancel generation|Interrupt)$/i
-  var stopAriaRe = /停止回答|停止生成|Stop generating|Stop response|Cancel generation|Interrupt/i
   var stopDtidRe = /(?:^|[-_])(stop|cancel-generation)(?:$|[-_])/i
-  var stopLooseRe = /停止|Stop/i
   var stopScopeEls = composerRoot ? deepElements(composerRoot) : []
   for (var sti = 0; sti < stopScopeEls.length; sti += 1) {
     var stEl = stopScopeEls[sti]
@@ -761,7 +767,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
   var excludedRoles: any = { navigation: 1, banner: 1, complementary: 1, dialog: 1, menu: 1, listbox: 1, tablist: 1, toolbar: 1 }
   var {
     getAttr, getTag, getParent, getChildren, deepElements, containsDeep, hasAncestorMatch,
-    isButtonLike, isDisabled, isSidebarNode, isActionNode, normText, getText, toMd,
+    isButtonLike, isDisabled, isSidebarNode, isActionNode, normText, getText, toMd, stopExactRe, stopAriaRe, stopLooseRe,
   } = pageTools()
 
   function getElementChildren(el: any): any[] {
@@ -862,9 +868,6 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
   var mainScope = mainEl || rootNode
   var mainEls = deepElements(mainScope)
 
-  var stopExactRe = /^(?:停止|停止回答|停止生成|Stop|Stop generating|Stop response|Cancel generation|Interrupt)$/i
-  var stopAriaRe = /停止回答|停止生成|Stop generating|Stop response|Cancel generation|Interrupt/i
-  var stopLooseRe = /停止|Stop/i
   var busy = false
   var compScopeEls = compRoot ? deepElements(compRoot) : []
   for (var sb = 0; sb < compScopeEls.length; sb += 1) {
