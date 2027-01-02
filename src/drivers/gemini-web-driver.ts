@@ -1662,6 +1662,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     // The toolbar comes when a turn is written to its end. A turn that hands the work to sub-agents gets its toolbar as
     // well, but also a row that says how they are doing. Its text is no more than an opening: once they are done the page
     // begins another turn by itself, and the report is in there. A turn that Gemini gives up gets a notice that says so.
+    // A reply that was stopped has no toolbar, but a line that says so. The page keeps other such lines without a word.
     var hasResponseToolbar = false
     var handedOver = false
     var gaveUp = false
@@ -1674,6 +1675,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
       if (partTag === 'RESPONSE-FAILURE-NOTICE') gaveUp = true
       if (
         partTag === 'MESSAGE-ACTIONS' ||
+        (partTag === 'RESPONSE-INFO-LINE' && getText(partEl)) ||
         getAttr(partEl, 'role').toLowerCase() === 'toolbar' ||
         partDt === 'chat-response-action-bar' ||
         partDt === 'response-copy-button'
@@ -2979,8 +2981,8 @@ export class GeminiWebDriver implements WebDriver {
       }
     }
 
-    // Only the toolbar below a reply says that it is written to its end. A page that shows none is not understood, and
-    // then the task goes on until its time is up rather than end with half a reply.
+    // Only the toolbar below a reply says that it is written to its end, or else the line that it was stopped. A page that
+    // shows neither is not understood, and then the task goes on until its time is up rather than end with half a reply.
     const isWritten = source === 'selector' && parsed.hasResponseToolbar !== false
     const hasEnded = isWritten && text === before
     if (hasEnded) this.lastSeenText.delete(resultPath)

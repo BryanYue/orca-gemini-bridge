@@ -2,7 +2,7 @@
 // closed is in fixtures/ego-lite-tabs.json, as the real one did it on 2027-01-01. Every tab can show Gemini: the page
 // has an input box, a Send button, and what was asked and answered, and the functions of the scripts run on it.
 import { readFileSync } from 'node:fs'
-import { El, parse } from './fake-gemini-tab.ts'
+import { El, parse, stoppedLine } from './fake-gemini-tab.ts'
 
 const HOME = 'https://gemini.google.com/app'
 
@@ -31,6 +31,8 @@ interface Conversation {
   asked: string[]
   /** Gemini is at work, whether any tab shows it or not. */
   writing: boolean
+  /** Which of its answers was told to stop. */
+  stopped?: number
   /** What the page shows of it, if not that each question has its answer. See showMoment(). */
   turns?: El[]
   /** When the address of the tab begins to name it. Until then that is the one of a new chat. */
@@ -128,6 +130,11 @@ export class FakeEgoLite {
     return conversation
   }
 
+  /** Stop is pressed, by a script or by the user. */
+  stop(conversation = this.conversations.at(-1)!): void {
+    Object.assign(conversation, { writing: false, stopped: conversation.asked.length - 1 })
+  }
+
   /** Lets the page of the last conversation look as it did at that moment, but for the element `without`. */
   showMoment(name: string, without?: string): void {
     const moment = parse(MOMENTS).children.find((one) => one.getAttribute('name') === name)!
@@ -154,15 +161,16 @@ export class FakeEgoLite {
         new El('div', { role: 'menuitemradio' }, [model], () => void Object.assign(tab, { model, menuOpen: false })),
     )
     const button = shown?.writing
-      ? new El('button', { 'aria-label': '停止回答' }, [], () => void (shown.writing = false))
+      ? new El('button', { 'aria-label': '停止回答' }, [], () => this.stop(shown))
       : new El('button', { 'aria-label': '发送' }, [], () => this.send(tab))
     const turns = shown?.turns ?? (shown?.asked ?? []).flatMap((words, turn, all) => {
       const isWriting = shown!.writing && turn === all.length - 1
+      const isStopped = shown!.stopped === turn
       return [
         new El('user-query', {}, [words]),
         new El('model-response', {}, [
-          new El('message-content', {}, [`The answer ${turn + 1} ${isWriting ? 'so far' : 'to its end'}.`]),
-          ...(isWriting ? [] : [new El('message-actions')]),
+          new El('message-content', {}, [`The answer ${turn + 1} ${isWriting || isStopped ? 'so far' : 'to its end'}.`]),
+          ...(isWriting ? [] : [isStopped ? stoppedLine('你已让系统停止这条回答') : new El('message-actions')]),
         ]),
       ]
     })

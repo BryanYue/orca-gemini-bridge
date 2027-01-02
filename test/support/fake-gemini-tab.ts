@@ -151,6 +151,10 @@ export function parse(html: string): El {
   return root.children[0]
 }
 
+/** What a reply in a chat that was stopped has in place of the toolbar, as seen on 2027-01-02. */
+export const stoppedLine = (words: string, name = 'response-info-line'): El =>
+  parse(`<div><div><${name}><div><div><span>${words}</span></div></div></${name}></div></div>`)
+
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
   ...args: string[]
 ) => (...vals: unknown[]) => Promise<void>
@@ -194,7 +198,7 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
   const question = new El(asked)
   const text = new El(content)
   const answer = new El(answered, {}, [text])
-  // Below a reply that is written to its end. Whether the real page has it below one that was stopped was not seen.
+  // Below a reply that is written to its end. In Task mode nobody has seen what is below one that was stopped.
   const toolbar = new El(options.plain ? 'div' : 'message-actions')
   const placeholder = new El('div', {}, [loading])
   const notYet = new El('div', {}, ['Gemini has not begun.'])
@@ -253,8 +257,9 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
       after(stopsAfter, () => {
         tab.writing = false
         stop.remove()
+        if (mode === 'chat') return answer.append(stoppedLine(words.ended.chat, options.plain ? 'div' : undefined))
         // A reply that never began stays without a word, and this is next to it.
-        if (tab.reply !== 'thinking') (tab.reply === 'starting' ? answer : text).append(words.ended[mode])
+        if (tab.reply !== 'thinking') (tab.reply === 'starting' ? answer : text).append(words.ended.task)
         answer.append(toolbar)
       })
     }

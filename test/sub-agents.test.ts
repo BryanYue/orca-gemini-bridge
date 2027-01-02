@@ -195,6 +195,32 @@ test('an ordinary reply is done at the second look after it is written to its en
   })
 })
 
+test('a reply that the user stops in the browser is done, with what there is of it, and the slot is free', async (t) => {
+  await withOutside({}, async ({ lite, cli, slot, task }) => {
+    lite.answersAtOnce = false
+    const { task_id: id } = await cli(t, 'dispatch', '--target', 'web', '--brief-text', 'Fog signals', '--background')
+    while (!task(id).resultPreview) await new Promise((resolve) => setTimeout(resolve, 20))
+    lite.stop()
+    const { status, result } = await cli(t, 'wait', '--task-id', id, '--wait-seconds', '10')
+    assert.deepEqual([status, result, slot('web-1').status], ['done', 'The answer 1 so far.\n', 'idle'])
+  })
+})
+
+// The page keeps some of its lines without a word in them, so the name alone does not say that this one is in use.
+test('a reply has been stopped if the line about that says something, in whatever language', async () => {
+  await withOutside({}, async (world) => {
+    const { lite, slot } = world
+    const orch = byHand(world)
+    const { id } = await orch.startTask({ briefText: 'Fog signals', target: 'web' })
+    const look = async () => (await orch.pollOnce(id))?.status
+    lite.showMoment('a chat, the user has stopped the reply', 'response-info-line span')
+    assert.deepEqual([await look(), await look(), await look()], ['running', 'running', 'running'])
+    lite.showMoment('a chat, the user has stopped the reply')
+    await look()
+    assert.deepEqual([await look(), slot('web-1').status], ['done', 'idle'])
+  })
+})
+
 for (const moment of [AT_WORK, THEY_ARE_DONE])
   test(`a cancel says that it has not seen Gemini stop, and holds the slot (${moment})`, async (t) => {
     await withOutside({}, async (world) => {
