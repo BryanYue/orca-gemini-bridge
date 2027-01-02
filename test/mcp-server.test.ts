@@ -40,7 +40,7 @@ test('MCP server supports initialize, tools/list, validation, and non-blocking s
         return { ok: true, done: true, responseText: 'ok' }
       },
       async poll() {
-        return { reachable: true, busy: false, done: true, responseText: 'ok' }
+        return { reachable: true, ending: 'written', responseText: 'ok' }
       },
       async stopTask() {
         return true
@@ -197,7 +197,7 @@ function createRoutingHarness(config: Parameters<typeof saveConfig>[0] = {}) {
     },
     async poll() {
       calls.push('web.poll')
-      return { reachable: true, busy: false, done: true, responseText: 'ok' }
+      return { reachable: true, ending: 'written', responseText: 'ok' }
     },
     async stopTask() {
       calls.push('web.stopTask')

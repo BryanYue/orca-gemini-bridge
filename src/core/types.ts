@@ -62,6 +62,9 @@ export interface TaskFollowupRecord {
   briefPath: string
   resultPath: string
   createdAt: number
+  /** How this round ended. Noted once there is a later one, and absent in the records of earlier versions. */
+  status?: TaskStatus
+  reason?: string | null
 }
 
 export interface TaskCallerInfo {

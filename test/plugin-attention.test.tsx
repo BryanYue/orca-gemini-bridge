@@ -79,6 +79,7 @@ test('the panel shows what to do next above the stored error, in the language it
     const stored = '任务执行超过 45 分钟，已停止并返回当前进度'
     saveTask(record('aaaaaa', { reason: 'timeout', error: stored, slotHeld: true }), stateDir)
     saveTask(record('bbbbbb', { status: 'done' }), stateDir)
+    saveTask(record('dddddd', { status: 'cancelled', reason: 'stopped_in_browser', resultPreview: 'A horn' }), stateDir)
     saveTask(
       record('cccccc', {
         target: 'app',
@@ -122,6 +123,9 @@ test('the panel shows what to do next above the stored error, in the language it
       const muted = (text: string) => JSON.stringify(elementShowing(view.tree(), text)).includes('"muted":true')
       assert.equal(muted(stored), true)
       assert.equal(muted(steps[0]), false)
+      // There is nothing to do about a task that was stopped in the browser, but its result is not whole.
+      assert.equal('attention' in of('dddddd'), false)
+      assert.equal(muted(t(language).stoppedInBrowser(true)), true)
       // The approval card already says this, with a button.
       for (const step of of('cccccc').attention!.next_steps) assert.ok(!shown.includes(JSON.stringify(step)), step)
       await view.unmount()

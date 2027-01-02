@@ -236,7 +236,7 @@ export function buildWebInitialPrompt(briefText: string): string {
   ].join('\n')
 }
 
-/** `isFinished`: the round before has ended with its answer. If not, what is quoted may be no more than an opening. */
+/** `isFinished`: what is quoted was written to its end. If not, or if nobody knows, it may be no more than an opening. */
 export function buildWebFollowupPrompt(
   prevTitle: string,
   prevResultText: string,
@@ -264,7 +264,7 @@ export function buildWebFollowupPrompt(
     '',
     isFinished
       ? '以下是前序对话的已确认结论（新开独立会话承接上下文）：'
-      : '上一轮没有写完，以下是到那时写到的部分，可能不完整（新开独立会话承接上下文）：',
+      : '以下是前序对话里没有写完的内容，可能不完整（新开独立会话承接上下文）：',
     `> 任务：${prevTitle}`,
     '',
     `--- ${name} ---`,

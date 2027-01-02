@@ -225,6 +225,8 @@ export interface UiStrings {
   nextStepsLabel: string
   /** Opens the steps whenever it is certain that Gemini got nothing. */
   nothingSent: string
+  /** Of a cancelled round that nobody has to do anything about. `hasText`: Gemini had written something by then. */
+  stoppedInBrowser: (hasText: boolean) => string
   nextSteps: Record<AttentionCode, (about: { unsent: boolean } & StepsAbout) => string[]>
 
   // Worker status bar / notifications / messages
@@ -497,6 +499,10 @@ const ZH_STRINGS: UiStrings = {
 
   nextStepsLabel: '下一步：',
   nothingSent: '这次没有发给 Gemini。',
+  stoppedInBrowser: (hasText) =>
+    hasText
+      ? '这一轮在浏览器里被停掉了。result.md 里是停下前写的部分，不完整。'
+      : '这一轮在浏览器里被停掉了，那时 Gemini 还没有写出内容。',
   nextSteps: {
     approval_needed: () => ['到 Gemini.app 里允许或拒绝，任务会自己接着跑。', '不想继续，就取消这个任务。'],
     no_ego_browser: () => ['装好并打开 ego lite 浏览器，在里面登录 https://gemini.google.com/app ，再发一次。'],
@@ -547,7 +553,7 @@ const ZH_STRINGS: UiStrings = {
     ],
     no_reply: () => [
       '可以到 Gemini 里看原来那条对话，或者重新派发。',
-      'result.md 里就算有字，也只是 Gemini 失败前写的开头，不是结果。',
+      'result.md 里就算有字，也只是 Gemini 放弃前写的，不完整，不要当结果用。',
     ],
     busy: ({ heldSlot, target, space }) =>
       heldSlot
@@ -803,6 +809,10 @@ const EN_STRINGS: UiStrings = {
 
   nextStepsLabel: 'Next:',
   nothingSent: 'Nothing reached Gemini this time.',
+  stoppedInBrowser: (hasText) =>
+    hasText
+      ? 'This round was stopped in the browser. What Gemini had written by then is in result.md, and is incomplete.'
+      : 'This round was stopped in the browser before Gemini had written anything.',
   nextSteps: {
     approval_needed: () => [
       'Allow or deny it in Gemini.app. The task then goes on by itself.',
@@ -864,7 +874,7 @@ const EN_STRINGS: UiStrings = {
     ],
     no_reply: () => [
       'Look at the conversation in Gemini, or dispatch the task again.',
-      'Anything in result.md is only what Gemini wrote before it failed, not the result.',
+      'Anything in result.md is only what Gemini wrote before it gave up. It is incomplete, so do not take it for the result.',
     ],
     busy: ({ heldSlot, target, space }) =>
       heldSlot

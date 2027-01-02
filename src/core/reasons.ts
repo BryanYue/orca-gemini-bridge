@@ -228,7 +228,7 @@ const ZH: ReasonText = {
   webSignInExpired: 'Gemini 网页版登录态已失效',
   webSignedOut: 'ego-browser 中的 Gemini 网页版尚未登录',
   webStateUnreadable: '读取 Gemini 网页版状态失败',
-  webNoReply: 'Gemini 这一轮没有写出回答',
+  webNoReply: 'Gemini 没有写完这一轮就放弃了',
 }
 
 const EN: ReasonText = {
@@ -343,7 +343,7 @@ const EN: ReasonText = {
   webSignInExpired: 'The Gemini Web sign-in has expired',
   webSignedOut: 'Not signed in to Gemini Web in ego lite',
   webStateUnreadable: 'Could not read the Gemini page',
-  webNoReply: 'Gemini did not write an answer this time',
+  webNoReply: 'Gemini gave up before it had finished this answer',
 }
 
 export function reasonText(language: BridgeLanguage): ReasonText {

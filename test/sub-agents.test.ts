@@ -185,7 +185,7 @@ test('a follow-up goes on from the last answer, not from the opening of a resear
   })
 })
 
-const UNFINISHED = '上一轮没有写完'
+const UNFINISHED = '没有写完的内容'
 const CONFIRMED = '已确认结论'
 
 test('a follow-up of a research that has failed gets its opening as such, if there is no answer before it', async () => {
@@ -254,7 +254,7 @@ test('an ordinary reply is done at the second look after it is written to its en
 })
 
 for (const mode of ['readonly_text', 'web_task'])
-  test(`a reply that the user stops in the browser is done, with what there is of it, and the slot is free (${mode})`, async (t) => {
+  test(`a reply that the user stops in the browser is cancelled, with what there is of it, and the slot is free (${mode})`, async (t) => {
     await withOutside({}, async ({ lite, cli, slot, task }) => {
       lite.answersAtOnce = false
       const { task_id: id } = await cli(t, 'dispatch', '--target', 'web', '--mode', mode, '--brief-text', 'Fog signals', '--background')
@@ -268,8 +268,9 @@ for (const mode of ['readonly_text', 'web_task'])
         assert.deepEqual([task(id).status, task(id).resultPreview], ['running', 'The answer 1 so far.\n'], 'gone from the page')
         lite.clock += lite.goneFor
       }
-      const { status, result } = await cli(t, 'wait', '--task-id', id, '--wait-seconds', '10')
-      assert.deepEqual([status, result, slot('web-1').status], ['done', 'The answer 1 so far.\n', 'idle'])
+      const { code, status, reason, result } = await cli(t, 'wait', '--task-id', id, '--wait-seconds', '10')
+      assert.deepEqual([code, status, reason], [4, 'cancelled', 'stopped_in_browser'])
+      assert.deepEqual([result, slot('web-1').status], ['The answer 1 so far.\n', 'idle'])
     })
   })
 
@@ -291,7 +292,7 @@ for (const [moment, words] of Object.entries(STOPPED))
       lite.showMoment(moment, words)
       assert.deepEqual([await look(), await look(), await look()], ['running', 'running', 'running'])
       lite.showMoment(moment)
-      assert.deepEqual([await look(), await look(), slot('web-1').status], ['running', 'done', 'idle'])
+      assert.deepEqual([await look(), await look(), slot('web-1').status], ['running', 'cancelled', 'idle'])
       assert.equal(task(id).resultPreview, 'A horn that is heard when the light\n')
     })
   })

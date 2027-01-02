@@ -5,7 +5,7 @@
 import { taskAttention, type TaskAttention } from './attention.ts'
 import { loadConfig } from './config.ts'
 import { readResultText } from './handoff.ts'
-import { t } from './i18n.ts'
+import { t, type BridgeLanguage } from './i18n.ts'
 import { buildSnapshot, isActiveStatus, loadSlots } from './store.ts'
 import type { SlotRecord, TaskRecord } from './types.ts'
 
@@ -27,6 +27,14 @@ export interface TaskPayloadOptions {
 function workspaceReport(task: TaskRecord): { workspace_changed?: boolean | null } {
   if (task.target !== 'app' || isActiveStatus(task.status)) return {}
   return { workspace_changed: task.workspace?.changed ?? null }
+}
+
+/**
+ * What to say about a round that was stopped in the browser. It has stopped and its slot is free, so nobody has to do
+ * anything: this is neither an error nor an `attention`.
+ */
+export function stoppedNote(task: TaskRecord, language: BridgeLanguage): string | undefined {
+  return task.reason === 'stopped_in_browser' ? t(language).stoppedInBrowser(Boolean(task.resultPreview)) : undefined
 }
 
 export function buildTaskPayload(
@@ -57,7 +65,10 @@ export function buildTaskPayload(
   if (task.status === 'running' && surface === 'mcp') {
     payload.message = t(config.language).mcpTaskRunning
   }
-  if (task.status === 'cancelled' && task.notSent) payload.message = t(config.language).nothingSent
+  if (task.status === 'cancelled') {
+    const message = task.notSent ? t(config.language).nothingSent : stoppedNote(task, config.language)
+    if (message) payload.message = message
+  }
   if (task.status === 'needs_approval') {
     payload.approval_prompt = task.approvalPrompt
     payload.approval_reason = task.approvalReason

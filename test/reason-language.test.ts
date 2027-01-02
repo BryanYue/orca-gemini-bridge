@@ -231,12 +231,21 @@ const SCENARIOS: Array<[name: string, act: (lab: Lab) => Promise<{ id: string } 
     for (let i = 0; i < 3; i++) await lab.orch.pollOnce(task.id)
     return task
   }],
-  ['Web, Gemini writes no answer', async (lab) => {
+  ['Web, Gemini gives up', async (lab) => {
     const task = await lab.startWeb()
-    lab.web.poll = () => json({ reachable: true, busy: false, responseText: '', responseCount: 1, source: 'selector', hasResponseToolbar: true, gaveUp: true })
+    lab.web.poll = () => json({ reachable: true, ending: 'gave_up', responseText: 'A', responseCount: 1, source: 'selector' })
     for (let i = 0; i < 2; i++) await lab.orch.pollOnce(task.id)
     return task
   }],
+  ...['A', ''].map((responseText): (typeof SCENARIOS)[number] => [
+    `Web, stopped in the browser ${responseText ? 'in the middle' : 'before its first word'}`,
+    async (lab) => {
+      const task = await lab.startWeb()
+      lab.web.poll = () => json({ reachable: true, ending: 'stopped', responseText, responseCount: 1, source: 'selector' })
+      for (let i = 0; i < 2; i++) await lab.orch.pollOnce(task.id)
+      return task
+    },
+  ]),
   ['Web, timed out and stopped', async (lab) => timeOut(lab, await lab.startWeb())],
   ['Web, timed out and not stopped', async (lab) => ((lab.web.stop = silent), timeOut(lab, await lab.startWeb()))],
   ['Web, cancelled and not stopped', async (lab) => ((lab.web.stop = silent), lab.orch.cancel((await lab.startWeb()).id))],
@@ -342,9 +351,9 @@ const SAID: Record<string, Record<BridgeLanguage, string>> = {
     zh: '网页弹出了对话框 [diag: ',
     en: 'The page opened a dialog [diag: ',
   },
-  'Web, Gemini writes no answer': {
-    zh: 'Gemini 这一轮没有写出回答',
-    en: 'Gemini did not write an answer this time',
+  'Web, Gemini gives up': {
+    zh: 'Gemini 没有写完这一轮就放弃了',
+    en: 'Gemini gave up before it had finished this answer',
   },
   'Web, timed out and stopped': {
     zh: '任务执行超过 1 分钟，已停止并返回当前进度',

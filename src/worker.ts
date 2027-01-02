@@ -22,6 +22,7 @@ import {
   pruneHistoryLocked,
   reapDeadLeasesLocked,
 } from './core/store.ts'
+import { stoppedNote } from './core/task-payload.ts'
 import { collectResourceTelemetry } from './core/telemetry.ts'
 import type { BridgeConfig, BridgeLanguage, BridgeSnapshot, SlotRecord, TaskRecord } from './core/types.ts'
 import { GeminiAppDriver } from './drivers/gemini-app-driver.ts'
@@ -325,6 +326,7 @@ export function toTaskView(
   slots: SlotRecord[] = [],
 ): BridgeTaskView {
   const attention = taskAttention(task, language, slots)
+  const note = stoppedNote(task, language)
   const rawPreview = task.resultPreview ?? ''
   const resultPreview =
     rawPreview.length > PANEL_PREVIEW_MAX_CHARS
@@ -379,6 +381,7 @@ export function toTaskView(
     error: task.error,
     reason: task.reason,
     ...(attention ? { attention } : {}),
+    ...(note ? { note } : {}),
     overflowedFromApp: task.overflowedFromApp,
     routedReason: task.routedReason,
     workspaceChanged: task.workspace?.changed ?? null,
