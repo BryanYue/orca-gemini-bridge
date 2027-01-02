@@ -180,13 +180,15 @@ for (const [what, writing] of Object.entries(OTHERS)) {
       const { lite, slot, task } = world
       const orch = byHand(world)
       let other: ReturnType<FakeEgoLite['open']>
+      let then: unknown[] = []
       lite.onFilled = async () => {
         other = openOther(world)
         // The dispatch does not go on before the cancel is done, so it cannot say yet that it did not send.
         await orch.cancel(slot('web-1').currentTaskId!)
-        assert.deepEqual([other.writing, slot('web-1').status], [writing, 'error'])
+        then = [other.writing, slot('web-1').status]
       }
       const { id } = await orch.startTask({ briefText: 'Lighthouses', target: 'web' })
+      assert.deepEqual(then, [writing, 'error'])
       assert.deepEqual([other!.writing, lite.conversations.length], [writing, 0])
       assert.deepEqual([task(id).status, task(id).notSent, task(id).error, slot('web-1').status], ['cancelled', true, null, 'idle'])
     })
@@ -198,14 +200,16 @@ for (const [what, writing] of Object.entries(OTHERS)) {
       const orch = byHand(world)
       lite.answersAtOnce = false
       let other: ReturnType<FakeEgoLite['open']>
+      let then: unknown[] = []
       lite.onPress = async () => {
         const [tab] = lite.tabs(SPACE)
         other = openOther(world)
         await orch.cancel(slot('web-1').currentTaskId!)
-        assert.deepEqual([other.writing, slot('web-1').status], [writing, 'error'])
+        then = [other.writing, slot('web-1').status]
         Object.assign(tab, { shows: null, url: HOME })
       }
       const { id } = await orch.startTask({ briefText: 'Lighthouses', target: 'web' })
+      assert.deepEqual(then, [writing, 'error'])
       assert.deepEqual([other!.writing, lite.conversations.map((one) => one.writing)], [writing, [false]])
       assert.deepEqual([task(id).status, task(id).error, slot('web-1').status], ['cancelled', null, 'idle'])
     })
@@ -222,6 +226,44 @@ for (const [what, writing] of Object.entries(OTHERS)) {
     })
   })
 }
+
+test('a cancel stops the message that has just gone out, before the dispatch says that it has', async () => {
+  await withOutside({}, async (world) => {
+    const { lite, slot, task } = world
+    const orch = byHand(world)
+    lite.answersAtOnce = false
+    let then: unknown[] = []
+    lite.onPress = async () => {
+      lite['send'](lite.tabs(SPACE)[0])
+      const id = slot('web-1').currentTaskId!
+      await orch.cancel(id)
+      then = [lite.conversations[0].writing, task(id).status, task(id).error]
+    }
+    await orch.startTask({ briefText: 'Lighthouses', target: 'web' })
+    assert.deepEqual(then, [false, 'cancelled', null])
+    assert.deepEqual([lite.conversations.length, slot('web-1').status], [1, 'idle'])
+  })
+})
+
+// All follow-ups of a task begin with the same words.
+test('once the conversation of the task has a number, another one with the same question is neither read nor stopped', async () => {
+  await withOutside({}, async (world) => {
+    const { lite, slot, task } = world
+    lite.answersAtOnce = false
+    const { id } = await byHand(world).startTask({ briefText: 'Lighthouses', target: 'web' })
+    // Another poller each time, as when the one before is gone.
+    const look = async () => (await byHand(world).pollOnce(id))?.status
+    const [mine] = lite.conversations
+    lite.clock += lite.namedAfter
+    assert.equal(await look(), 'running')
+    const other = lite.open(lite.tabs(SPACE)[0], { url: `${HOME}/own`, asked: [...mine.asked], writing: false })
+    for (let n = 0; n < 3; n += 1) assert.equal(await look(), 'running')
+    assert.match(task(id).resultPreview, /^The answer 1 so far/)
+    other.writing = true
+    await byHand(world).cancel(id)
+    assert.deepEqual([other.writing, mine.writing, slot('web-1').status], [true, true, 'error'])
+  })
+})
 
 test('a conversation without a number is read and stopped for as long as its question is there', async () => {
   await withOutside({}, async (world) => {
