@@ -151,14 +151,24 @@ export function parse(html: string): El {
   return root.children[0]
 }
 
+/** What a reply that was stopped has in place of the toolbar, in a chat and in Task mode, as seen on 2027-01-02. */
+export const stoppedNote = (mode: 'chat' | 'task', words: string): El =>
+  parse(
+    mode === 'chat'
+      ? `<div><div><response-info-line><div><div><span>${words}</span></div></div></response-info-line></div></div>`
+      : `<div class="response-footer has-thoughts"><div class="stopped-task-message"><span>${words}</span></div></div>`,
+  )
+
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
   ...args: string[]
 ) => (...vals: unknown[]) => Promise<void>
 
 /** `time` is the clock of the bridge, so that the reply also grows between two looks of the poller. */
 export function openGeminiTab(time: { clock: number }, options: FakeTabOptions = {}) {
-  const { mode = 'chat', language = 'zh', stopsAfter = mode === 'task' ? 5000 : 100 } = options
-  const { dialogs = mode === 'task' ? [STOP_DIALOG[language]] : [], readableAfter = stopsAfter, loading = '' } = options
+  const { mode = 'chat', language = 'zh', stopsAfter = mode === 'task' ? 4300 : 100 } = options
+  // In Task mode the reply comes back a moment after the Stop button is gone.
+  const { readableAfter = mode === 'task' && stopsAfter !== null ? stopsAfter + 700 : stopsAfter, loading = '' } = options
+  const { dialogs = mode === 'task' ? [STOP_DIALOG[language]] : [] } = options
   const words = WORDS[language]
 
   const tab = {
@@ -194,7 +204,7 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
   const question = new El(asked)
   const text = new El(content)
   const answer = new El(answered, {}, [text])
-  // Below a reply that is written to its end. Whether the real page has it below one that was stopped was not seen.
+  // Below a reply that is written to its end. One that was stopped has none.
   const toolbar = new El(options.plain ? 'div' : 'message-actions')
   const placeholder = new El('div', {}, [loading])
   const notYet = new El('div', {}, ['Gemini has not begun.'])
@@ -253,9 +263,8 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
       after(stopsAfter, () => {
         tab.writing = false
         stop.remove()
-        // A reply that never began stays without a word, and this is next to it.
-        if (tab.reply !== 'thinking') (tab.reply === 'starting' ? answer : text).append(words.ended[mode])
-        answer.append(toolbar)
+        // Next to the words of the reply, of which there are none if it never began.
+        answer.append(options.plain ? new El('div', {}, [words.ended[mode]]) : stoppedNote(mode, words.ended[mode]))
       })
     }
     if ((mode === 'task' || tab.reply === 'starting') && readableAfter !== null) {

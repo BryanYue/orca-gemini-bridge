@@ -38,7 +38,11 @@ export interface WebBaselineState extends WebTab {
   promptSnippet?: string
   promptNorm?: string
   prevBlockSignatures?: string[]
-  lastSeenText?: string
+  /**
+   * The reply, if the last look that could be had found it written. Empty if Gemini has given up without a word. Up to
+   * 0.3.1 there was a `lastSeenText`, which was also kept while Gemini was at work.
+   */
+  writtenText?: string
   unreachableStreak?: number
 }
 
@@ -110,7 +114,7 @@ function loadBaseline(resultPath: string): WebBaselineState | null {
       if (Array.isArray(raw.prevBlockSignatures)) {
         state.prevBlockSignatures = raw.prevBlockSignatures.filter((s): s is string => typeof s === 'string')
       }
-      if (typeof raw.lastSeenText === 'string') state.lastSeenText = raw.lastSeenText
+      if (typeof raw.writtenText === 'string') state.writtenText = raw.writtenText
       if (typeof raw.unreachableStreak === 'number' && Number.isFinite(raw.unreachableStreak)) {
         state.unreachableStreak = raw.unreachableStreak
       }
@@ -1519,6 +1523,20 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     return normText(el.innerText || el.textContent || '')
   }
 
+  /**
+   * A reply that was stopped has a line about that in a chat, and a message in Task mode. Once the page is loaded again,
+   * Task mode has the state of the whole task instead: that of one step or sub-agent is no reason to stop looking. Without
+   * a word it says nothing, as the page keeps some such lines empty.
+   */
+  function saysStopped(el: any): boolean {
+    var classes = getAttr(el, 'class').split(/\s+/)
+    var isNote =
+      getTag(el) === 'RESPONSE-INFO-LINE' ||
+      classes.indexOf('stopped-task-message') >= 0 ||
+      (classes.indexOf('status-cancelled') >= 0 && getTag(getParent(el)) === 'REMY-GOAL-STATUS-FOOTER')
+    return isNote && getText(el) !== ''
+  }
+
   function toMd(el: any): string {
     if (!el) return ''
     if (typeof serializeFn === 'function') return String(serializeFn(el) || '').trim()
@@ -1662,6 +1680,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     // The toolbar comes when a turn is written to its end. A turn that hands the work to sub-agents gets its toolbar as
     // well, but also a row that says how they are doing. Its text is no more than an opening: once they are done the page
     // begins another turn by itself, and the report is in there. A turn that Gemini gives up gets a notice that says so.
+    // A reply that was stopped has no toolbar.
     var hasResponseToolbar = false
     var handedOver = false
     var gaveUp = false
@@ -1674,6 +1693,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
       if (partTag === 'RESPONSE-FAILURE-NOTICE') gaveUp = true
       if (
         partTag === 'MESSAGE-ACTIONS' ||
+        saysStopped(partEl) ||
         getAttr(partEl, 'role').toLowerCase() === 'toolbar' ||
         partDt === 'chat-response-action-bar' ||
         partDt === 'response-copy-button'
@@ -2740,7 +2760,7 @@ try {
 export class GeminiWebDriver implements WebDriver {
   readonly runner: EgoCommandRunner
   private readonly language: () => BridgeLanguage
-  private readonly lastSeenText = new Map<string, string>()
+  private readonly writtenText = new Map<string, string>()
   private readonly unreachableStreaks = new Map<string, number>()
 
   private readonly sleep: (ms: number) => Promise<void>
@@ -2762,7 +2782,7 @@ export class GeminiWebDriver implements WebDriver {
 
   async dispatch(input: WebDispatchInput): Promise<WebDispatchOutput> {
     const spaceName = input.slot.taskSpaceName || `gemini-bridge-web-${input.slot.index}`
-    this.lastSeenText.delete(input.resultPath)
+    this.writtenText.delete(input.resultPath)
     this.unreachableStreaks.delete(input.resultPath)
     const stagePath = getStagePath(input.resultPath)
     rmSync(stagePath, { force: true })
@@ -2814,7 +2834,7 @@ export class GeminiWebDriver implements WebDriver {
         prevBlockSignatures: Array.isArray(parsed?.prevBlockSignatures)
           ? parsed.prevBlockSignatures.filter((s): s is string => typeof s === 'string')
           : [],
-        lastSeenText: undefined,
+        writtenText: undefined,
         unreachableStreak: 0,
       })
     }
@@ -2870,18 +2890,17 @@ export class GeminiWebDriver implements WebDriver {
     }>(res.stdout, res.stderr)
 
     const persistPollState = (patch: {
-      lastSeenText?: string | undefined
+      writtenText?: string | undefined
       unreachableStreak?: number
     }) => {
       if (!baseline) return
       saveBaseline(resultPath, {
         ...baseline,
-        lastSeenText: patch.lastSeenText,
+        writtenText: patch.writtenText,
         unreachableStreak: patch.unreachableStreak,
       })
     }
-    /** The reply as the poll before this one has read it. Empty only if Gemini had given up without a word by then. */
-    const before = this.lastSeenText.get(resultPath) ?? baseline?.lastSeenText
+    const before = this.writtenText.get(resultPath) ?? baseline?.writtenText
 
     const currentStreak =
       this.unreachableStreaks.get(resultPath) ?? baseline?.unreachableStreak ?? 0
@@ -2890,7 +2909,7 @@ export class GeminiWebDriver implements WebDriver {
       const streak = currentStreak + 1
       if (streak < 3) {
         this.unreachableStreaks.set(resultPath, streak)
-        persistPollState({ lastSeenText: before, unreachableStreak: streak })
+        persistPollState({ writtenText: before, unreachableStreak: streak })
         return { reachable: true, busy: true, done: false }
       }
       this.unreachableStreaks.delete(resultPath)
@@ -2904,8 +2923,8 @@ export class GeminiWebDriver implements WebDriver {
     }
     if (parsed.needsLogin) {
       this.unreachableStreaks.delete(resultPath)
-      this.lastSeenText.delete(resultPath)
-      persistPollState({ lastSeenText: undefined, unreachableStreak: 0 })
+      this.writtenText.delete(resultPath)
+      persistPollState({ writtenText: undefined, unreachableStreak: 0 })
       return {
         reachable: parsed.reachable,
         busy: false,
@@ -2918,8 +2937,8 @@ export class GeminiWebDriver implements WebDriver {
       const msg = parsed.error ?? ''
       if (parsed.spaceMissing) {
         this.unreachableStreaks.delete(resultPath)
-        this.lastSeenText.delete(resultPath)
-        persistPollState({ lastSeenText: undefined, unreachableStreak: 0 })
+        this.writtenText.delete(resultPath)
+        persistPollState({ writtenText: undefined, unreachableStreak: 0 })
         return {
           reachable: false,
           busy: false,
@@ -2930,7 +2949,7 @@ export class GeminiWebDriver implements WebDriver {
       const streak = currentStreak + 1
       if (streak < 3) {
         this.unreachableStreaks.set(resultPath, streak)
-        persistPollState({ lastSeenText: before, unreachableStreak: streak })
+        persistPollState({ writtenText: before, unreachableStreak: streak })
         return { reachable: true, busy: true, done: false }
       }
       this.unreachableStreaks.delete(resultPath)
@@ -2962,36 +2981,26 @@ export class GeminiWebDriver implements WebDriver {
 
     // Without the notice an empty turn says nothing. One was seen in a research whose report came in the turn after it.
     const hasFailed = !text && parsed.gaveUp === true
-    if (parsed.busy || (!text && !hasFailed) || isStalePreviousReply) {
-      if (text && !isStalePreviousReply) {
-        this.lastSeenText.set(resultPath, text)
-        persistPollState({ lastSeenText: text, unreachableStreak: 0 })
-      } else if (before === '' || currentStreak > 0) {
-        if (!before) this.lastSeenText.delete(resultPath)
-        persistPollState({ lastSeenText: before || undefined, unreachableStreak: 0 })
-      }
-      return {
-        reachable: true,
-        busy: true,
-        done: false,
-        responseText: isStalePreviousReply ? '' : text,
-        convUrl: parsed.convUrl ?? null,
-      }
-    }
-
-    // Only the toolbar below a reply says that it is written to its end. A page that shows none is not understood, and
-    // then the task goes on until its time is up rather than end with half a reply.
-    const isWritten = source === 'selector' && parsed.hasResponseToolbar !== false
+    // Only the toolbar below a reply says that it is written to its end, or else the line that it was stopped. A page that
+    // shows neither is not understood, and then the task goes on until its time is up rather than end with half a reply.
+    const isWritten =
+      !parsed.busy &&
+      !isStalePreviousReply &&
+      (text !== '' || hasFailed) &&
+      source === 'selector' &&
+      parsed.hasResponseToolbar !== false
+    // It takes two looks in a row. An opening has its toolbar about 0.1 seconds before the sub-agents can be seen.
     const hasEnded = isWritten && text === before
-    if (hasEnded) this.lastSeenText.delete(resultPath)
-    else this.lastSeenText.set(resultPath, text)
-    persistPollState({ lastSeenText: hasEnded ? undefined : text, unreachableStreak: 0 })
+    const writtenText = isWritten && !hasEnded ? text : undefined
+    if (writtenText === undefined) this.writtenText.delete(resultPath)
+    else this.writtenText.set(resultPath, writtenText)
+    if (writtenText !== before || currentStreak > 0) persistPollState({ writtenText, unreachableStreak: 0 })
     return {
       reachable: true,
       busy: !hasEnded,
       done: hasEnded && !hasFailed,
       gaveUp: hasEnded && hasFailed,
-      responseText: text,
+      responseText: isStalePreviousReply ? '' : text,
       convUrl: parsed.convUrl ?? null,
     }
   }

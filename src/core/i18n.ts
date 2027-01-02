@@ -513,7 +513,10 @@ const ZH_STRINGS: UiStrings = {
             '到 ego lite 里看一下 Gemini 页面：有弹窗就关掉，没加载完就等一下，再发一次。',
             '还不行就运行 `orca-gemini-bridge doctor --target web`。',
           ]
-        : ['确认 Gemini.app 已打开并登录，再发一次。', '还不行就运行 `orca-gemini-bridge doctor --target app`。'],
+        : [
+            '错误里写了怎么做的，先照着做；没写的，确认 Gemini.app 已打开并登录。然后再发一次。',
+            '还不行就运行 `orca-gemini-bridge doctor --target app`。',
+          ],
     maybe_sent: ({ heldSlot, target, space }) => [
       target === 'web'
         ? `先到 ${WEB_ZH.tab(space)}看这条任务发出去没有，不要直接重发。`
@@ -822,7 +825,7 @@ const EN_STRINGS: UiStrings = {
             'If it still fails, run `orca-gemini-bridge doctor --target web`.',
           ]
         : [
-            'Check that Gemini.app is open and signed in, then send it again.',
+            'If the error says what to do, do that first. If it does not, check that Gemini.app is open and signed in. Then send it again.',
             'If it still fails, run `orca-gemini-bridge doctor --target app`.',
           ],
     maybe_sent: ({ heldSlot, target, space }) => [

@@ -2,7 +2,7 @@
 // closed is in fixtures/ego-lite-tabs.json, as the real one did it on 2027-01-01. Every tab can show Gemini: the page
 // has an input box, a Send button, and what was asked and answered, and the functions of the scripts run on it.
 import { readFileSync } from 'node:fs'
-import { El, parse } from './fake-gemini-tab.ts'
+import { El, parse, stoppedNote } from './fake-gemini-tab.ts'
 
 const HOME = 'https://gemini.google.com/app'
 
@@ -31,6 +31,11 @@ interface Conversation {
   asked: string[]
   /** Gemini is at work, whether any tab shows it or not. */
   writing: boolean
+  /** What was asked first was sent in this mode. */
+  mode?: 'chat' | 'task'
+  /** Which of its answers was told to stop. In Task mode the page shows nothing of it until `backAt`. */
+  stopped?: number
+  backAt?: number
   /** What the page shows of it, if not that each question has its answer. See showMoment(). */
   turns?: El[]
   /** When the address of the tab begins to name it. Until then that is the one of a new chat. */
@@ -87,6 +92,8 @@ export class FakeEgoLite {
   onPress = async () => {}
   /** How long the address of a new conversation takes to name it: 3 to 16 seconds in the recordings of 2027-01-02. */
   namedAfter = 3000
+  /** How long a task is gone from its page after it was stopped, as seen on 2027-01-02. */
+  goneFor = 2000
   /** The input box cannot be emptied any more. */
   keepsText = false
   /** What was written into an input box, sent or not. */
@@ -128,10 +135,16 @@ export class FakeEgoLite {
     return conversation
   }
 
-  /** Lets the page of the last conversation look as it did at that moment, but for the element `without`. */
-  showMoment(name: string, without?: string): void {
+  /** Stop is pressed, by a script or by the user. */
+  stop(conversation = this.conversations.at(-1)!): void {
+    const backAt = conversation.mode === 'task' ? this.clock + this.goneFor : 0
+    Object.assign(conversation, { writing: false, stopped: conversation.asked.length - 1, backAt })
+  }
+
+  /** Lets the page of the last conversation look as it did at that moment, but for the elements `without`. */
+  showMoment(name: string, ...without: string[]): void {
     const moment = parse(MOMENTS).children.find((one) => one.getAttribute('name') === name)!
-    if (without) moment.querySelector(without)!.remove()
+    for (const element of without) moment.querySelector(element)!.remove()
     Object.assign(this.conversations.at(-1)!, { turns: moment.children, writing: moment.getAttribute('stop') === 'yes' })
   }
 
@@ -154,18 +167,21 @@ export class FakeEgoLite {
         new El('div', { role: 'menuitemradio' }, [model], () => void Object.assign(tab, { model, menuOpen: false })),
     )
     const button = shown?.writing
-      ? new El('button', { 'aria-label': '停止回答' }, [], () => void (shown.writing = false))
+      ? new El('button', { 'aria-label': '停止回答' }, [], () => this.stop(shown))
       : new El('button', { 'aria-label': '发送' }, [], () => this.send(tab))
-    const turns = shown?.turns ?? (shown?.asked ?? []).flatMap((words, turn, all) => {
+    const note = shown?.mode === 'task' ? stoppedNote('task', '你已停止此任务') : stoppedNote('chat', '你已让系统停止这条回答')
+    const answers = shown?.turns ?? (shown?.asked ?? []).flatMap((words, turn, all) => {
       const isWriting = shown!.writing && turn === all.length - 1
+      const isStopped = shown!.stopped === turn
       return [
         new El('user-query', {}, [words]),
         new El('model-response', {}, [
-          new El('message-content', {}, [`The answer ${turn + 1} ${isWriting ? 'so far' : 'to its end'}.`]),
-          ...(isWriting ? [] : [new El('message-actions')]),
+          new El('message-content', {}, [`The answer ${turn + 1} ${isWriting || isStopped ? 'so far' : 'to its end'}.`]),
+          ...(isWriting ? [] : [isStopped ? note : new El('message-actions')]),
         ]),
       ]
     })
+    const turns = this.clock < (shown?.backAt ?? 0) ? [] : answers
     const composer = new El('form', {}, [tab.input, ...(this.has(tab, 'buttons') ? buttons : []), button])
     return new El('body', {}, [header, new El('main', {}, [...turns, composer]), ...(tab.menuOpen ? menu : [])])
   }
@@ -174,7 +190,8 @@ export class FakeEgoLite {
     if (!words) return
     tab.input.textContent = ''
     if (!tab.shows) {
-      tab.shows = { url: `${HOME}/c${this.conversations.length + 1}`, asked: [], writing: false, namedAt: this.clock + this.namedAfter }
+      const url = `${HOME}/c${this.conversations.length + 1}`
+      tab.shows = { url, asked: [], writing: false, mode: tab.mode, namedAt: this.clock + this.namedAfter }
       this.conversations.push(tab.shows)
       tab.url = tab.shows.url
     }
