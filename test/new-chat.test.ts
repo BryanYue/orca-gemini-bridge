@@ -222,6 +222,6 @@ test('the user opens a conversation of their own while the text is being written
     const reply = await dispatch(world, t, 'the task')
     assert.deepEqual([tasksIn(world), slot('app-1').status], [{ mine: MINE.sent }, 'idle'])
     // The text is in the input box of that conversation now.
-    assert.deepEqual([reply.status, reply.reason, reply.error, reply.attention.code], ['failed', 'dispatch_failed', reasonText('zh').appTextInTheWay, 'not_sent'])
+    assert.deepEqual([reply.status, reply.reason, reply.error, reply.attention.code], ['failed', 'dispatch_failed', reasonText('zh').appSwitchedAway(true), 'not_sent'])
   })
 })

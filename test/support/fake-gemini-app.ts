@@ -16,6 +16,10 @@ export interface FakeConversation {
   folder?: string
   /** Text of a card that is not about access to a folder. */
   question?: string
+  /** Tool named in the card. No such card was ever recorded, so it is built like the one about a folder. */
+  tool?: string
+  /** What Gemini wrote before it came up with the card, as `<role> <text>`. In the real window both are in one cell. */
+  said?: string[]
 }
 
 const STATUS = { idle: '', running: '进行中', waiting: '需要注意' } as const
@@ -53,6 +57,8 @@ export class FakeGeminiApp implements OrcaComputerRunner {
   library: 'opens' | 'missing' | 'stuck' = 'opens'
   /** What is in the input box. */
   draft = ''
+  /** Whether 任务 is selected on the new-chat screen. */
+  inTaskMode = true
   /** Title Gemini gives the next new conversation. */
   nextTitle = 'Untitled'
   /** How long that takes. */
@@ -180,7 +186,8 @@ export class FakeGeminiApp implements OrcaComputerRunner {
     add(3, 'composer', `text entry area (settable) ${placeholder}${this.draft ? ` ${this.draft}` : ''}`)
     add(2, 'attach', 'button 附加')
     add(2, 'model', 'button Neon，选择模型, Secondary Actions: Neon')
-    if (this.draft) add(2, 'submit', 'button 提交', () => this.send())
+    // That blanks alone do not bring it up was not seen in the real window.
+    if (this.draft.trim()) add(2, 'submit', 'button 提交', () => this.send())
     if (open?.state === 'running' && !loading) {
       add(2, 'stop', 'button 停止回答', () => {
         this.log.push(`stop:${where}`)
@@ -194,8 +201,11 @@ export class FakeGeminiApp implements OrcaComputerRunner {
       })
     }
     if (!open) {
-      add(2, 'mode-chat', 'button 对话')
-      add(2, 'mode-task', 'button (selected) 任务')
+      add(2, 'mode-chat', `button ${this.inTaskMode ? '' : '(selected) '}对话`)
+      add(2, 'mode-task', `button ${this.inTaskMode ? '(selected) ' : ''}任务`, () => {
+        this.log.push('task-mode')
+        this.inTaskMode = true
+      })
     } else if (!loading) {
       add(2, 'chat-scroll', 'scroll area, Secondary Actions: scroll up, scroll down')
       open.sent.forEach((text, turn) => {
@@ -210,9 +220,11 @@ export class FakeGeminiApp implements OrcaComputerRunner {
         add(5, `${where} reply`, `text ${open.reply}, Secondary Actions: 显示菜单`)
       }
       if (open.state === 'waiting') {
-        const heading = open.question ? '搜索文件夹' : `要授予对“\u2068${open.folder ?? 'demo-app'}\u2069”的访问权限吗？`
+        const access = `要授予对“\u2068${open.folder ?? 'demo-app'}\u2069”的访问权限吗？`
+        const heading = open.question ? '搜索文件夹' : open.tool ? `要运行“${open.tool}”吗？` : access
         add(3, `${where} card-row`, 'table row 正在等待输入')
         add(4, `${where} card-cell`, 'cell 正在等待输入')
+        open.said?.forEach((line, i) => add(5, `${where} said ${i}`, line))
         add(5, `${where} card`, `container ${heading}`)
         add(6, `${where} card-title`, `heading ${heading}`)
         if (open.question) add(6, `${where} card-text`, `text ${open.question}`)
