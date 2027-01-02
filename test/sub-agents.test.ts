@@ -53,6 +53,43 @@ test('a research is done when its report is written, and not before', async (t) 
   })
 })
 
+/** Who looks at the page: one poller, or another one each time, as when the one before is gone. */
+const LOOKERS = {
+  'one poller': (world: Outside) => {
+    const orch = byHand(world)
+    return (id: string) => orch.pollOnce(id)
+  },
+  'a new poller each time': (world: Outside) => (id: string) => byHand(world).pollOnce(id),
+}
+
+// In this order, as recorded twice on 2027-01-02. The toolbar was there 98 and 134 ms before the row was, which is time
+// for one look, but not for two.
+const ROW = 'remy-subagents-status-row'
+const TOOLBAR = 'message-actions'
+const HANDING_OVER: Array<[what: string, stop: boolean, notYet: string[]]> = [
+  ['the opening is complete, and Stop is still there', true, [TOOLBAR, ROW]],
+  ['Stop is gone', false, [TOOLBAR, ROW]],
+  ['the toolbar is there', false, [ROW]],
+  ['the row of the sub-agents is there', false, []],
+]
+for (const [who, looker] of Object.entries(LOOKERS))
+  test(`an opening is not the answer, although its toolbar is there before the sub-agents are (${who})`, async () => {
+    await withOutside({}, async (world) => {
+      const { lite, slot } = world
+      const { id } = await byHand(world).startTask({ briefText: 'Lighthouses', target: 'web', mode: 'web_task' })
+      const pollOnce = looker(world)
+      const look = async () => (await pollOnce(id))?.status
+      // The second time as when the page is opened again.
+      for (const [what, stop, notYet] of [...HANDING_OVER, ...HANDING_OVER.slice(2)]) {
+        lite.showMoment(AT_WORK, ...notYet)
+        lite.conversations[0].writing = stop
+        assert.equal(await look(), 'running', what)
+      }
+      lite.showMoment('research, the report is written')
+      assert.deepEqual([await look(), await look(), slot('web-1').status], ['running', 'done', 'idle'])
+    })
+  })
+
 for (const language of ['zh', 'en'] as const)
   test(`a research whose next turn has failed is not done: there is no report, and the user is told so (${language})`, async (t) => {
     await withOutside({ language }, async (world) => {
@@ -75,22 +112,42 @@ for (const language of ['zh', 'en'] as const)
     })
   })
 
-test('a turn has failed when two looks in a row say so', async () => {
-  await withOutside({}, async (world) => {
-    const { lite, slot } = world
-    const orch = byHand(world)
-    const { id } = await orch.startTask({ briefText: 'Lighthouses', target: 'web', mode: 'web_task' })
-    const look = async () => (await orch.pollOnce(id))?.status
-    lite.showMoment(GAVE_UP)
-    assert.equal(await look(), 'running')
-    // The user has Gemini try again.
-    lite.showMoment('research, the page has begun the next turn by itself')
-    assert.equal(await look(), 'running')
-    lite.showMoment(GAVE_UP)
-    assert.deepEqual([await look(), slot('web-1').status], ['running', 'busy'])
-    assert.deepEqual([await look(), slot('web-1').status], ['failed', 'idle'])
+for (const [who, looker] of Object.entries(LOOKERS))
+  test(`a turn has failed when two looks in a row say so (${who})`, async () => {
+    await withOutside({}, async (world) => {
+      const { lite, slot } = world
+      const { id } = await byHand(world).startTask({ briefText: 'Lighthouses', target: 'web', mode: 'web_task' })
+      const pollOnce = looker(world)
+      const look = async () => (await pollOnce(id))?.status
+      lite.showMoment(GAVE_UP)
+      assert.equal(await look(), 'running')
+      // The user has Gemini try again.
+      lite.showMoment('research, the page has begun the next turn by itself')
+      assert.equal(await look(), 'running')
+      lite.showMoment(GAVE_UP)
+      assert.deepEqual([await look(), slot('web-1').status], ['running', 'busy'])
+      assert.deepEqual([await look(), slot('web-1').status], ['failed', 'idle'])
+    })
   })
-})
+
+for (const [who, looker] of Object.entries(LOOKERS))
+  test(`looks that read nothing end a task only if they come one after the other (${who})`, async () => {
+    await withOutside({}, async (world) => {
+      const { lite } = world
+      lite.answersAtOnce = false
+      const { id } = await byHand(world).startTask({ briefText: 'Lighthouses', target: 'web' })
+      const pollOnce = looker(world)
+      const look = async () => (await pollOnce(id))?.status
+      const { run } = lite
+      let isAway = false
+      lite.run = async (script) => (isAway ? [] : run.call(lite, script))
+      for (const away of [true, true, false, true, true]) {
+        isAway = away
+        assert.equal(await look(), 'running')
+      }
+      assert.equal(await look(), 'failed')
+    })
+  })
 
 // A research was seen to have an empty turn of which Gemini did not say that it had failed. The report came in the next.
 test('a turn without a word has not failed unless Gemini says so', async () => {

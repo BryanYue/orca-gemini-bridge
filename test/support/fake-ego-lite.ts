@@ -135,10 +135,10 @@ export class FakeEgoLite {
     Object.assign(conversation, { writing: false, stopped: conversation.asked.length - 1 })
   }
 
-  /** Lets the page of the last conversation look as it did at that moment, but for the element `without`. */
-  showMoment(name: string, without?: string): void {
+  /** Lets the page of the last conversation look as it did at that moment, but for the elements `without`. */
+  showMoment(name: string, ...without: string[]): void {
     const moment = parse(MOMENTS).children.find((one) => one.getAttribute('name') === name)!
-    if (without) moment.querySelector(without)!.remove()
+    for (const element of without) moment.querySelector(element)!.remove()
     Object.assign(this.conversations.at(-1)!, { turns: moment.children, writing: moment.getAttribute('stop') === 'yes' })
   }
 

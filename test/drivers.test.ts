@@ -1863,3 +1863,24 @@ test('v0.1.3 hardening: CSP-safe scripts, side-nav exclusion inside main, toolba
     rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('an answer that was on the page before a round was sent is not the reply to it', async () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'gb-web-earlier-'))
+  try {
+    const slot = { id: 'web-1', index: 1, taskSpaceName: 'gemini-bridge-web-1' } as SlotRecord
+    const resultPath = path.join(tmpDir, 'result.md')
+    let said: object = { ok: true, prevCount: 1, prevLastText: 'an earlier answer', prevBlockSignatures: [] }
+    const runScript = async () => ({ ok: true, stdout: `__GEMINI_BRIDGE_JSON__:${JSON.stringify(said)}`, stderr: '' })
+    const driver = new GeminiWebDriver({ runner: { runScript } })
+    await driver.dispatch({ taskId: 'w-earlier', slot, prompt: 'hi', resultPath, egoServerName: '', timeoutSec: 30 })
+    const look = async (responseCount: number, responseText: string) => {
+      said = { reachable: true, busy: false, source: 'selector', hasResponseToolbar: true, responseCount, responseText }
+      const seen = await driver.poll(slot, resultPath, '')
+      return [seen.done, seen.responseText]
+    }
+    for (let read = 0; read < 3; read += 1) assert.deepEqual(await look(1, 'an earlier answer'), [false, ''])
+    assert.deepEqual([await look(2, 'the reply'), await look(2, 'the reply')], [[false, 'the reply'], [true, 'the reply']])
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
