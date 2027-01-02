@@ -3,14 +3,16 @@ import { buildTaskSpaceAcquireJs, RESULT_MARKER } from './ego-browser.ts'
 import { serializeGeminiMessageElement } from './web-markdown.ts'
 import type { WebBaselineState } from './web-round-files.ts'
 
-// Self-contained structural page inspector injected into ego-browser page.evaluate via .toString().
-// Keep body free of external helpers and non-erasable TypeScript syntax.
-export function inspectGeminiWebPage(doc: any, options?: any): any {
-  var opts = options || {}
-  var markTargets = Boolean(opts.markTargets)
-  // An open dialog marks the page behind it as hidden, but only for screen readers. With this, what is there counts.
-  var behindDialog = Boolean(opts.behindDialog)
-  var skipTags: any = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1 }
+/**
+ * What the three page functions below have in common. They call it by this name, so each page call that one of them is
+ * injected into needs `const pageTools = ${pageTools.toString()}` as well. Keep the body free of anything from outside.
+ */
+export function pageTools() {
+  // What a Stop button says: one of these and nothing else, or one of these somewhere in its label. Next to the input box
+  // the word Stop anywhere will do.
+  var stopExactRe = /^(?:停止|停止回答|停止生成|Stop|Stop generating|Stop response|Cancel generation|Interrupt)$/i
+  var stopAriaRe = /停止回答|停止生成|Stop generating|Stop response|Cancel generation|Interrupt/i
+  var stopLooseRe = /停止|Stop/i
 
   function getAttr(el: any, name: any): string {
     if (!el || typeof el.getAttribute !== 'function') return ''
@@ -33,18 +35,6 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
     return null
   }
 
-  function isInShadow(el: any): boolean {
-    var cur = el
-    while (cur) {
-      if (typeof cur.getRootNode === 'function') {
-        var root = cur.getRootNode()
-        if (root && root.host) return true
-      }
-      cur = cur.parentElement || (cur.parentNode && cur.parentNode.nodeType === 1 ? cur.parentNode : null)
-    }
-    return false
-  }
-
   function getChildren(node: any): any[] {
     if (!node) return []
     if (node.children) return Array.from(node.children)
@@ -60,19 +50,20 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
     return []
   }
 
-  function deepElements(root: any): any[] {
+  // `alsoSkip` names more tags that are passed over, with all that is in them.
+  function deepElements(root: any, alsoSkip?: any): any[] {
+    var skipTags: any = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1 }
     var out: any[] = []
     if (!root) return out
     var stack: any[] = [root]
     var visited: any[] = []
     while (stack.length > 0) {
       var cur = stack.pop()
-      if (!cur) continue
-      if (visited.indexOf(cur) !== -1) continue
+      if (!cur || visited.indexOf(cur) !== -1) continue
       visited.push(cur)
       var isElem = cur.nodeType === 1 || Boolean(cur.tagName)
       if (isElem) {
-        if (skipTags[getTag(cur)]) continue
+        if (skipTags[getTag(cur)] || (alsoSkip && alsoSkip[getTag(cur)])) continue
         out.push(cur)
       }
       var kids: any[] = []
@@ -99,13 +90,147 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
     return false
   }
 
-  function hasAncestorMatch(el: any, fn: any): boolean {
+  function hasAncestorMatch(el: any, fn: any, levels = 60): boolean {
     var cur = getParent(el)
     var guard = 0
-    while (cur && guard < 60) {
+    while (cur && guard < levels) {
       if (fn(cur)) return true
       cur = getParent(cur)
       guard += 1
+    }
+    return false
+  }
+
+  function isButtonLike(el: any): boolean {
+    var tag = getTag(el)
+    var role = getAttr(el, 'role').toLowerCase()
+    return tag === 'BUTTON' || role === 'button'
+  }
+
+  function isDisabled(el: any): boolean {
+    if (!el) return true
+    if (el.disabled) return true
+    if (getAttr(el, 'aria-disabled') === 'true') return true
+    return false
+  }
+
+  function isSidebarNode(el: any): boolean {
+    if (!el) return false
+    var t = getTag(el)
+    if (t === 'BARD-SIDENAV' || t === 'SIDE-NAVIGATION' || t === 'NAV' || t === 'ASIDE') return true
+    var r = getAttr(el, 'role').toLowerCase()
+    if (r === 'navigation' || r === 'complementary') return true
+    var dt = (getAttr(el, 'data-test-id') || getAttr(el, 'data-testid')).toLowerCase()
+    if (
+      dt === 'side-nav' ||
+      dt === 'bard-sidenav' ||
+      dt === 'chat-history' ||
+      dt === 'conversation' ||
+      dt === 'side-nav-close-button' ||
+      dt === 'side-nav-sparkle-button' ||
+      dt === 'new-chat-button' ||
+      dt === 'actions-menu-button'
+    ) {
+      return true
+    }
+    return false
+  }
+
+  function isActionNode(el: any): boolean {
+    if (!el) return false
+    var t = getTag(el)
+    var r = getAttr(el, 'role').toLowerCase()
+    if (t === 'BUTTON' || r === 'button' || r === 'toolbar') return true
+    var dt = getAttr(el, 'data-testid') || getAttr(el, 'data-test-id')
+    if (dt && /(?:turn-actions|action-bar|copy-button|edit-button|actions-menu)$/i.test(dt)) return true
+    return false
+  }
+
+  function normText(s: any): string {
+    return String(s || '').replace(/\s+/g, ' ').trim()
+  }
+
+  function getText(el: any): string {
+    if (!el) return ''
+    return normText(el.innerText || el.textContent || '')
+  }
+
+  function toMd(el: any, serializeFn: any): string {
+    if (!el) return ''
+    if (typeof serializeFn === 'function') return String(serializeFn(el) || '').trim()
+    return String(el.innerText || el.textContent || '').trim()
+  }
+
+  // The replies among `els`, by the first of four signs that any of them has. `levels` is how far above a piece of Markdown
+  // the turn that it belongs to is looked for.
+  function findReplies(els: any[], levels: number): any[] {
+    var g1 = els.filter(function (e: any) {
+      return getTag(e) === 'MESSAGE-CONTENT'
+    })
+    var g2 = els.filter(function (e: any) {
+      return getAttr(e, 'data-test-id') === 'model-response' || getAttr(e, 'data-testid') === 'model-response'
+    })
+    var g3 = els.filter(function (e: any) {
+      var cls = typeof e.className === 'string' ? e.className : ''
+      if (/(?:^|\s)(?:model-response-text|response-content)(?:\s|$)/.test(cls)) return true
+      if (/(?:^|\s)markdown(?:\s|$)/.test(cls)) {
+        return hasAncestorMatch(e, function (a: any) {
+          return getTag(a) === 'MODEL-RESPONSE'
+        }, levels)
+      }
+      return false
+    })
+    var g4 = els.filter(function (e: any) {
+      var roleAttr = getAttr(e, 'data-message-author-role').toLowerCase()
+      var turnRole = getAttr(e, 'data-turn-role').toLowerCase()
+      return roleAttr === 'model' || roleAttr === 'assistant' || turnRole === 'model'
+    })
+    return g1.length > 0 ? g1 : g2.length > 0 ? g2 : g3.length > 0 ? g3 : g4
+  }
+
+  return {
+    stopExactRe,
+    stopAriaRe,
+    stopLooseRe,
+    getAttr,
+    getTag,
+    getParent,
+    getChildren,
+    deepElements,
+    containsDeep,
+    hasAncestorMatch,
+    isButtonLike,
+    isDisabled,
+    isSidebarNode,
+    isActionNode,
+    normText,
+    getText,
+    toMd,
+    findReplies,
+  }
+}
+
+// Self-contained structural page inspector injected into ego-browser page.evaluate via .toString().
+// Keep body free of external helpers other than pageTools, and of non-erasable TypeScript syntax.
+export function inspectGeminiWebPage(doc: any, options?: any): any {
+  var opts = options || {}
+  var markTargets = Boolean(opts.markTargets)
+  // An open dialog marks the page behind it as hidden, but only for screen readers. With this, what is there counts.
+  var behindDialog = Boolean(opts.behindDialog)
+  var {
+    getAttr, getTag, getParent, deepElements, containsDeep, hasAncestorMatch,
+    isButtonLike, isDisabled, isSidebarNode, getText,
+    stopExactRe, stopAriaRe, stopLooseRe,
+  } = pageTools()
+
+  function isInShadow(el: any): boolean {
+    var cur = el
+    while (cur) {
+      if (typeof cur.getRootNode === 'function') {
+        var root = cur.getRootNode()
+        if (root && root.host) return true
+      }
+      cur = cur.parentElement || (cur.parentNode && cur.parentNode.nodeType === 1 ? cur.parentNode : null)
     }
     return false
   }
@@ -154,50 +279,10 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
     return joined
   }
 
-  function getText(el: any): string {
-    if (!el) return ''
-    return String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()
-  }
-
-  function isDisabled(el: any): boolean {
-    if (!el) return true
-    if (el.disabled) return true
-    if (getAttr(el, 'aria-disabled') === 'true') return true
-    return false
-  }
-
-  function isButtonLike(el: any): boolean {
-    var tag = getTag(el)
-    var role = getAttr(el, 'role').toLowerCase()
-    return tag === 'BUTTON' || role === 'button'
-  }
-
   function isMainOrBody(el: any): boolean {
     var tag = getTag(el)
     var role = getAttr(el, 'role').toLowerCase()
     return !el || tag === 'MAIN' || tag === 'BODY' || tag === 'HTML' || role === 'main'
-  }
-
-  function isSidebarNode(el: any): boolean {
-    if (!el) return false
-    var t = getTag(el)
-    if (t === 'BARD-SIDENAV' || t === 'SIDE-NAVIGATION' || t === 'NAV' || t === 'ASIDE') return true
-    var r = getAttr(el, 'role').toLowerCase()
-    if (r === 'navigation' || r === 'complementary') return true
-    var dt = (getAttr(el, 'data-test-id') || getAttr(el, 'data-testid')).toLowerCase()
-    if (
-      dt === 'side-nav' ||
-      dt === 'bard-sidenav' ||
-      dt === 'chat-history' ||
-      dt === 'conversation' ||
-      dt === 'side-nav-close-button' ||
-      dt === 'side-nav-sparkle-button' ||
-      dt === 'new-chat-button' ||
-      dt === 'actions-menu-button'
-    ) {
-      return true
-    }
-    return false
   }
 
   var rootNode = doc && doc.body ? doc.body : doc
@@ -471,10 +556,7 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
   }
 
   var stopBtn: any = null
-  var stopExactRe = /^(?:停止|停止回答|停止生成|Stop|Stop generating|Stop response|Cancel generation|Interrupt)$/i
-  var stopAriaRe = /停止回答|停止生成|Stop generating|Stop response|Cancel generation|Interrupt/i
   var stopDtidRe = /(?:^|[-_])(stop|cancel-generation)(?:$|[-_])/i
-  var stopLooseRe = /停止|Stop/i
   var stopScopeEls = composerRoot ? deepElements(composerRoot) : []
   for (var sti = 0; sti < stopScopeEls.length; sti += 1) {
     var stEl = stopScopeEls[sti]
@@ -558,127 +640,13 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
   }
 }
 
-// Self-contained baseline snapshotter injected into ego-browser page.evaluate via .toString().
+// Self-contained baseline snapshotter injected into ego-browser page.evaluate via .toString(), next to pageTools.
 export function captureGeminiWebBaseline(doc: any, serializeFn?: any): any {
-  var skipTags: any = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, BUTTON: 1, SVG: 1 }
+  // Only text is noted here, so this passes over buttons and icons as well. The other two look for buttons.
+  var alsoSkip: any = { BUTTON: 1, SVG: 1 }
   var excludedTags: any = { NAV: 1, ASIDE: 1, HEADER: 1, FOOTER: 1, FORM: 1, SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, BUTTON: 1, SVG: 1 }
   var excludedRoles: any = { navigation: 1, banner: 1, complementary: 1, dialog: 1, menu: 1, listbox: 1, tablist: 1, toolbar: 1 }
-
-  function getAttr(el: any, name: any): string {
-    if (!el || typeof el.getAttribute !== 'function') return ''
-    var val = el.getAttribute(name)
-    return val == null ? '' : String(val)
-  }
-
-  function getTag(el: any): string {
-    return el && el.tagName ? String(el.tagName).toUpperCase() : ''
-  }
-
-  function getParent(el: any): any {
-    if (!el) return null
-    if (el.parentElement) return el.parentElement
-    if (el.parentNode && el.parentNode.nodeType === 1) return el.parentNode
-    if (typeof el.getRootNode === 'function') {
-      var root = el.getRootNode()
-      if (root && root.host) return root.host
-    }
-    return null
-  }
-
-  function getChildren(node: any): any[] {
-    if (!node) return []
-    if (node.children) return Array.from(node.children)
-    if (node.childNodes) {
-      var list = Array.from(node.childNodes)
-      var out: any[] = []
-      for (var i = 0; i < list.length; i += 1) {
-        var ch: any = list[i]
-        if (ch && ch.nodeType === 1) out.push(ch)
-      }
-      return out
-    }
-    return []
-  }
-
-  function deepElements(root: any): any[] {
-    var out: any[] = []
-    if (!root) return out
-    var stack: any[] = [root]
-    var visited: any[] = []
-    while (stack.length > 0) {
-      var cur = stack.pop()
-      if (!cur || visited.indexOf(cur) !== -1) continue
-      visited.push(cur)
-      var isElem = cur.nodeType === 1 || Boolean(cur.tagName)
-      if (isElem) {
-        if (skipTags[getTag(cur)]) continue
-        out.push(cur)
-      }
-      var kids: any[] = []
-      if (cur.shadowRoot) {
-        var sk = getChildren(cur.shadowRoot)
-        for (var s = 0; s < sk.length; s += 1) kids.push(sk[s])
-      }
-      var lk = getChildren(cur)
-      for (var k = 0; k < lk.length; k += 1) kids.push(lk[k])
-      for (var r = kids.length - 1; r >= 0; r -= 1) stack.push(kids[r])
-    }
-    return out
-  }
-
-  function containsDeep(container: any, target: any): boolean {
-    if (!container || !target) return false
-    var cur = target
-    var guard = 0
-    while (cur && guard < 80) {
-      if (cur === container) return true
-      cur = getParent(cur)
-      guard += 1
-    }
-    return false
-  }
-
-  function normText(s: any): string {
-    return String(s || '').replace(/\s+/g, ' ').trim()
-  }
-
-  function toMd(el: any): string {
-    if (!el) return ''
-    if (typeof serializeFn === 'function') return String(serializeFn(el) || '').trim()
-    return String(el.innerText || el.textContent || '').trim()
-  }
-
-  function isSidebarNode(el: any): boolean {
-    if (!el) return false
-    var t = getTag(el)
-    if (t === 'BARD-SIDENAV' || t === 'SIDE-NAVIGATION' || t === 'NAV' || t === 'ASIDE') return true
-    var r = getAttr(el, 'role').toLowerCase()
-    if (r === 'navigation' || r === 'complementary') return true
-    var dt = (getAttr(el, 'data-test-id') || getAttr(el, 'data-testid')).toLowerCase()
-    if (
-      dt === 'side-nav' ||
-      dt === 'bard-sidenav' ||
-      dt === 'chat-history' ||
-      dt === 'conversation' ||
-      dt === 'side-nav-close-button' ||
-      dt === 'side-nav-sparkle-button' ||
-      dt === 'new-chat-button' ||
-      dt === 'actions-menu-button'
-    ) {
-      return true
-    }
-    return false
-  }
-
-  function isActionNode(el: any): boolean {
-    if (!el) return false
-    var t = getTag(el)
-    var r = getAttr(el, 'role').toLowerCase()
-    if (t === 'BUTTON' || r === 'button' || r === 'toolbar') return true
-    var dt = getAttr(el, 'data-testid') || getAttr(el, 'data-test-id')
-    if (dt && /(?:turn-actions|action-bar|copy-button|edit-button|actions-menu)$/i.test(dt)) return true
-    return false
-  }
+  var { getAttr, getTag, getParent, deepElements, containsDeep, isSidebarNode, isActionNode, normText, toMd, findReplies } = pageTools()
 
   function isExcluded(el: any, comp: any, compRoot: any): boolean {
     if (!el) return true
@@ -699,16 +667,8 @@ export function captureGeminiWebBaseline(doc: any, serializeFn?: any): any {
     return false
   }
 
-  function matchSelectorList(els: any[], matcher: any): any[] {
-    var out: any[] = []
-    for (var i = 0; i < els.length; i += 1) {
-      if (matcher(els[i])) out.push(els[i])
-    }
-    return out
-  }
-
   var rootNode = doc && doc.body ? doc.body : doc
-  var allEls = deepElements(rootNode)
+  var allEls = deepElements(rootNode, alsoSkip)
 
   var mainEl: any = null
   var comp: any = null
@@ -763,36 +723,12 @@ export function captureGeminiWebBaseline(doc: any, serializeFn?: any): any {
     }
   }
 
-  var group1 = matchSelectorList(allEls, function (e: any) {
-    return getTag(e) === 'MESSAGE-CONTENT'
-  })
-  var group2 = matchSelectorList(allEls, function (e: any) {
-    return getAttr(e, 'data-test-id') === 'model-response' || getAttr(e, 'data-testid') === 'model-response'
-  })
-  var group3 = matchSelectorList(allEls, function (e: any) {
-    var cls = typeof e.className === 'string' ? e.className : ''
-    if (/(?:^|\s)(?:model-response-text|response-content)(?:\s|$)/.test(cls)) return true
-    if (/(?:^|\s)markdown(?:\s|$)/.test(cls)) {
-      var cur = getParent(e)
-      var g = 0
-      while (cur && g < 10) {
-        if (getTag(cur) === 'MODEL-RESPONSE') return true
-        cur = getParent(cur)
-        g += 1
-      }
-    }
-    return false
-  })
-  var group4 = matchSelectorList(allEls, function (e: any) {
-    var roleAttr = getAttr(e, 'data-message-author-role').toLowerCase()
-    var turnRole = getAttr(e, 'data-turn-role').toLowerCase()
-    return roleAttr === 'model' || roleAttr === 'assistant' || turnRole === 'model'
-  })
-  var tier1 = group1.length > 0 ? group1 : group2.length > 0 ? group2 : group3.length > 0 ? group3 : group4
+  // extractGeminiWebState looks 60 levels up. Why this is 10 is not known: on all recorded pages both find the same.
+  var tier1 = findReplies(allEls, 10)
   var last = tier1.length > 0 ? tier1[tier1.length - 1] : null
 
   var mainScope = mainEl || rootNode
-  var mainEls = deepElements(mainScope)
+  var mainEls = deepElements(mainScope, alsoSkip)
   var sigs: string[] = []
   var sigSet: any = {}
   for (var bi = 0; bi < mainEls.length; bi += 1) {
@@ -812,56 +748,25 @@ export function captureGeminiWebBaseline(doc: any, serializeFn?: any): any {
 
   return {
     prevCount: tier1.length,
-    prevLastText: last ? toMd(last) : '',
+    prevLastText: last ? toMd(last, serializeFn) : '',
     prevBlockSignatures: sigs,
   }
 }
 
 /**
- * Self-contained structural response extractor injected into ego-browser page.evaluate via .toString(). `ending` says how
- * the round has ended, if the page says that it has: see WebEnding. `behindDialog` is that of inspectGeminiWebPage.
+ * Self-contained structural response extractor injected into ego-browser page.evaluate via .toString(), next to pageTools.
+ * `ending` says how the round has ended, if the page says that it has: see WebEnding. `behindDialog` is that of
+ * inspectGeminiWebPage.
  */
 export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: any, behindDialog?: boolean): any {
   var base = baseline || null
-  var skipTags: any = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1 }
   var excludedTags: any = { NAV: 1, ASIDE: 1, HEADER: 1, FOOTER: 1, FORM: 1, SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, BUTTON: 1, SVG: 1 }
   var excludedRoles: any = { navigation: 1, banner: 1, complementary: 1, dialog: 1, menu: 1, listbox: 1, tablist: 1, toolbar: 1 }
-
-  function getAttr(el: any, name: any): string {
-    if (!el || typeof el.getAttribute !== 'function') return ''
-    var val = el.getAttribute(name)
-    return val == null ? '' : String(val)
-  }
-
-  function getTag(el: any): string {
-    return el && el.tagName ? String(el.tagName).toUpperCase() : ''
-  }
-
-  function getParent(el: any): any {
-    if (!el) return null
-    if (el.parentElement) return el.parentElement
-    if (el.parentNode && el.parentNode.nodeType === 1) return el.parentNode
-    if (typeof el.getRootNode === 'function') {
-      var root = el.getRootNode()
-      if (root && root.host) return root.host
-    }
-    return null
-  }
-
-  function getChildren(node: any): any[] {
-    if (!node) return []
-    if (node.children) return Array.from(node.children)
-    if (node.childNodes) {
-      var list = Array.from(node.childNodes)
-      var out: any[] = []
-      for (var i = 0; i < list.length; i += 1) {
-        var ch: any = list[i]
-        if (ch && ch.nodeType === 1) out.push(ch)
-      }
-      return out
-    }
-    return []
-  }
+  var {
+    getAttr, getTag, getParent, getChildren, deepElements, containsDeep, hasAncestorMatch,
+    isButtonLike, isDisabled, isSidebarNode, isActionNode, normText, getText, toMd, findReplies,
+    stopExactRe, stopAriaRe, stopLooseRe,
+  } = pageTools()
 
   function getElementChildren(el: any): any[] {
     if (!el) return []
@@ -870,55 +775,6 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
       kids = getChildren(el.shadowRoot)
     }
     return kids
-  }
-
-  function deepElements(root: any): any[] {
-    var out: any[] = []
-    if (!root) return out
-    var stack: any[] = [root]
-    var visited: any[] = []
-    while (stack.length > 0) {
-      var cur = stack.pop()
-      if (!cur || visited.indexOf(cur) !== -1) continue
-      visited.push(cur)
-      var isElem = cur.nodeType === 1 || Boolean(cur.tagName)
-      if (isElem) {
-        if (skipTags[getTag(cur)]) continue
-        out.push(cur)
-      }
-      var kids: any[] = []
-      if (cur.shadowRoot) {
-        var sk = getChildren(cur.shadowRoot)
-        for (var s = 0; s < sk.length; s += 1) kids.push(sk[s])
-      }
-      var lk = getChildren(cur)
-      for (var k = 0; k < lk.length; k += 1) kids.push(lk[k])
-      for (var r = kids.length - 1; r >= 0; r -= 1) stack.push(kids[r])
-    }
-    return out
-  }
-
-  function containsDeep(container: any, target: any): boolean {
-    if (!container || !target) return false
-    var cur = target
-    var guard = 0
-    while (cur && guard < 80) {
-      if (cur === container) return true
-      cur = getParent(cur)
-      guard += 1
-    }
-    return false
-  }
-
-  function hasAncestorMatch(el: any, fn: any): boolean {
-    var cur = getParent(el)
-    var guard = 0
-    while (cur && guard < 60) {
-      if (fn(cur)) return true
-      cur = getParent(cur)
-      guard += 1
-    }
-    return false
   }
 
   function isVisible(el: any): boolean {
@@ -944,21 +800,6 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     return true
   }
 
-  function isButtonLike(el: any): boolean {
-    var tag = getTag(el)
-    var role = getAttr(el, 'role').toLowerCase()
-    return tag === 'BUTTON' || role === 'button'
-  }
-
-  function normText(s: any): string {
-    return String(s || '').replace(/\s+/g, ' ').trim()
-  }
-
-  function getText(el: any): string {
-    if (!el) return ''
-    return normText(el.innerText || el.textContent || '')
-  }
-
   /**
    * A reply that was stopped has a line about that in a chat, and a message in Task mode. Once the page is loaded again,
    * Task mode has the state of the whole task instead: that of one step or sub-agent is no reason to stop looking. Without
@@ -971,12 +812,6 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
       classes.indexOf('stopped-task-message') >= 0 ||
       (classes.indexOf('status-cancelled') >= 0 && getTag(getParent(el)) === 'REMY-GOAL-STATUS-FOOTER')
     return isNote && getText(el) !== ''
-  }
-
-  function toMd(el: any): string {
-    if (!el) return ''
-    if (typeof serializeFn === 'function') return String(serializeFn(el) || '').trim()
-    return String(el.innerText || el.textContent || '').trim()
   }
 
   var rootNode = doc && doc.body ? doc.body : doc
@@ -1031,14 +866,11 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
   var mainScope = mainEl || rootNode
   var mainEls = deepElements(mainScope)
 
-  var stopExactRe = /^(?:停止|停止回答|停止生成|Stop|Stop generating|Stop response|Cancel generation|Interrupt)$/i
-  var stopAriaRe = /停止回答|停止生成|Stop generating|Stop response|Cancel generation|Interrupt/i
-  var stopLooseRe = /停止|Stop/i
   var busy = false
   var compScopeEls = compRoot ? deepElements(compRoot) : []
   for (var sb = 0; sb < compScopeEls.length; sb += 1) {
     var sbEl = compScopeEls[sb]
-    if (!isButtonLike(sbEl) || sbEl.disabled || getAttr(sbEl, 'aria-disabled') === 'true' || !isVisible(sbEl)) continue
+    if (!isButtonLike(sbEl) || isDisabled(sbEl) || !isVisible(sbEl)) continue
     if (stopLooseRe.test(getAttr(sbEl, 'aria-label')) || stopLooseRe.test(getText(sbEl))) {
       busy = true
       break
@@ -1052,7 +884,9 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
         busy = true
         break
       }
-      if (!isButtonLike(bEl) || bEl.disabled || getAttr(bEl, 'aria-disabled') === 'true' || !isVisible(bEl)) continue
+      if (!isButtonLike(bEl) || isDisabled(bEl) || !isVisible(bEl)) continue
+      // Unlike inspectGeminiWebPage this also takes a button in a sidebar, if that is in here: the look at isSidebarNode
+      // was added there and not here.
       if (
         hasAncestorMatch(bEl, function (a: any) {
           var at = getTag(a)
@@ -1070,36 +904,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     }
   }
 
-  function filterEls(els: any[], matcher: any): any[] {
-    var out: any[] = []
-    for (var i = 0; i < els.length; i += 1) {
-      if (matcher(els[i])) out.push(els[i])
-    }
-    return out
-  }
-
-  var g1 = filterEls(allEls, function (e: any) {
-    return getTag(e) === 'MESSAGE-CONTENT'
-  })
-  var g2 = filterEls(allEls, function (e: any) {
-    return getAttr(e, 'data-test-id') === 'model-response' || getAttr(e, 'data-testid') === 'model-response'
-  })
-  var g3 = filterEls(allEls, function (e: any) {
-    var cls = typeof e.className === 'string' ? e.className : ''
-    if (/(?:^|\s)(?:model-response-text|response-content)(?:\s|$)/.test(cls)) return true
-    if (/(?:^|\s)markdown(?:\s|$)/.test(cls)) {
-      return hasAncestorMatch(e, function (a: any) {
-        return getTag(a) === 'MODEL-RESPONSE'
-      })
-    }
-    return false
-  })
-  var g4 = filterEls(allEls, function (e: any) {
-    var roleAttr = getAttr(e, 'data-message-author-role').toLowerCase()
-    var turnRole = getAttr(e, 'data-turn-role').toLowerCase()
-    return roleAttr === 'model' || roleAttr === 'assistant' || turnRole === 'model'
-  })
-  var tier1 = g1.length > 0 ? g1 : g2.length > 0 ? g2 : g3.length > 0 ? g3 : g4
+  var tier1 = findReplies(allEls, 60)
   if (tier1.length > 0) {
     var last = tier1[tier1.length - 1]
     var turn: any = last
@@ -1135,7 +940,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
       }
       if (sign && isVisible(partEl)) says[sign] = true
     }
-    var lastText = toMd(last)
+    var lastText = toMd(last, serializeFn)
     var ending: any = null
     if (!busy) {
       if (says.gave_up) ending = 'gave_up'
@@ -1146,7 +951,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     }
     // In a turn without a word, what there is of the answer is in the one before.
     var text = lastText
-    for (var ti = tier1.length - 2; ti >= 0 && !text; ti -= 1) text = toMd(tier1[ti])
+    for (var ti = tier1.length - 2; ti >= 0 && !text; ti -= 1) text = toMd(tier1[ti], serializeFn)
     return {
       busy: busy,
       handedOver: handedOver,
@@ -1155,38 +960,6 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
       text: text,
       source: 'selector',
     }
-  }
-
-  function isSidebarNode(el: any): boolean {
-    if (!el) return false
-    var t = getTag(el)
-    if (t === 'BARD-SIDENAV' || t === 'SIDE-NAVIGATION' || t === 'NAV' || t === 'ASIDE') return true
-    var r = getAttr(el, 'role').toLowerCase()
-    if (r === 'navigation' || r === 'complementary') return true
-    var dt = (getAttr(el, 'data-test-id') || getAttr(el, 'data-testid')).toLowerCase()
-    if (
-      dt === 'side-nav' ||
-      dt === 'bard-sidenav' ||
-      dt === 'chat-history' ||
-      dt === 'conversation' ||
-      dt === 'side-nav-close-button' ||
-      dt === 'side-nav-sparkle-button' ||
-      dt === 'new-chat-button' ||
-      dt === 'actions-menu-button'
-    ) {
-      return true
-    }
-    return false
-  }
-
-  function isActionNode(el: any): boolean {
-    if (!el) return false
-    var t = getTag(el)
-    var r = getAttr(el, 'role').toLowerCase()
-    if (t === 'BUTTON' || r === 'button' || r === 'toolbar') return true
-    var dt = getAttr(el, 'data-testid') || getAttr(el, 'data-test-id')
-    if (dt && /(?:turn-actions|action-bar|copy-button|edit-button|actions-menu)$/i.test(dt)) return true
-    return false
   }
 
   function isUserQueryNode(el: any): boolean {
@@ -1292,7 +1065,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
         if (!isResponseExcluded(sib)) {
           var sibNorm = getText(sib)
           if (sibNorm && !isPromptEcho(sibNorm) && !matchesBaseSig(sibNorm)) {
-            var sibMd = toMd(sib)
+            var sibMd = toMd(sib, serializeFn)
             if (sibMd) parts.push(sibMd)
           }
         }
@@ -1365,7 +1138,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     if (newBlocks.length > 0) {
       var mdParts: string[] = []
       for (var nb = 0; nb < newBlocks.length; nb += 1) {
-        var md = toMd(newBlocks[nb])
+        var md = toMd(newBlocks[nb], serializeFn)
         if (md) mdParts.push(md)
       }
       extracted = mdParts.join('\n\n').trim()
@@ -1387,6 +1160,31 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     responseCount: extracted ? 1 : 0,
     text: extracted,
     source: 'structural',
+  }
+}
+
+// Injected into the scripts via .toString(). The element that inspectGeminiWebPage has put this mark on, if it is still there.
+export function findMarked(root: any, mark: string): any {
+  const list: any[] = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : []
+  for (const el of list) {
+    if (el.getAttribute && el.getAttribute(mark) === '1') return el
+    if (el.shadowRoot) {
+      const hit = findMarked(el.shadowRoot, mark)
+      if (hit) return hit
+    }
+  }
+  return null
+}
+
+// Injected into the scripts via .toString(). Takes all marks of inspectGeminiWebPage off the page.
+export function clearMarks(root: any): void {
+  const marks = ['data-gb-composer', 'data-gb-send', 'data-gb-picker', 'data-gb-task', 'data-gb-stop']
+  const list: any[] = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : []
+  for (const el of list) {
+    for (const mark of marks) {
+      if (el.getAttribute && el.getAttribute(mark)) el.removeAttribute(mark)
+    }
+    if (el.shadowRoot) clearMarks(el.shadowRoot)
   }
 }
 
@@ -1445,6 +1243,7 @@ try {
         const isOwn = ${isOwnConversation.toString()};
         // What another conversation says is no reply to this round, which goes on until its own can be seen again.
         if (!isOwn(document, readNumber(location.href), base)) return {};
+        const pageTools = ${pageTools.toString()};
         const extractFn = ${extractGeminiWebState.toString()};
         const serFn = ${serializeGeminiMessageElement.toString()};
         const { ending, text, responseCount, source } = extractFn(document, base, serFn);

@@ -17,15 +17,19 @@ import {
   readConversationNumber,
   serializeGeminiMessageElement,
 } from '../../src/drivers/gemini-web-driver.ts'
+import { clearMarks, findMarked, pageTools } from '../../src/drivers/web-page.ts'
 
 const FILE = new URL('../fixtures/web-scripts.json', import.meta.url)
 
 /** These go to the page as they are written in the source. */
 const PAGE_FUNCTIONS = {
   captureGeminiWebBaseline,
+  clearMarks,
   extractGeminiWebState,
+  findMarked,
   inspectGeminiWebPage,
   isOwnConversation,
+  pageTools,
   readConversationNumber,
   serializeGeminiMessageElement,
 }

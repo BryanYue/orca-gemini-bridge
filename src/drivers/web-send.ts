@@ -12,9 +12,12 @@ import { buildTaskSpaceAcquireJs, RESULT_MARKER } from './ego-browser.ts'
 import { serializeGeminiMessageElement } from './web-markdown.ts'
 import {
   captureGeminiWebBaseline,
+  clearMarks,
   extractGeminiWebState,
+  findMarked,
   inspectGeminiWebPage,
   isOwnConversation,
+  pageTools,
   readConversationNumber,
 } from './web-page.ts'
 import { makePromptAnchor } from './web-round-files.ts'
@@ -179,6 +182,7 @@ function formatDiag(inspection, url) {
 
 async function inspectPage(page, markTargets) {
   return await page.evaluate((mark) => {
+    const pageTools = ${pageTools.toString()};
     const fn = ${inspectGeminiWebPage.toString()};
     return fn(document, { markTargets: mark });
   }, Boolean(markTargets)).catch(() => null);
@@ -200,17 +204,8 @@ async function detectBlockingDialog(page) {
 
 async function cleanupMarkers(page) {
   await page.evaluate(() => {
-    const attrs = ['data-gb-composer', 'data-gb-send', 'data-gb-picker', 'data-gb-task', 'data-gb-stop'];
-    const walk = (root) => {
-      const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
-      for (const el of list) {
-        for (const a of attrs) {
-          if (el.getAttribute && el.getAttribute(a)) el.removeAttribute(a);
-        }
-        if (el.shadowRoot) walk(el.shadowRoot);
-      }
-    };
-    walk(document);
+    const clearMarks = ${clearMarks.toString()};
+    clearMarks(document);
   }).catch(() => {});
 }
 
@@ -220,18 +215,8 @@ async function clickMarked(page, attr, inShadow) {
     if (ok) return true;
   }
   return await page.evaluate((a) => {
-    const findDeep = (root) => {
-      const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
-      for (const el of list) {
-        if (el.getAttribute && el.getAttribute(a) === '1') return el;
-        if (el.shadowRoot) {
-          const hit = findDeep(el.shadowRoot);
-          if (hit) return hit;
-        }
-      }
-      return null;
-    };
-    const target = findDeep(document);
+    const findMarked = ${findMarked.toString()};
+    const target = findMarked(document, a);
     if (target && typeof target.click === 'function') {
       target.click();
       return true;
@@ -319,18 +304,8 @@ async function selectModelAndThinking(page, pickerInfo) {
 // Empties the input box. Says whether it was empty already, so a second call tells whether the first one helped.
 async function clearComposer(page) {
   return await page.evaluate(() => {
-    const findDeep = (root) => {
-      const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
-      for (const el of list) {
-        if (el.getAttribute && el.getAttribute('data-gb-composer') === '1') return el;
-        if (el.shadowRoot) {
-          const hit = findDeep(el.shadowRoot);
-          if (hit) return hit;
-        }
-      }
-      return null;
-    };
-    const el = findDeep(document);
+    const findMarked = ${findMarked.toString()};
+    const el = findMarked(document, 'data-gb-composer');
     if (!el) return false;
     const wasEmpty = !String(typeof el.value === 'string' ? el.value : el.innerText || el.textContent || '').trim();
     if (typeof el.focus === 'function') el.focus();
@@ -364,18 +339,8 @@ async function clearComposer(page) {
 
 async function fillComposer(page, text, inShadow, anchorSnip) {
   const verify = async () => await page.evaluate((snip) => {
-    const findDeep = (root) => {
-      const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
-      for (const el of list) {
-        if (el.getAttribute && el.getAttribute('data-gb-composer') === '1') return el;
-        if (el.shadowRoot) {
-          const hit = findDeep(el.shadowRoot);
-          if (hit) return hit;
-        }
-      }
-      return null;
-    };
-    const el = findDeep(document);
+    const findMarked = ${findMarked.toString()};
+    const el = findMarked(document, 'data-gb-composer');
     if (!el) return { ok: false, text: '' };
     const raw = String(typeof el.value === 'string' ? el.value : el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
     if (!raw) return { ok: false, text: '' };
@@ -393,18 +358,8 @@ async function fillComposer(page, text, inShadow, anchorSnip) {
   if (filled && (await verify()).ok) return true;
 
   const fallbackOk = await page.evaluate((value) => {
-    const findDeep = (root) => {
-      const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
-      for (const el of list) {
-        if (el.getAttribute && el.getAttribute('data-gb-composer') === '1') return el;
-        if (el.shadowRoot) {
-          const hit = findDeep(el.shadowRoot);
-          if (hit) return hit;
-        }
-      }
-      return null;
-    };
-    const el = findDeep(document);
+    const findMarked = ${findMarked.toString()};
+    const el = findMarked(document, 'data-gb-composer');
     if (!el) return false;
     if (typeof el.focus === 'function') el.focus();
     const tag = el.tagName ? el.tagName.toUpperCase() : '';
@@ -445,21 +400,12 @@ async function fillComposer(page, text, inShadow, anchorSnip) {
 
 async function probeSubmission(page, checkUrl, baseline, anchor) {
   return await page.evaluate(({ prevBase, prevAnchor, initialUrl }) => {
+    const pageTools = ${pageTools.toString()};
     const extractFn = ${extractGeminiWebState.toString()};
     const serFn = ${serializeGeminiMessageElement.toString()};
     const st = extractFn(document, Object.assign({}, prevBase, prevAnchor), serFn);
-    const findDeep = (root) => {
-      const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
-      for (const el of list) {
-        if (el.getAttribute && el.getAttribute('data-gb-composer') === '1') return el;
-        if (el.shadowRoot) {
-          const hit = findDeep(el.shadowRoot);
-          if (hit) return hit;
-        }
-      }
-      return null;
-    };
-    const comp = findDeep(document);
+    const findMarked = ${findMarked.toString()};
+    const comp = findMarked(document, 'data-gb-composer');
     const compText = comp ? String(typeof comp.value === 'string' ? comp.value : comp.innerText || comp.textContent || '').replace(/\\s+/g, ' ').trim() : '';
     const mainEl = document.querySelector('main, [role="main"]') || document.body;
     const mainText = mainEl ? String(mainEl.innerText || mainEl.textContent || '').replace(/\\s+/g, ' ').trim() : '';
@@ -555,6 +501,7 @@ try {
       inspection = await inspectPage(page, true) || inspection;
 
       const baseline = await page.evaluate(() => {
+        const pageTools = ${pageTools.toString()};
         const baseFn = ${captureGeminiWebBaseline.toString()};
         const serFn = ${serializeGeminiMessageElement.toString()};
         return baseFn(document, serFn);
@@ -609,18 +556,8 @@ try {
         if (!dialogHit && !submitted) {
           if (!clicked) {
             await page.evaluate(() => {
-              const findDeep = (root) => {
-                const list = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : [];
-                for (const el of list) {
-                  if (el.getAttribute && el.getAttribute('data-gb-composer') === '1') return el;
-                  if (el.shadowRoot) {
-                    const hit = findDeep(el.shadowRoot);
-                    if (hit) return hit;
-                  }
-                }
-                return null;
-              };
-              const el = findDeep(document);
+              const findMarked = ${findMarked.toString()};
+              const el = findMarked(document, 'data-gb-composer');
               if (el && typeof el.focus === 'function') el.focus();
             }).catch(() => {});
             await markSending(page);

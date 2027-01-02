@@ -1,6 +1,14 @@
 import type { WebTab } from '../core/types.ts'
 import { buildTaskSpaceAcquireJs, RESULT_MARKER } from './ego-browser.ts'
-import { extractGeminiWebState, inspectGeminiWebPage, isOwnConversation, readConversationNumber } from './web-page.ts'
+import {
+  clearMarks,
+  extractGeminiWebState,
+  findMarked,
+  inspectGeminiWebPage,
+  isOwnConversation,
+  pageTools,
+  readConversationNumber,
+} from './web-page.ts'
 import type { WebStage } from './web-round-files.ts'
 
 /** How long a stop script looks. In Task mode Gemini was seen to go on for up to 6 seconds after it was told to stop. */
@@ -43,6 +51,7 @@ try {
       const isOwn = ${isOwnConversation.toString()};
       // Another conversation is not stopped, and that it is not at work says nothing about this round.
       if (!isOwn(document, readNumber(location.href), base)) return { pressed: false, busy: true };
+      const pageTools = ${pageTools.toString()};
       const inspectFn = ${inspectGeminiWebPage.toString()};
       const extractFn = ${extractGeminiWebState.toString()};
       const info = inspectFn(document, { markTargets: pressStop, behindDialog: true });
@@ -63,14 +72,10 @@ try {
         opened.map((el) => el.querySelector(confirm)).find(Boolean)?.click();
         return seen;
       }
-      const all = (root) => Array.from(root.querySelectorAll('*')).flatMap((el) => [el, ...(el.shadowRoot ? all(el.shadowRoot) : [])]);
-      const marked = all(document);
-      const stopBtn = marked.find((el) => el.getAttribute('data-gb-stop') === '1');
-      for (const el of marked) {
-        for (const a of ['data-gb-composer', 'data-gb-send', 'data-gb-picker', 'data-gb-task', 'data-gb-stop']) {
-          if (el.hasAttribute(a)) el.removeAttribute(a);
-        }
-      }
+      const findMarked = ${findMarked.toString()};
+      const clearMarks = ${clearMarks.toString()};
+      const stopBtn = findMarked(document, 'data-gb-stop');
+      clearMarks(document);
       if (stopBtn) {
         stopBtn.click();
         seen.pressed = true;
