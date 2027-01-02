@@ -98,6 +98,8 @@ export class FakeEgoLite {
   keepsText = false
   /** What lies over the page. Gemini sends nothing as long as it is open. */
   dialog: El | null = null
+  /** What is there in place of the account picture, for example to sign in. There is no input box then. */
+  accountLink: El | null = null
   /** What was written into an input box, sent or not. */
   written: string[] = []
   /** How pages open from now on. */
@@ -163,8 +165,8 @@ export class FakeEgoLite {
     const shown = tab.shows
     // Of someone who is signed in. It leads to the same host as the one that says Sign in.
     const account = new El('a', { 'aria-label': 'Google Account', href: 'https://accounts.google.com/SignOutOptions' })
-    const header = new El('header', {}, [account])
-    if (!this.has(tab, 'box')) return new El('body', {}, [header])
+    const header = new El('header', {}, [this.accountLink ?? account])
+    if (this.accountLink || !this.has(tab, 'box')) return new El('body', {}, [header])
     const buttons = [
       new El('button', { 'data-test-id': 'bard-mode-menu-button' }, [tab.model]),
       new El('button', { role: 'tab', 'aria-selected': String(tab.mode === 'task') }, ['任务']),

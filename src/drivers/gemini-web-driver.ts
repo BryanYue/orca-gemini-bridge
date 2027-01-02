@@ -899,8 +899,9 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
       var lHref = getAttr(lEl, 'href')
       var lText = getText(lEl)
       var lLabel = getAttr(lEl, 'aria-label').trim()
-      // The account picture of somebody who is signed in leads there as well, and may come before the input box.
-      var leadsToAccounts = !loading && lTag === 'A' && lHref.indexOf('accounts.google.com') !== -1
+      // The account picture of somebody who is signed in leads there as well, to sign out, and may come before the input box.
+      var leadsToAccounts =
+        !loading && lTag === 'A' && lHref.indexOf('accounts.google.com') !== -1 && !/^[^?#]*\/SignOutOptions/.test(lHref)
       if (leadsToAccounts || signInTextRe.test(lText) || signInTextRe.test(lLabel)) {
         needsLogin = true
         break

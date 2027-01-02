@@ -7,6 +7,7 @@ import type { BridgeLanguage } from '../src/core/i18n.ts'
 import { getEventsPath } from '../src/core/paths.ts'
 import { reasonText } from '../src/core/reasons.ts'
 import type { Opening } from './support/fake-ego-lite.ts'
+import { El } from './support/fake-gemini-tab.ts'
 import { withOutside, type Outside } from './support/outside.ts'
 
 const SPACE = 'gemini-bridge-web-1'
@@ -147,6 +148,48 @@ for (const [what, leadsTo, reason, code] of ELSEWHERE)
       assert.ok(took < 5_000, `${took} ms`)
     })
   })
+
+const NO_INPUT_BOX: Opening = { committed: 300, box: Infinity, buttons: Infinity, loaded: 3_000 }
+
+for (const language of ['zh', 'en'] as BridgeLanguage[])
+  test(`the page has loaded and has no input box: somebody who is signed in is not told to do that (${language})`, async (t) => {
+    await withOutside({ language }, async (world) => {
+      const { reply, written } = await send(world, t, 'first round', NO_INPUT_BOX)
+      assert.deepEqual([reply.status, reply.reason, reply.attention.code, reply.attention.retry_safe], ['failed', 'dispatch_failed', 'not_sent', true])
+      assert.ok(reply.error.startsWith(reasonText(language).webNoInputBox), reply.error)
+      assert.deepEqual([written, world.slot('web-1').status], [[], 'idle'])
+    })
+  })
+
+const ACCOUNTS = 'https://accounts.google.com'
+const SIGN_IN: Array<[what: string, element: El]> = [
+  ['a link', new El('a', { href: `${ACCOUNTS}/ServiceLogin` }, ['Sign in'])],
+  ['a button that leads nowhere', new El('button', {}, ['登录'])],
+  ['a link in another language', new El('a', { href: `${ACCOUNTS}/ServiceLogin?hl=ko` }, ['로그인'])],
+  ['a link without a word', new El('a', { href: `${ACCOUNTS}/v3/signin/identifier` }, [new El('img')])],
+  ['a link to the choice of an account', new El('a', { href: `${ACCOUNTS}/AccountChooser` }, ['Konto wählen'])],
+  ['a link that leads on to the page for signing out', new El('a', { href: `${ACCOUNTS}/ServiceLogin?continue=${ACCOUNTS}/SignOutOptions` }, ['Anmelden'])],
+]
+for (const [what, element] of SIGN_IN)
+  test(`the page asks to sign in, with ${what}: the task says so`, async (t) => {
+    await withOutside({}, async ({ lite, cli, slot }) => {
+      Object.assign(lite, { opening: NO_INPUT_BOX, accountLink: element })
+      const reply = await cli(t, 'dispatch', '--target', 'web', '--brief-text', 'the task', '--wait-seconds', '30')
+      assert.deepEqual([reply.status, reply.reason, reply.attention.code, reply.attention.retry_safe], ['failed', 'needs_login', 'needs_login', true])
+      assert.ok(reply.error.startsWith(reasonText('zh').webNotSignedIn), reply.error)
+      assert.deepEqual([lite.written, slot('web-1').status], [[], 'idle'])
+    })
+  })
+
+test('as long as the page is loading, any link to the accounts may be an account picture, and is not taken for one to sign in', async (t) => {
+  await withOutside({}, async ({ lite, cli }) => {
+    const accountLink = new El('a', { href: `${ACCOUNTS}/` }, [new El('img')])
+    Object.assign(lite, { opening: { ...NO_INPUT_BOX, loaded: Infinity }, accountLink })
+    const reply = await cli(t, 'dispatch', '--target', 'web', '--brief-text', 'the task', '--wait-seconds', '30')
+    assert.deepEqual([reply.status, reply.reason], ['failed', 'dispatch_failed'])
+    assert.ok(reply.error.startsWith(reasonText('zh').webNoInputBox), reply.error)
+  })
+})
 
 test('the input box never comes: nothing is sent, and the script says so before it would be killed', async (t) => {
   await withOutside({}, async (world) => {
