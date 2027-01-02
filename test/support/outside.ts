@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { createMcpHandler } from '../../src/cli/mcp-server.ts'
 import { loadConfig, saveConfig } from '../../src/core/config.ts'
 import type { BridgeLanguage } from '../../src/core/i18n.ts'
+import { withLock } from '../../src/core/lock.ts'
 import { BridgeOrchestrator } from '../../src/core/orchestrator.ts'
 import { resolveEgoBrowserBin, resolveOrcaBin } from '../../src/core/paths.ts'
 import { ensureSlots, loadSlots, loadTask } from '../../src/core/store.ts'
@@ -107,6 +108,8 @@ function createWorld(stateDir: string, language: BridgeLanguage) {
     /** Runs a command to its end. Only one at a time: what it prints is caught on its way out of this process. */
     cli: async (t: TestContext, ...argv: string[]) => {
       const { code, text } = await runQuietly(t, [...argv, '--json'])
+      // `wait` is back as soon as the task is saved. Its slot is saved next, under the same lock.
+      await withLock('slots', () => {}, { stateDir })
       return { code, ...JSON.parse(text) }
     },
     say: async (t: TestContext, ...argv: string[]) => (await runQuietly(t, argv)).text,
