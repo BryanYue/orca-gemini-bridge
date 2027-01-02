@@ -227,6 +227,8 @@ export interface BridgeEvent {
     | 'slot_updated'
     | 'config_updated'
   message: string
+  /** What the browser said, word for word, if the message does not. Only here, for whoever looks for the cause. */
+  detail?: string
 }
 
 export interface BridgeCounts {

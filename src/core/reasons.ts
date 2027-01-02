@@ -80,6 +80,7 @@ export interface ReasonText {
   appTaskNotInConversation: (title: string, taskId: string) => string
   appNoNewChatButton: string
   appNewChatFailed: string
+  appTextInTheWay: string
   appTaskModeFailed: string
   appNoInputBox: string
   appPromptNotEntered: string
@@ -93,7 +94,9 @@ export interface ReasonText {
   webTimedOut: string
   webUnreadableReply: string
   webStageFileFailed: (cause: string) => string
+  webNotOpened: string
   webNotSignedIn: string
+  webNotAtNewChat: string
   webNoInputBox: string
   webTaskModeFailed: string
   webPromptNotEntered: string
@@ -105,6 +108,7 @@ export interface ReasonText {
   webSignInExpired: string
   webSignedOut: string
   webStateUnreadable: string
+  webNoReply: string
 }
 
 const permissionLabel = (language: BridgeLanguage, level: PermissionLevel): string => {
@@ -194,7 +198,9 @@ const ZH: ReasonText = {
     `任务 ${taskId} 还没有记下对话标题，在侧边栏顶部也没有找到，没有操作任何对话`,
   appTaskNotInConversation: (title, taskId) => `名为「${title}」的对话里没有找到任务 ${taskId}，没有操作任何对话`,
   appNoNewChatButton: '未找到「发起新对话」按钮，为防误发到当前私聊已中止派发',
-  appNewChatFailed: '无法在 Gemini.app 发起新对话',
+  appNewChatFailed: '没能在 Gemini.app 换到新对话。请点开侧边栏里的任意一条对话，再点「发起新对话」',
+  appTextInTheWay:
+    '没能在 Gemini.app 换到新对话，输入框里有没发出去的文字。请先清空，再点开侧边栏里的任意一条对话，然后重新派发',
   appTaskModeFailed: '切换 Gemini.app 到任务模式失败',
   appNoInputBox: '未在 Gemini.app 中找到可写入的任务输入框',
   appPromptNotEntered: '向 Gemini.app 输入框写入提示词失败',
@@ -208,7 +214,9 @@ const ZH: ReasonText = {
   webTimedOut: 'ego-browser 执行超时',
   webUnreadableReply: 'ego-browser 返回无法解析',
   webStageFileFailed: (cause) => `无法写入发送阶段文件，已放弃发送（${cause}）`,
+  webNotOpened: '没能打开 Gemini 网页',
   webNotSignedIn: 'ego-browser 中的 Gemini 网页版未登录，请先在 ego lite 打开 gemini.google.com 登录个人账号',
+  webNotAtNewChat: '工具用的标签页已经不在新对话上，可能点开了别的对话',
   webNoInputBox: '未在 Gemini 网页版找到输入框（页面可能仍在加载或结构已变化）',
   webTaskModeFailed: '未能切换到 Gemini 网页版「任务」模式（未确认任务模式激活）',
   webPromptNotEntered: '未能将提示词写入 Gemini 网页版输入框',
@@ -220,6 +228,7 @@ const ZH: ReasonText = {
   webSignInExpired: 'Gemini 网页版登录态已失效',
   webSignedOut: 'ego-browser 中的 Gemini 网页版尚未登录',
   webStateUnreadable: '读取 Gemini 网页版状态失败',
+  webNoReply: 'Gemini 这一轮没有写出回答',
 }
 
 const EN: ReasonText = {
@@ -303,7 +312,10 @@ const EN: ReasonText = {
   appTaskNotInConversation: (title, taskId) =>
     `Task ${taskId} was not found in any conversation named "${title}". No conversation was touched.`,
   appNoNewChatButton: 'The New chat button was not found. The task was not sent, so that it does not end up in the open conversation.',
-  appNewChatFailed: 'Could not start a new chat in Gemini.app',
+  appNewChatFailed:
+    'Could not get to a new chat in Gemini.app. Open any conversation in its sidebar, then press New chat.',
+  appTextInTheWay:
+    'Could not get to a new chat in Gemini.app, and its input box has a text that was not sent. Clear the box, open any conversation in the sidebar, then dispatch the task again.',
   appTaskModeFailed: 'Could not switch Gemini.app to Task mode',
   appNoInputBox: 'No input box was found in Gemini.app',
   appPromptNotEntered: 'Could not enter the prompt in Gemini.app',
@@ -317,7 +329,9 @@ const EN: ReasonText = {
   webTimedOut: 'ego-browser timed out',
   webUnreadableReply: 'The reply of ego-browser could not be read',
   webStageFileFailed: (cause) => `Could not write the file that marks the start of sending, so nothing was sent (${cause})`,
+  webNotOpened: 'Could not open the Gemini page',
   webNotSignedIn: 'Not signed in to Gemini Web in ego lite',
+  webNotAtNewChat: 'The tab of the bridge is no longer at a new chat. Another conversation may have been opened in it',
   webNoInputBox: 'No input box was found on the Gemini page (it may still be loading, or have changed)',
   webTaskModeFailed: 'Could not confirm that Gemini Web switched to Task mode',
   webPromptNotEntered: 'Could not enter the prompt on the Gemini page',
@@ -329,6 +343,7 @@ const EN: ReasonText = {
   webSignInExpired: 'The Gemini Web sign-in has expired',
   webSignedOut: 'Not signed in to Gemini Web in ego lite',
   webStateUnreadable: 'Could not read the Gemini page',
+  webNoReply: 'Gemini did not write an answer this time',
 }
 
 export function reasonText(language: BridgeLanguage): ReasonText {

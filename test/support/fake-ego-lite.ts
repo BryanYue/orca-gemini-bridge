@@ -1,16 +1,52 @@
 // The ego lite browser with its Spaces and tabs, for whole scripts of the bridge. What it does with a tab that was
 // closed is in fixtures/ego-lite-tabs.json, as the real one did it on 2027-01-01. Every tab can show Gemini: the page
 // has an input box, a Send button, and what was asked and answered, and the functions of the scripts run on it.
-import { El } from './fake-gemini-tab.ts'
+import { readFileSync } from 'node:fs'
+import { El, parse, stoppedNote } from './fake-gemini-tab.ts'
 
 const HOME = 'https://gemini.google.com/app'
+
+/**
+ * How a page opens: how long after goto() each of these is there. What goto() then does was seen in the real ego lite
+ * with local pages on 2027-01-01.
+ */
+export interface Opening {
+  /** The document. Until then the tab shows the page before, and goes on showing it if this takes too long. */
+  committed: number
+  /** The input box of Gemini. */
+  box: number
+  /** The buttons for the model and for Task mode. */
+  buttons: number
+  /** Everything else, which is when `load` comes. */
+  loaded: number
+  /** Where it ends up, if not where it was sent. */
+  leadsTo?: string
+  /** It cannot be opened at all, for this reason. */
+  fails?: string
+}
+const AT_ONCE: Opening = { committed: 0, box: 0, buttons: 0, loaded: 0 }
 
 interface Conversation {
   url: string
   asked: string[]
   /** Gemini is at work, whether any tab shows it or not. */
   writing: boolean
+  /** What was asked first was sent in this mode. */
+  mode?: 'chat' | 'task'
+  /** Which of its answers was told to stop. In Task mode the page shows nothing of it until `backAt`. */
+  stopped?: number
+  backAt?: number
+  /** What the page shows of it, if not that each question has its answer. See showMoment(). */
+  turns?: El[]
+  /** When the address of the tab begins to name it. Until then that is the one of a new chat. */
+  namedAt?: number
 }
+
+/**
+ * The page at one moment of a real task, as it was recorded on 2027-01-02, once a second: its elements are real, what
+ * they say is made up. `stop` says whether the Stop button was there.
+ */
+const MOMENTS = readFileSync(new URL('../fixtures/web-turns.html', import.meta.url), 'utf8')
 
 interface Tab {
   label: string
@@ -21,6 +57,13 @@ interface Tab {
   shows: Conversation | null
   /** What scripts did to it, for the tabs that are none of their business. */
   touched: string[]
+  /** How the page in it opens, and since when. */
+  opening: Opening
+  openedAt: number
+  /** What was chosen on the page: the mode, and the model in the menu that one of its buttons opens. */
+  mode: 'chat' | 'task'
+  model: string
+  menuOpen: boolean
 }
 
 interface Space {
@@ -39,15 +82,25 @@ export class FakeEgoLite {
   conversations: Conversation[] = []
   /** false: Gemini writes on until it is told to stop. */
   answersAtOnce = true
-  /** A script waits for these: when it opens a page, when the text is in the input box, and when it presses Send. */
+  /**
+   * A script waits for these: when it opens a page or the menu of models, when the text is in the input box, and when it
+   * presses Send.
+   */
   onGoto = async () => {}
+  onMenu = async () => {}
   onFilled = async () => {}
   onPress = async () => {}
+  /** How long the address of a new conversation takes to name it: 3 to 16 seconds in the recordings of 2027-01-02. */
+  namedAfter = 3000
+  /** How long a task is gone from its page after it was stopped, as seen on 2027-01-02. */
+  goneFor = 2000
   /** The input box cannot be emptied any more. */
   keepsText = false
   /** What was written into an input box, sent or not. */
   written: string[] = []
-  private clock = 1_000_000
+  /** How pages open from now on. */
+  opening = AT_ONCE
+  clock = 1_000_000
 
   space(name: string): Space {
     return this.spaces.filter((space) => space.name === name).at(-1)!
@@ -64,7 +117,10 @@ export class FakeEgoLite {
   /** `unknown` is a tab that a person has opened. */
   openTab(space: Space, openedBy: Tab['openedBy'] = 'unknown', url = 'about:blank'): Tab {
     const input = new El('div', { role: 'textbox', contenteditable: 'true', 'aria-label': 'Ask Gemini' })
-    const tab: Tab = { label: `p${space.tabs.length + 1}`, openedBy, url, closed: false, input, shows: null, touched: [] }
+    const tab: Tab = {
+      ...{ label: `p${space.tabs.length + 1}`, openedBy, url, closed: false, input, shows: null, touched: [] },
+      ...{ opening: AT_ONCE, openedAt: this.clock, mode: 'chat', model: 'Carbon', menuOpen: false },
+    }
     space.tabs.push(tab)
     return tab
   }
@@ -73,25 +129,69 @@ export class FakeEgoLite {
     this.spaces = this.spaces.filter((space) => space.name !== name)
   }
 
+  /** The user opens a conversation in that tab: one of their own, or one that was there before. */
+  open(tab: Tab, conversation: Conversation = { url: `${HOME}/own`, asked: ['What is for dinner?'], writing: false }): Conversation {
+    Object.assign(tab, { shows: conversation, url: conversation.url })
+    return conversation
+  }
+
+  /** Stop is pressed, by a script or by the user. */
+  stop(conversation = this.conversations.at(-1)!): void {
+    const backAt = conversation.mode === 'task' ? this.clock + this.goneFor : 0
+    Object.assign(conversation, { writing: false, stopped: conversation.asked.length - 1, backAt })
+  }
+
+  /** Lets the page of the last conversation look as it did at that moment, but for the elements `without`. */
+  showMoment(name: string, ...without: string[]): void {
+    const moment = parse(MOMENTS).children.find((one) => one.getAttribute('name') === name)!
+    for (const element of without) moment.querySelector(element)!.remove()
+    Object.assign(this.conversations.at(-1)!, { turns: moment.children, writing: moment.getAttribute('stop') === 'yes' })
+  }
+
+  /** Whether that much of its page has come by now. */
+  private has(tab: Tab, part: 'box' | 'buttons' | 'loaded'): boolean {
+    return this.clock - tab.openedAt >= tab.opening[part]
+  }
   private draw(tab: Tab): El {
     const shown = tab.shows
+    // Of someone who is signed in. It leads to the same host as the one that says Sign in.
+    const account = new El('a', { 'aria-label': 'Google Account', href: 'https://accounts.google.com/SignOutOptions' })
+    const header = new El('header', {}, [account])
+    if (!this.has(tab, 'box')) return new El('body', {}, [header])
+    const buttons = [
+      new El('button', { 'data-test-id': 'bard-mode-menu-button' }, [tab.model]),
+      new El('button', { role: 'tab', 'aria-selected': String(tab.mode === 'task') }, ['任务']),
+    ]
+    const menu = ['Helium', 'Neon', 'Carbon'].map(
+      (model) =>
+        new El('div', { role: 'menuitemradio' }, [model], () => void Object.assign(tab, { model, menuOpen: false })),
+    )
     const button = shown?.writing
-      ? new El('button', { 'aria-label': '停止回答' }, [], () => void (shown.writing = false))
+      ? new El('button', { 'aria-label': '停止回答' }, [], () => this.stop(shown))
       : new El('button', { 'aria-label': '发送' }, [], () => this.send(tab))
-    const turns = (shown?.asked ?? []).flatMap((words, turn, all) => [
-      new El('user-query', {}, [words]),
-      new El('model-response', {}, [
-        new El('message-content', {}, [`The answer ${turn + 1} ${shown!.writing && turn === all.length - 1 ? 'so far' : 'to its end'}.`]),
-      ]),
-    ])
-    return new El('body', {}, [new El('main', {}, [...turns, new El('form', {}, [tab.input, button])])])
+    const note = shown?.mode === 'task' ? stoppedNote('task', '你已停止此任务') : stoppedNote('chat', '你已让系统停止这条回答')
+    const answers = shown?.turns ?? (shown?.asked ?? []).flatMap((words, turn, all) => {
+      const isWriting = shown!.writing && turn === all.length - 1
+      const isStopped = shown!.stopped === turn
+      return [
+        new El('user-query', {}, [words]),
+        new El('model-response', {}, [
+          new El('message-content', {}, [`The answer ${turn + 1} ${isWriting || isStopped ? 'so far' : 'to its end'}.`]),
+          ...(isWriting ? [] : [isStopped ? note : new El('message-actions')]),
+        ]),
+      ]
+    })
+    const turns = this.clock < (shown?.backAt ?? 0) ? [] : answers
+    const composer = new El('form', {}, [tab.input, ...(this.has(tab, 'buttons') ? buttons : []), button])
+    return new El('body', {}, [header, new El('main', {}, [...turns, composer]), ...(tab.menuOpen ? menu : [])])
   }
   private send(tab: Tab): void {
     const words = tab.input.textContent
     if (!words) return
     tab.input.textContent = ''
     if (!tab.shows) {
-      tab.shows = { url: `${HOME}/c${this.conversations.length + 1}`, asked: [], writing: false }
+      const url = `${HOME}/c${this.conversations.length + 1}`
+      tab.shows = { url, asked: [], writing: false, mode: tab.mode, namedAt: this.clock + this.namedAfter }
       this.conversations.push(tab.shows)
       tab.url = tab.shows.url
     }
@@ -117,12 +217,39 @@ export class FakeEgoLite {
       label,
       spaceId: space.id,
       openedBy: space.tabs.find((one) => one.label === label)?.openedBy,
-      goto: async (url: string) => {
+      goto: async (url: string, { waitUntil = 'load', timeout = 15_000 } = {}) => {
         const tab = look(`goto ${url}`)
-        tab.url = url
-        tab.shows = this.conversations.find((one) => one.url === url) ?? null
-        tab.input.textContent = ''
+        const { opening } = this
+        const show = (where: string) => {
+          Object.assign(tab, { url: where, opening, openedAt: this.clock, mode: 'chat', menuOpen: false })
+          tab.shows = this.conversations.find((one) => one.url === where) ?? null
+          tab.input.textContent = ''
+        }
+        if (opening.fails) {
+          show('chrome-error://chromewebdata/')
+          throw new Error(`page.goto failed: ${opening.fails}`)
+        }
+        const late = `page.goto timed out after ${timeout}ms waiting for ${waitUntil};`
+        if (opening.committed > timeout) {
+          this.clock += timeout
+          throw new Error(
+            `${late} the navigation to "${url}" had not committed and was stopped, so the Page still shows its previous ` +
+              'document. Retry page.goto(url, { timeout }) with a longer timeout. ' +
+              `[timing: setup 1ms, commit ${timeout}ms]`,
+          )
+        }
+        show(opening.leadsTo ?? url)
+        const wanted = waitUntil === 'commit' ? opening.committed : Math.max(opening.committed, opening.loaded)
+        this.clock += Math.min(wanted, timeout)
         await this.onGoto()
+        if (wanted > timeout) {
+          throw new Error(
+            `${late} navigation committed at "${tab.url}" with document.readyState="interactive". Continue on this Page—the ` +
+              'DOM is already readable with page.snapshot() or page.evaluate() (do not call page.goto() again); call ' +
+              'page.waitForLoadState("load") only if subresources must finish loading. ' +
+              `[timing: setup 1ms, commit ${opening.committed}ms, load ${timeout - opening.committed}ms]`,
+          )
+        }
       },
       close: async () => void (look('close').closed = true),
       fill: async (_selector: string, words: string) => {
@@ -133,19 +260,31 @@ export class FakeEgoLite {
       click: async (selector: string) => {
         const mark = selector.match(/^loc=css:\[([\w-]+)="1"\]$/)?.[1]
         const tab = look(`click ${selector}`)
+        if (mark === 'data-gb-task') return void (tab.mode = 'task')
+        if (mark === 'data-gb-picker') {
+          tab.menuOpen = true
+          return this.onMenu()
+        }
         if (mark !== 'data-gb-send') throw new Error('nothing to click')
         await this.onPress()
         if (tab.closed) throw new Error('No target with given id found')
         this.send(tab)
       },
-      keyboard: { press: async (key: string) => void (key === 'Enter' && this.send(look('press Enter'))) },
+      keyboard: {
+        press: async (key: string) => {
+          const tab = look(`press ${key}`)
+          if (key === 'Escape') tab.menuOpen = false
+          if (key === 'Enter') this.send(tab)
+        },
+      },
       // The function goes to the page as text, so it cannot use anything of the script around it.
       evaluate: async (fn: unknown, arg?: unknown) => {
         const tab = look('evaluate')
         const body = tab.url.startsWith(HOME) ? this.draw(tab) : new El('body')
-        const location = { href: tab.url }
+        const location = { href: this.clock < (tab.shows?.namedAt ?? 0) ? HOME : tab.url }
         const document = {
           body,
+          readyState: this.has(tab, 'loaded') ? 'complete' : 'interactive',
           defaultView: null,
           location,
           querySelectorAll: (selector: string) => body.querySelectorAll(selector),

@@ -231,6 +231,12 @@ const SCENARIOS: Array<[name: string, act: (lab: Lab) => Promise<{ id: string } 
     for (let i = 0; i < 3; i++) await lab.orch.pollOnce(task.id)
     return task
   }],
+  ['Web, Gemini writes no answer', async (lab) => {
+    const task = await lab.startWeb()
+    lab.web.poll = () => json({ reachable: true, busy: false, responseText: '', responseCount: 1, source: 'selector', hasResponseToolbar: true, gaveUp: true })
+    for (let i = 0; i < 2; i++) await lab.orch.pollOnce(task.id)
+    return task
+  }],
   ['Web, timed out and stopped', async (lab) => timeOut(lab, await lab.startWeb())],
   ['Web, timed out and not stopped', async (lab) => ((lab.web.stop = silent), timeOut(lab, await lab.startWeb()))],
   ['Web, cancelled and not stopped', async (lab) => ((lab.web.stop = silent), lab.orch.cancel((await lab.startWeb()).id))],
@@ -254,6 +260,7 @@ const SCENARIOS: Array<[name: string, act: (lab: Lab) => Promise<{ id: string } 
     return lab.startApp()
   }],
   ['App, no New chat button', async (lab) => (lab.hide(/发起新对话/), lab.startApp())],
+  ['App, a text in the input box', async (lab) => ((lab.app.draft = 'where to go in May'), lab.startApp())],
   ['App, no input box', async (lab) => (lab.hide(/text entry area/), lab.startApp())],
   ['App, the prompt is not entered', async (lab) => ((lab.app.setValue = async () => ({ ok: false }) as never), lab.startApp())],
   ['App, no Send button', async (lab) => (lab.hide(/提交/), lab.startApp())],
@@ -335,9 +342,17 @@ const SAID: Record<string, Record<BridgeLanguage, string>> = {
     zh: '网页弹出了对话框 [diag: ',
     en: 'The page opened a dialog [diag: ',
   },
+  'Web, Gemini writes no answer': {
+    zh: 'Gemini 这一轮没有写出回答',
+    en: 'Gemini did not write an answer this time',
+  },
   'Web, timed out and stopped': {
     zh: '任务执行超过 1 分钟，已停止并返回当前进度',
     en: 'The task ran for more than 1 min. It was stopped, and its progress so far was kept.',
+  },
+  'App, a text in the input box': {
+    zh: '没能在 Gemini.app 换到新对话，输入框里有没发出去的文字。请先清空，再点开侧边栏里的任意一条对话，然后重新派发',
+    en: 'Could not get to a new chat in Gemini.app, and its input box has a text that was not sent. Clear the box, open any conversation in the sidebar, then dispatch the task again.',
   },
   'App, timed out and not stopped': {
     zh: '任务执行超过 1 分钟，但没能确认 Gemini 已停下，槽位留着等手动释放',

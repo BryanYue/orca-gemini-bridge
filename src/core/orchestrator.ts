@@ -936,7 +936,6 @@ export class BridgeOrchestrator {
         slot,
         prompt: webPrompt,
         resultPath: task.resultPath,
-        isFollowup: false,
         webMode: resolvedWebMode ?? 'chat',
         model: resolvedTier.model,
         thinkingLevel: resolvedTier.thinkingLevel,
@@ -972,7 +971,7 @@ export class BridgeOrchestrator {
             endLease(freshSlot, nowDone, res.maybeSent ? freshTask.error : null)
             saveSlots(freshSlots, this.stateDir)
             appendEvent(
-              { ts: nowDone, taskId: freshTask.id, kind: 'task_failed', message: freshTask.error },
+              { ts: nowDone, taskId: freshTask.id, kind: 'task_failed', message: freshTask.error, detail: res.detail },
               this.stateDir,
             )
             return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
@@ -1116,13 +1115,15 @@ export class BridgeOrchestrator {
           ...fresh,
           followups: fresh.followups.map((item) => ({ ...item })),
         }
-        // A round that failed may have brought nothing, and then the answer before it is the one to go on from.
+        // A round that failed may have brought nothing, or no more than an opening, and then an answer before it is the
+        // better one to go on from.
+        const latest = [readResultText(fresh.resultPath), fresh.resultPreview]
+        const earlier = fresh.followups
+          .filter((round) => round.resultPath !== fresh.resultPath)
+          .map((round) => readResultText(round.resultPath))
+          .reverse()
         const prevResultText =
-          [
-            readResultText(fresh.resultPath),
-            fresh.resultPreview,
-            ...fresh.followups.map((round) => readResultText(round.resultPath)).reverse(),
-          ].find((answer) => answer?.trim()) ?? ''
+          (fresh.reason === 'no_reply' ? [...earlier, ...latest] : [...latest, ...earlier]).find((answer) => answer?.trim()) ?? ''
         const prevResultPath = fresh.resultPath
         const prevBriefPath = fresh.briefPath
 
@@ -1308,13 +1309,12 @@ export class BridgeOrchestrator {
       }
 
       // Web followup ALWAYS opens a fresh clean session with prior context to avoid Gemini Web multi-turn SPA stalls.
-      const webPrompt = buildWebFollowupPrompt(activeTask.title, prevResultText, text)
+      const webPrompt = buildWebFollowupPrompt(activeTask.title, prevResultText, text, prevTaskState.status === 'done')
       const res = await this.dispatchWeb({
         taskId: activeTask.id,
         slot,
         prompt: webPrompt,
         resultPath: activeTask.resultPath,
-        isFollowup: false,
         webMode: activeTask.webMode ?? 'chat',
         model: resolvedTier.model,
         thinkingLevel: resolvedTier.thinkingLevel,
@@ -1348,6 +1348,10 @@ export class BridgeOrchestrator {
             saveTask(freshTask, this.stateDir)
             endLease(freshSlot, nowFu, res.maybeSent ? freshTask.error : null)
             saveSlots(freshSlots, this.stateDir)
+            appendEvent(
+              { ts: nowFu, taskId: freshTask.id, kind: 'task_failed', message: freshTask.error, detail: res.detail },
+              this.stateDir,
+            )
             return { task: freshTask, aborted: false, stopSlot: null as SlotRecord | null }
           }
           if (res.taskSpaceName) freshTask.taskSpaceName = res.taskSpaceName
@@ -1735,6 +1739,18 @@ export class BridgeOrchestrator {
             { ts: now, taskId, kind: 'task_done', message: this.text.eventTaskDone(freshTask.title, 'web') },
             this.stateDir,
           )
+          return freshTask
+        }
+        if (webRes.gaveUp) {
+          freshTask.resultPreview = this.readPreview(freshTask.resultPath)
+          freshTask.status = 'failed'
+          freshTask.reason = 'no_reply'
+          freshTask.error = this.text.webNoReply
+          freshTask.finishedAt = now
+          saveTask(freshTask, this.stateDir)
+          endLease(freshSlot, now)
+          saveSlots(freshSlots, this.stateDir)
+          appendEvent({ ts: now, taskId, kind: 'task_failed', message: freshTask.error }, this.stateDir)
           return freshTask
         }
         if (webRes.error && !webRes.reachable) {

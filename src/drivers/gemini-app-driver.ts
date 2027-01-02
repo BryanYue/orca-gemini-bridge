@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { buildAppInitialPrompt } from '../core/handoff.ts'
 import type { BridgeLanguage } from '../core/i18n.ts'
 import { withLock } from '../core/lock.ts'
 import { evaluateConfirmationPolicy } from '../core/orchestrator.ts'
 import { reasonText, type ReasonText } from '../core/reasons.ts'
-import { isPinnedAppSlotTitle, loadTasks } from '../core/store.ts'
+import { isPinnedAppSlotTitle, loadTask, loadTasks } from '../core/store.ts'
 import type { PermissionLevel, SlotRecord } from '../core/types.ts'
 import type {
   AppDispatchInput,
@@ -48,6 +49,7 @@ const SEND_LABELS = /^(?:发送|Send|提交|Submit)(?:[，,\s].*)?$/i
 const STOP_LABELS = /^(?:停止|停止回答|停止生成|Stop|Stop generating)(?:[，,\s].*)?$/i
 const TASK_MODE_LABELS = /^(?:任务|Task)$/i
 const NEW_CHAT_LABELS = /^(?:发起新对话|New chat)$/i
+const LIBRARY_LABELS = /^(?:库|Library)$/i
 const SIDEBAR_TOGGLE_LABELS = /^(?:打开\/关闭边栏|Toggle sidebar|Show sidebar)$/i
 const WAITING_MARK = /[，,]\s*(?:需要注意|Needs attention)$/i
 /** Rows of conversations with something to stop. 准备就绪 is left out: opening those would mark them as read. */
@@ -76,11 +78,11 @@ export function isBackupLimitText(text: string): boolean {
 }
 
 export function findTaskModeButton(nodes: AxNode[]): AxNode | null {
-  return nodes.find((n) => n.role === 'button' && TASK_MODE_LABELS.test(n.label)) ?? null
+  return listOtherButtons(nodes).find((n) => TASK_MODE_LABELS.test(n.label)) ?? null
 }
 
 export function findNewChatButton(nodes: AxNode[]): AxNode | null {
-  return nodes.find((n) => n.role === 'button' && NEW_CHAT_LABELS.test(n.label)) ?? null
+  return listOtherButtons(nodes).find((n) => NEW_CHAT_LABELS.test(n.label)) ?? null
 }
 
 export function findSidebarToggleButton(nodes: AxNode[]): AxNode | null {
@@ -120,9 +122,8 @@ export function isComposerEmpty(nodes: AxNode[], ta: AxNode): boolean {
 
 export function findSendButton(nodes: AxNode[]): AxNode | null {
   return (
-    nodes.find(
+    listOtherButtons(nodes).find(
       (n) =>
-        n.role === 'button' &&
         !n.disabled &&
         (SEND_LABELS.test(n.label) ||
           (n.secondaryActions !== null && /\bsend\b|发送/i.test(n.secondaryActions))),
@@ -132,11 +133,10 @@ export function findSendButton(nodes: AxNode[]): AxNode | null {
 
 export function findStopButton(nodes: AxNode[]): AxNode | null {
   return (
-    nodes.find(
+    listOtherButtons(nodes).find(
       (n) =>
-        n.role === 'button' &&
-        (STOP_LABELS.test(n.label) ||
-          (n.secondaryActions !== null && /\bstop\b|停止/i.test(n.secondaryActions))),
+        STOP_LABELS.test(n.label) ||
+        (n.secondaryActions !== null && /\bstop\b|停止/i.test(n.secondaryActions)),
     ) ?? null
   )
 }
@@ -180,12 +180,27 @@ function isSidebarAtTop(nodes: AxNode[]): boolean {
   return !position || Number(position.label) < 0.001
 }
 
+/** All there is in the sidebar, top to bottom. Null without a sidebar in the tree. */
+function readSidebar(nodes: AxNode[]): AxNode[] | null {
+  const start = nodes.findIndex((n) => (n.role === '列表' || n.role === 'list') && /边栏|sidebar/i.test(n.label))
+  if (start === -1) return null
+  const rest = nodes.slice(start + 1)
+  const end = rest.findIndex((n) => n.depth <= nodes[start].depth)
+  return end === -1 ? rest : rest.slice(0, end)
+}
+
 /** The buttons in the sidebar, top to bottom. Without a sidebar in the tree, all there are. */
 function listSidebarButtons(nodes: AxNode[]): AxNode[] {
-  const start = nodes.findIndex((n) => (n.role === '列表' || n.role === 'list') && /边栏|sidebar/i.test(n.label))
-  const rest = nodes.slice(start + 1)
-  const end = start === -1 ? -1 : rest.findIndex((n) => n.depth <= nodes[start].depth)
-  return (end === -1 ? rest : rest.slice(0, end)).filter((n) => n.role === 'button')
+  return (readSidebar(nodes) ?? nodes).filter((n) => n.role === 'button')
+}
+
+/**
+ * The buttons that are not in the sidebar. Whatever is looked for by name is looked for here: a conversation may be
+ * titled 任务, 提交 周报 or Stop the timer, and its row comes first in the tree.
+ */
+function listOtherButtons(nodes: AxNode[]): AxNode[] {
+  const sidebar = new Set(readSidebar(nodes))
+  return nodes.filter((n) => n.role === 'button' && !sidebar.has(n))
 }
 
 function readTitles(rows: AxNode[]): string[] {
@@ -244,6 +259,11 @@ export function extractWindowConversationTitle(nodes: AxNode[]): string | null {
   if (!match || !match[1]) return null
   const cleaned = normalizeSidebarTitle(match[1])
   return isPlaceholderChatTitle(cleaned) ? null : cleaned
+}
+
+/** With nothing in the input box there is no Send button. */
+function isNewChat(nodes: AxNode[]): boolean {
+  return Boolean(findNewChatButton(nodes)?.selected) && !findSendButton(nodes)
 }
 
 /** Sent messages are headings, and a conversation shows all of them at once when it has loaded. */
@@ -375,6 +395,9 @@ export function findDetectedConfirmation(
 ): DetectedConfirmation | null {
   const byIdx = new Map<number, AxNode>()
   for (const n of nodes) byIdx.set(n.index, n)
+  const allButtons = listOtherButtons(nodes)
+  const buttonsIn = (container: AxNode, labels: RegExp) =>
+    allButtons.filter((b) => !b.disabled && labels.test(b.label) && isDescendantOf(nodes, b.index, container.index))
 
   // 1. Check tool confirmation prompt ("要运行“...”吗？" / "Do you want to run \"...\"?")
   for (const node of nodes) {
@@ -387,21 +410,9 @@ export function findDetectedConfirmation(
       const container = byIdx.get(ancestorIdx)
       if (!container) break
       if (container.role === 'standard window') break
-      const buttons = nodes.filter(
-        (b) =>
-          b.role === 'button' &&
-          !b.disabled &&
-          ALLOW_LABELS.test(b.label) &&
-          isDescendantOf(nodes, b.index, container.index),
-      )
+      const buttons = buttonsIn(container, ALLOW_LABELS)
       if (buttons.length === 1) {
-        const denyButtons = nodes.filter(
-          (b) =>
-            b.role === 'button' &&
-            !b.disabled &&
-            DENY_LABELS.test(b.label) &&
-            isDescendantOf(nodes, b.index, container.index),
-        )
+        const denyButtons = buttonsIn(container, DENY_LABELS)
         return {
           kind: 'tool_confirmation',
           title: node.label || node.value || toolName,
@@ -429,21 +440,9 @@ export function findDetectedConfirmation(
       const container = byIdx.get(ancestorIdx)
       if (!container) break
       if (container.role === 'standard window') break
-      const buttons = nodes.filter(
-        (b) =>
-          b.role === 'button' &&
-          !b.disabled &&
-          ALLOW_LABELS.test(b.label) &&
-          isDescendantOf(nodes, b.index, container.index),
-      )
+      const buttons = buttonsIn(container, ALLOW_LABELS)
       if (buttons.length === 1) {
-        const denyButtons = nodes.filter(
-          (b) =>
-            b.role === 'button' &&
-            !b.disabled &&
-            DENY_LABELS.test(b.label) &&
-            isDescendantOf(nodes, b.index, container.index),
-        )
+        const denyButtons = buttonsIn(container, DENY_LABELS)
         return {
           kind: 'folder_access',
           title: stripBidiMarks(node.label || node.value || folderName).trim(),
@@ -470,21 +469,9 @@ export function findDetectedConfirmation(
       const container = byIdx.get(ancestorIdx)
       if (!container) break
       if (container.role === 'standard window') break
-      const buttons = nodes.filter(
-        (b) =>
-          b.role === 'button' &&
-          !b.disabled &&
-          CONTINUE_LABELS.test(b.label) &&
-          isDescendantOf(nodes, b.index, container.index),
-      )
+      const buttons = buttonsIn(container, CONTINUE_LABELS)
       if (buttons.length === 1) {
-        const denyButtons = nodes.filter(
-          (b) =>
-            b.role === 'button' &&
-            !b.disabled &&
-            DENY_LABELS.test(b.label) &&
-            isDescendantOf(nodes, b.index, container.index),
-        )
+        const denyButtons = buttonsIn(container, DENY_LABELS)
         return {
           kind: 'backup_continue',
           title: node.label || reasonText(language).confirmBackup,
@@ -498,12 +485,8 @@ export function findDetectedConfirmation(
   }
 
   // 3. Any other card with one 允许 and one 取消. What it asks is not known here, so its own words are the title.
-  const buttonsIn = (container: AxNode, labels: RegExp) =>
-    nodes.filter(
-      (b) => b.role === 'button' && !b.disabled && labels.test(b.label) && isDescendantOf(nodes, b.index, container.index),
-    )
-  for (const allow of nodes) {
-    if (allow.role !== 'button' || allow.disabled || !ALLOW_LABELS.test(allow.label)) continue
+  for (const allow of allButtons) {
+    if (allow.disabled || !ALLOW_LABELS.test(allow.label)) continue
     let container = byIdx.get(allow.parentIndex ?? -1)
     for (let hop = 0; hop < 4 && container && !BEYOND_A_CARD.has(container.role); hop++) {
       const { index } = container
@@ -837,6 +820,54 @@ export class GeminiAppDriver implements AppDriver {
     return after.ok && composer !== null && isComposerEmpty(after.nodes, composer)
   }
 
+  /** What the click returns is not used, only what the window shows. */
+  private async openNewChat(button: AxNode): Promise<WindowRead> {
+    await this.computer.click(APP_NAME, button.index)
+    let snap: WindowRead = { ok: true, nodes: [] }
+    for (let wait = 0; wait < 5 && snap.ok && !isNewChat(snap.nodes); wait++) {
+      await this.sleep(400)
+      snap = await this.ensureSnapshot()
+    }
+    return snap
+  }
+
+  /**
+   * Goes to a new chat over Library, whose row is above all conversations, and takes the message of the stopped task out
+   * of the input box there. That comes last: nothing but the message tells that the window may still belong to the task,
+   * and if something fails on the way, the next try has to know it as well.
+   */
+  private async leaveStoppedTask(nodes: AxNode[]): Promise<WindowRead> {
+    let snap = await this.startOfSidebar(nodes)
+    const library = readSidebar(snap.nodes)?.find((n) => n.role === 'button' && LIBRARY_LABELS.test(n.label))
+    if (!snap.ok || !library) return snap
+    await this.computer.click(APP_NAME, library.index)
+    await this.sleep(400)
+    snap = await this.ensureSnapshot()
+    const newChat = findNewChatButton(snap.nodes)
+    if (!snap.ok || !newChat || newChat.selected) return { ...snap, ok: false, error: snap.error ?? this.explainNoNewChat(snap.nodes) }
+    snap = await this.openNewChat(newChat)
+    if (!snap.ok || !this.holdsOwnMessage(snap.nodes)) return snap
+    const isCleared = await this.clearComposer(snap.nodes)
+    snap = await this.ensureSnapshot()
+    return isCleared || !snap.ok ? snap : { ...snap, ok: false, error: this.explainNoNewChat(snap.nodes) }
+  }
+
+  /** For the user, when the window is not at a new chat. A text in the input box would be there again after a detour. */
+  private explainNoNewChat(nodes: AxNode[]): string {
+    const box = findComposerTextArea(nodes)
+    return box && !isComposerEmpty(nodes, box) ? this.text.appTextInTheWay : this.text.appNewChatFailed
+  }
+
+  /** Whether the input box holds, word for word, what the bridge wrote for a task. Anything else may be the user's. */
+  private holdsOwnMessage(nodes: AxNode[]): boolean {
+    const box = findComposerTextArea(nodes)
+    const text = nodes.find((n) => n.index === box?.parentIndex)?.value ?? ''
+    const id = text.match(/\.gemini-bridge\/([\w-]+)\/brief\.md/)?.[1]
+    const task = id ? loadTask(id, this.stateDir) : null
+    if (!task?.projectDir) return false
+    return text === buildAppInitialPrompt(task.projectDir, task.mountDir, task.id)
+  }
+
   async dispatch(input: AppDispatchInput): Promise<AppDispatchOutput> {
     return this.runExclusive(async () => {
       // Another task may have had the window for a while.
@@ -861,16 +892,17 @@ export class GeminiAppDriver implements AppDriver {
             error: this.text.appNoNewChatButton,
           }
         }
-        if (!newChatBtn.selected) {
-          const clickNew = await this.computer.click(APP_NAME, newChatBtn.index)
-          if (!clickNew.ok) {
-            return { ok: false, error: clickNew.error ?? this.text.appNewChatFailed }
-          }
-          await this.sleep(450)
-          snap = await this.ensureSnapshot()
-          if (!snap.ok) {
-            return { ok: false, error: snap.error }
-          }
+        if (!isNewChat(snap.nodes)) snap = await this.openNewChat(newChatBtn)
+        // After a task was stopped within seconds that changes nothing. The button is selected already, the message is in
+        // the input box again, and what is sent next may join that task.
+        if (snap.ok && !isNewChat(snap.nodes) && this.holdsOwnMessage(snap.nodes)) {
+          snap = await this.leaveStoppedTask(snap.nodes)
+        }
+        if (!snap.ok) {
+          return { ok: false, error: snap.error }
+        }
+        if (!isNewChat(snap.nodes)) {
+          return { ok: false, error: this.explainNoNewChat(snap.nodes) }
         }
       }
 
@@ -908,6 +940,10 @@ export class GeminiAppDriver implements AppDriver {
       }
       if (!afterWrite.ok) {
         return { ok: false, error: afterWrite.error }
+      }
+      // The user may have opened a conversation of their own meanwhile.
+      if (!title && !input.isFollowup && !findNewChatButton(afterWrite.nodes)?.selected) {
+        return { ok: false, error: this.explainNoNewChat(afterWrite.nodes) }
       }
 
       const sendBtn = findSendButton(afterWrite.nodes)

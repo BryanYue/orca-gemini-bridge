@@ -285,15 +285,16 @@ const releaseCommand = (slotId: string) => `\`orca-gemini-bridge slots --release
  */
 const WEB_ZH = {
   tab: (space?: string | null) => (space ? `ego lite 里名为「${space}」的 Space ` : 'ego lite 里桥接器自己的标签页'),
+  // While only sub-agents are at work, the page has no Stop button, and looks as if Gemini had finished.
   stopIt: (space?: string | null) =>
-    `到 ${WEB_ZH.tab(space)}看这条对话停了没有，没停就手动停。标签页关了或换成了别的对话，就等它写完再到 Gemini 里看，写完自然就停了。`,
+    `到 ${WEB_ZH.tab(space)}看这条对话：有「停止」就点；没有，就等 Gemini 自己写完（子智能体还在跑时没有这个按钮）。标签页关了或换成了别的对话，就等它写完再到 Gemini 里看，写完自然就停了。`,
   readIt: (space?: string | null) =>
     `到 ${WEB_ZH.tab(space)}看这条对话，结果以那边为准。标签页关了或换成了别的对话，就等它写完再到 Gemini 里看。`,
 }
 const WEB_EN = {
   tab: (space?: string | null) => (space ? `the Space "${space}" in ego lite` : "the bridge's own tab in ego lite"),
   stopIt: (space?: string | null) =>
-    `Look at this conversation in ${WEB_EN.tab(space)}, and stop it there if it is still going. If the tab is closed or shows another one, wait until Gemini has finished before you look in Gemini: by then it has stopped.`,
+    `Look at this conversation in ${WEB_EN.tab(space)}: press Stop if there is such a button, or else wait until Gemini has finished (there is none while sub-agents are at work). If the tab is closed or shows another one, wait until Gemini has finished before you look in Gemini: by then it has stopped.`,
   readIt: (space?: string | null) =>
     `Look at this conversation in ${WEB_EN.tab(space)}: what it shows there is the result. If the tab is closed or shows another one, wait until Gemini has finished before you look in Gemini.`,
 }
@@ -512,7 +513,10 @@ const ZH_STRINGS: UiStrings = {
             '到 ego lite 里看一下 Gemini 页面：有弹窗就关掉，没加载完就等一下，再发一次。',
             '还不行就运行 `orca-gemini-bridge doctor --target web`。',
           ]
-        : ['确认 Gemini.app 已打开并登录，再发一次。', '还不行就运行 `orca-gemini-bridge doctor --target app`。'],
+        : [
+            '错误里写了怎么做的，先照着做；没写的，确认 Gemini.app 已打开并登录。然后再发一次。',
+            '还不行就运行 `orca-gemini-bridge doctor --target app`。',
+          ],
     maybe_sent: ({ heldSlot, target, space }) => [
       target === 'web'
         ? `先到 ${WEB_ZH.tab(space)}看这条任务发出去没有，不要直接重发。`
@@ -540,6 +544,10 @@ const ZH_STRINGS: UiStrings = {
     stop_unconfirmed: ({ heldSlot, target, space }) => [
       target === 'web' ? WEB_ZH.stopIt(space) : '到 Gemini 里看它停了没有，没停就手动停。',
       ...(heldSlot ? [`然后运行 ${releaseCommand(heldSlot)}，这个槽位才能再用。`] : []),
+    ],
+    no_reply: () => [
+      '可以到 Gemini 里看原来那条对话，或者重新派发。',
+      'result.md 里就算有字，也只是 Gemini 失败前写的开头，不是结果。',
     ],
     busy: ({ heldSlot, target, space }) =>
       heldSlot
@@ -817,7 +825,7 @@ const EN_STRINGS: UiStrings = {
             'If it still fails, run `orca-gemini-bridge doctor --target web`.',
           ]
         : [
-            'Check that Gemini.app is open and signed in, then send it again.',
+            'If the error says what to do, do that first. If it does not, check that Gemini.app is open and signed in. Then send it again.',
             'If it still fails, run `orca-gemini-bridge doctor --target app`.',
           ],
     maybe_sent: ({ heldSlot, target, space }) => [
@@ -853,6 +861,10 @@ const EN_STRINGS: UiStrings = {
     stop_unconfirmed: ({ heldSlot, target, space }) => [
       target === 'web' ? WEB_EN.stopIt(space) : 'Check in Gemini whether it has stopped, and stop it there if not.',
       ...(heldSlot ? [`Then run ${releaseCommand(heldSlot)} so the slot can be used again.`] : []),
+    ],
+    no_reply: () => [
+      'Look at the conversation in Gemini, or dispatch the task again.',
+      'Anything in result.md is only what Gemini wrote before it failed, not the result.',
     ],
     busy: ({ heldSlot, target, space }) =>
       heldSlot

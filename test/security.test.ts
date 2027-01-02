@@ -176,7 +176,7 @@ test('cli status --all --json flushes large stdout (>80 KiB) without pipe trunca
   })
 })
 
-test('defaults defaultPermission to ask and marks manifest as unofficial v0.3.1', () => {
+test('defaults defaultPermission to ask and marks manifest as unofficial v0.3.2', () => {
   assert.equal(DEFAULT_CONFIG.defaultPermission, 'ask')
   withTempDir((tmp) => {
     assert.equal(loadConfig(tmp).defaultPermission, 'ask')
@@ -188,7 +188,7 @@ test('defaults defaultPermission to ask and marks manifest as unofficial v0.3.1'
     description: string
     contributes: { settings: Array<{ key: string; default: unknown }> }
   }
-  assert.equal(manifest.version, '0.3.1')
+  assert.equal(manifest.version, '0.3.2')
   assert.match(manifest.name, /unofficial/i)
   assert.match(manifest.description, /非官方|unofficial/i)
   const permSetting = manifest.contributes.settings.find((s) => s.key === 'defaultPermission')
@@ -273,7 +273,7 @@ test('manifest schema, capabilities, language default, MCP metadata, symlink gua
   )
   assert.equal(manifest.capabilities.some((c) => c.kind === 'storage:own'), false)
   assert.equal(manifest.contributes.settings.find((s) => s.key === 'language')?.default, 'zh')
-  assert.equal(SERVER_INFO.version, '0.3.1')
+  assert.equal(SERVER_INFO.version, '0.3.2')
   assert.equal(DEFAULT_WAIT_SECONDS, 45)
 
   withTempDir((tmp) => {

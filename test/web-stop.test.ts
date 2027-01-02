@@ -132,7 +132,8 @@ test('while Gemini stops and shows no reply, what was read of it before stays', 
     }
     assert.equal((await orch.pollUntilSettled(id, 1)).status, 'done')
     const after = readFileSync(resultPath, 'utf8')
-    assert.ok(after.startsWith(before.trim()) && after.length > before.length, after)
+    assert.match(after, /^The first words\.x+\n$/)
+    assert.ok(after.length > before.length, after)
   })
 })
 

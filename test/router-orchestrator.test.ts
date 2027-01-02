@@ -67,7 +67,6 @@ function createMockEnv() {
     async dispatch(input) {
       webDispatchCalls += 1
       lastWebInput = {
-        isFollowup: input.isFollowup,
         webMode: input.webMode,
         model: input.model,
         thinkingLevel: input.thinkingLevel,
@@ -192,7 +191,6 @@ test('web followup opens a fresh session carrying prior context and supports 10-
     })
     assert.equal(fu.status, 'done')
     const webInput = env.stats().lastWebInput
-    assert.equal(webInput?.isFollowup, false)
     assert.match(String(webInput?.prompt ?? ''), /网页版评审结论/)
     assert.match(String(webInput?.prompt ?? ''), /给出最终建议/)
     assert.ok(loadSlots(env.stateDir).length === 10)

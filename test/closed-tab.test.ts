@@ -199,7 +199,6 @@ test('a round is found in its tab although its script was killed, or is still se
       slot,
       prompt: 'hello',
       resultPath,
-      isFollowup: false,
       egoServerName: '',
       timeoutSec: 60,
     })
