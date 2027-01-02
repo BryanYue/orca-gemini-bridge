@@ -19,6 +19,12 @@ const STOPPED = [
   'a task, the user has stopped it',
   'a task, the user has stopped it and loaded the page again',
 ]
+/** The same before its first word. There is no recording of the last one. */
+const WITHOUT_A_WORD: Record<string, [moment: string, ...without: string[]]> = {
+  [STOPPED[0]]: ['a chat, the user has stopped it before its first word'],
+  [STOPPED[1]]: ['a task, the user has stopped it before its first word'],
+  [STOPPED[2]]: [STOPPED[2], 'message-content p'],
+}
 const WRITTEN = 'a chat, the reply is written'
 const AT_WORK = 'research, the sub-agents are at work'
 const GAVE_UP = 'research, the turn after the opening has failed'
@@ -47,7 +53,8 @@ for (const moment of STOPPED)
           assert.equal(await look(), 'running')
           assert.equal(readFileSync(task(id).resultPath, 'utf8'), 'Gemini said\n')
         }
-        lite.showMoment(moment, ...(hasText ? [] : ['message-content div']))
+        const shown: [string, ...string[]] = hasText ? [moment] : WITHOUT_A_WORD[moment]
+        lite.showMoment(...shown)
         assert.deepEqual([await look(), slot('web-1').status], ['running', 'busy'])
         assert.deepEqual([await look(), slot('web-1').status, slot('web-1').currentTaskId], ['cancelled', 'idle', null])
         assert.equal(readFileSync(task(id).resultPath, 'utf8'), hasText ? HALF : '')
@@ -76,6 +83,23 @@ for (const moment of STOPPED)
         }
       })
     })
+
+test('a round goes on while its reply has no element, and nothing of that page is in its result', async () => {
+  await withOutside({}, async (world) => {
+    const { lite, slot, task } = world
+    const orch = byHand(world)
+    const briefText = `# Fog signals\n\n${['Who', 'Where', 'Since when', 'What for'].map((one) => `- ${one}\n${'Some more about that. '.repeat(20)}`).join('\n\n')}`
+    const { id } = await orch.startTask({ briefText, target: 'web' })
+    const look = async () => (await orch.pollOnce(id))?.status
+    lite.showMoment('a chat, there is no element for the reply yet')
+    for (let n = 0; n < 3; n += 1) assert.equal(await look(), 'running')
+    lite.conversations[0].writing = false
+    for (let n = 0; n < 3; n += 1) assert.equal(await look(), 'running')
+    lite.showMoment(WRITTEN)
+    assert.deepEqual([await look(), await look(), slot('web-1').status], ['running', 'done', 'idle'])
+    assert.equal(readFileSync(task(id).resultPath, 'utf8'), 'A horn that is heard when the light cannot be seen.\n')
+  })
+})
 
 test('a round has ended when two looks in a row say so, and say the same of how', async () => {
   await withOutside({}, async (world) => {
@@ -166,7 +190,7 @@ const HAS_ENDED: Record<string, (lite: FakeEgoLite) => void> = {
   'it is written': (lite) => lite.showMoment(WRITTEN),
   'the report is written': (lite) => lite.showMoment('research, the report is written'),
   ...Object.fromEntries(STOPPED.map((moment) => [moment, (lite: FakeEgoLite) => lite.showMoment(moment)])),
-  'it was stopped before its first word': (lite) => lite.showMoment(STOPPED[0], 'message-content div'),
+  'it was stopped before its first word': (lite) => lite.showMoment(...WITHOUT_A_WORD[STOPPED[0]]),
   ...Object.fromEntries(GIVEN_UP.map(([what, page]) => [`Gemini has given up ${what}`, page])),
 }
 for (const [what, page] of Object.entries(HAS_ENDED))
@@ -270,7 +294,7 @@ const ROUNDS: Record<string, (world: Outside, look: Look, cancel: Look) => Promi
     return (await look(), look())
   },
   stopped: async ({ lite }, look) => (lite.showMoment(STOPPED[0]), await look(), look()),
-  'stopped before its first word': async ({ lite }, look) => (lite.showMoment(STOPPED[0], 'message-content div'), await look(), look()),
+  'stopped before its first word': async ({ lite }, look) => (lite.showMoment(...WITHOUT_A_WORD[STOPPED[0]]), await look(), look()),
   cancelled: async ({ lite }, look, cancel) => (lite.showMoment(STOPPED[0], 'response-info-line'), await look(), lite.showMoment(WRITTEN), cancel()),
   'not sent': async () => {},
 }

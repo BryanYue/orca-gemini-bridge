@@ -88,6 +88,15 @@ export class El {
   get innerText() {
     return this.textContent
   }
+  get className() {
+    return this.attrs.class ?? ''
+  }
+  get hidden() {
+    return 'hidden' in this.attrs
+  }
+  get disabled() {
+    return 'disabled' in this.attrs
+  }
   dispatchEvent() {
     return true
   }

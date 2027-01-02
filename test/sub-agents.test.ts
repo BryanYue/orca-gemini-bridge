@@ -91,6 +91,23 @@ for (const [who, looker] of Object.entries(LOOKERS))
     })
   })
 
+// The steps name the sub-agents before the row does, which comes empty. Without the steps there is still the row.
+for (const without of [[], ['spark-thinking-steps']])
+  test(`an opening is not the answer once the row of the sub-agents is there, even without a word in it (${without[0] ? 'nothing else names them' : 'the steps name them'})`, async () => {
+    await withOutside({}, async (world) => {
+      const { lite, slot, task } = world
+      const orch = byHand(world)
+      const { id } = await orch.startTask({ briefText: 'Lighthouses', target: 'web', mode: 'web_task' })
+      for (const moment of ['research, the row of the sub-agents has come without a word', 'research, the turn after the sub-agents is empty']) {
+        lite.showMoment(moment, ...without)
+        for (let look = 0; look < 3; look += 1) assert.equal((await orch.pollOnce(id))?.status, 'running', moment)
+        assert.equal(task(id).resultPreview, OPENING)
+      }
+      await orch.cancel(id)
+      assert.equal(slot('web-1').status, 'error')
+    })
+  })
+
 for (const language of ['zh', 'en'] as const)
   test(`a research whose next turn has failed is not done: there is no report, and the user is told so (${language})`, async (t) => {
     await withOutside({ language }, async (world) => {
@@ -156,7 +173,7 @@ test('a turn without a word has not failed unless Gemini says so', async () => {
     const { lite, slot } = world
     const orch = byHand(world)
     const { id } = await orch.startTask({ briefText: 'Lighthouses', target: 'web', mode: 'web_task' })
-    lite.showMoment(GAVE_UP, 'user-notice')
+    lite.showMoment('research, the turn after the sub-agents is empty')
     for (let look = 0; look < 6; look += 1) assert.equal((await orch.pollOnce(id))?.status, 'running')
     lite.showMoment('research, the report is written')
     await orch.pollOnce(id)

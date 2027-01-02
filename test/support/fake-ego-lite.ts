@@ -47,6 +47,20 @@ interface Conversation {
  * they say is made up. `stop` says whether the Stop button was there.
  */
 const MOMENTS = readFileSync(new URL('../fixtures/web-turns.html', import.meta.url), 'utf8')
+const QUESTION = readFileSync(new URL('../fixtures/web-question.html', import.meta.url), 'utf8')
+
+/**
+ * How the page shows a question, recorded on 2027-01-02 with up to 2446 characters: first its beginning, as a title for
+ * screen readers, and then all of it, line by line. It is only folded.
+ */
+export function shownQuestion(words: string): El {
+  const question = parse(QUESTION)
+  const title = question.querySelector('h5')!
+  title.textContent = `你说 ${words.slice(0, 100)}${words.length > 100 ? '…' : ''}`
+  for (const line of words.split('\n'))
+    title.parentElement!.append(new El('p', { class: 'query-text-line' }, [line ? new El('span', {}, [line]) : new El('br')]))
+  return question
+}
 
 export interface Tab {
   label: string
@@ -170,7 +184,9 @@ export class FakeEgoLite {
     const moment = parse(MOMENTS).children.find((one) => one.getAttribute('name') === name)!
     for (const element of without) moment.querySelector(element)!.remove()
     const conversation = this.conversations.at(-1)!
-    moment.querySelector('user-query')!.textContent = conversation.asked[0]
+    const question = moment.querySelector('user-query')!
+    question.textContent = ''
+    for (const part of shownQuestion(conversation.asked[0]).children) question.append(part)
     Object.assign(conversation, { turns: moment.children, writing: moment.getAttribute('stop') === 'yes' })
   }
 
