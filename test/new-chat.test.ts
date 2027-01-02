@@ -92,6 +92,11 @@ for (const title of ['提交 周报模板', 'Send the invoices'])
     })
   })
 
+/** The error says what to do here. Not every one does, so the next step has something for those as well, after that. */
+const FIRST_AS_THE_ERROR_SAYS = {
+  zh: /^错误里写了怎么做.*照着做.*没写.*确认 Gemini\.app 已打开并登录.*再发一次/,
+  en: /^If the error says what to do, .* first\. If it does not, check that Gemini\.app is open and signed in\. .*send it again/,
+}
 for (const language of ['zh', 'en'] as BridgeLanguage[])
   test(`Gemini.app does not go to a new chat: nothing is sent, and the task may be sent again (${language})`, async (t) => {
     await withOutside({ language }, async (world) => {
@@ -108,6 +113,7 @@ for (const language of ['zh', 'en'] as BridgeLanguage[])
           [seen.status, seen.reason, seen.error, seen.attention.code, seen.attention.phase, seen.attention.retry_safe],
           ['failed', 'dispatch_failed', reasonText(language).appTextInTheWay, 'not_sent', 'before_send', true],
         )
+        assert.match(seen.attention.next_steps[1], FIRST_AS_THE_ERROR_SAYS[language])
       }
       assert.deepEqual([slot('app-1').status, slot('app-1').currentTaskId, task(id).maybeSent], ['idle', null, false])
 
