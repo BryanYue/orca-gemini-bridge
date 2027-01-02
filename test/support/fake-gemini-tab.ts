@@ -139,7 +139,7 @@ export class El {
     return this.querySelectorAll(selector)[0] ?? null
   }
   click() {
-    this.onClick?.()
+    if (!this.disabled) this.onClick?.()
   }
 }
 

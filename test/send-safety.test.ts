@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { saveConfig } from '../src/core/config.ts'
 import { BridgeOrchestrator } from '../src/core/orchestrator.ts'
+import { reasonText } from '../src/core/reasons.ts'
 import { loadSlots, loadTask, reapDeadLeases } from '../src/core/store.ts'
 import type { SlotRecord } from '../src/core/types.ts'
 import type { AppDriver } from '../src/drivers/driver.ts'
@@ -102,6 +103,25 @@ test('a click that worked is the only send action, however late the submission s
   assert.deepEqual(never.sends, ['click'])
   assert.equal(never.result?.ok, false)
   assert.equal(never.result?.maybeSent, true)
+})
+
+test('a submission is seen up to 2.8 seconds after the click, and 1.6 after Enter', async () => {
+  for (const [options, looks] of [[{}, 7], [{ sendFound: false }, 4]] as Array<[FakePageOptions, number]>) {
+    const last = await play({ ...options, missedProbes: looks - 1 })
+    assert.deepEqual([last.sends.length, last.result?.ok], [1, true])
+
+    const later = await play({ ...options, missedProbes: looks })
+    assert.deepEqual([later.sends.length, later.result?.ok, later.result?.maybeSent], [1, false, true])
+    assert.ok(later.result?.error?.includes(reasonText('zh').webSendUnconfirmed), later.result?.error)
+  }
+})
+
+test('a script that fails says by itself whether the message may have been sent, without the stage file', async () => {
+  const cuts: Array<[FakePageOptions, boolean]> = [[{ cutAt: 'before_fill' }, false], [{ cutAt: 'clicked' }, true], [{ cutAt: 'entered', sendFound: false }, true]]
+  for (const [options, maybeSent] of cuts) {
+    const { result } = await play({ ...options, onCut: throwAtCut })
+    assert.deepEqual([result?.ok, result?.maybeSent, result?.error], [false, maybeSent, 'page gone'], options.cutAt)
+  }
 })
 
 test('Enter is pressed exactly once when nothing was clicked', async () => {
