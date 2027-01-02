@@ -44,6 +44,34 @@ export function pageTools() {
     return []
   }
 
+  // `alsoSkip` names more tags that are passed over, with all that is in them.
+  function deepElements(root: any, alsoSkip?: any): any[] {
+    var skipTags: any = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1 }
+    var out: any[] = []
+    if (!root) return out
+    var stack: any[] = [root]
+    var visited: any[] = []
+    while (stack.length > 0) {
+      var cur = stack.pop()
+      if (!cur || visited.indexOf(cur) !== -1) continue
+      visited.push(cur)
+      var isElem = cur.nodeType === 1 || Boolean(cur.tagName)
+      if (isElem) {
+        if (skipTags[getTag(cur)] || (alsoSkip && alsoSkip[getTag(cur)])) continue
+        out.push(cur)
+      }
+      var kids: any[] = []
+      if (cur.shadowRoot) {
+        var sk = getChildren(cur.shadowRoot)
+        for (var s = 0; s < sk.length; s += 1) kids.push(sk[s])
+      }
+      var lk = getChildren(cur)
+      for (var k = 0; k < lk.length; k += 1) kids.push(lk[k])
+      for (var r = kids.length - 1; r >= 0; r -= 1) stack.push(kids[r])
+    }
+    return out
+  }
+
   function containsDeep(container: any, target: any): boolean {
     if (!container || !target) return false
     var cur = target
@@ -109,6 +137,11 @@ export function pageTools() {
     return String(s || '').replace(/\s+/g, ' ').trim()
   }
 
+  function getText(el: any): string {
+    if (!el) return ''
+    return normText(el.innerText || el.textContent || '')
+  }
+
   function toMd(el: any, serializeFn: any): string {
     if (!el) return ''
     if (typeof serializeFn === 'function') return String(serializeFn(el) || '').trim()
@@ -120,12 +153,14 @@ export function pageTools() {
     getTag,
     getParent,
     getChildren,
+    deepElements,
     containsDeep,
     hasAncestorMatch,
     isButtonLike,
     isSidebarNode,
     isActionNode,
     normText,
+    getText,
     toMd,
   }
 }
@@ -137,8 +172,7 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
   var markTargets = Boolean(opts.markTargets)
   // An open dialog marks the page behind it as hidden, but only for screen readers. With this, what is there counts.
   var behindDialog = Boolean(opts.behindDialog)
-  var skipTags: any = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1 }
-  var { getAttr, getTag, getParent, getChildren, containsDeep, hasAncestorMatch, isButtonLike, isSidebarNode } = pageTools()
+  var { getAttr, getTag, getParent, deepElements, containsDeep, hasAncestorMatch, isButtonLike, isSidebarNode, getText } = pageTools()
 
   function isInShadow(el: any): boolean {
     var cur = el
@@ -150,33 +184,6 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
       cur = cur.parentElement || (cur.parentNode && cur.parentNode.nodeType === 1 ? cur.parentNode : null)
     }
     return false
-  }
-
-  function deepElements(root: any): any[] {
-    var out: any[] = []
-    if (!root) return out
-    var stack: any[] = [root]
-    var visited: any[] = []
-    while (stack.length > 0) {
-      var cur = stack.pop()
-      if (!cur) continue
-      if (visited.indexOf(cur) !== -1) continue
-      visited.push(cur)
-      var isElem = cur.nodeType === 1 || Boolean(cur.tagName)
-      if (isElem) {
-        if (skipTags[getTag(cur)]) continue
-        out.push(cur)
-      }
-      var kids: any[] = []
-      if (cur.shadowRoot) {
-        var sk = getChildren(cur.shadowRoot)
-        for (var s = 0; s < sk.length; s += 1) kids.push(sk[s])
-      }
-      var lk = getChildren(cur)
-      for (var k = 0; k < lk.length; k += 1) kids.push(lk[k])
-      for (var r = kids.length - 1; r >= 0; r -= 1) stack.push(kids[r])
-    }
-    return out
   }
 
   function isVisible(el: any, minW: any, minH: any): boolean {
@@ -221,11 +228,6 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
     ]
     var joined = parts.join(' ').replace(/\s+/g, ' ').trim()
     return joined
-  }
-
-  function getText(el: any): string {
-    if (!el) return ''
-    return String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()
   }
 
   function isDisabled(el: any): boolean {
@@ -602,36 +604,10 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
 // Self-contained baseline snapshotter injected into ego-browser page.evaluate via .toString(), next to pageTools.
 export function captureGeminiWebBaseline(doc: any, serializeFn?: any): any {
   // Only text is noted here, so this passes over buttons and icons as well. The other two look for buttons.
-  var skipTags: any = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, BUTTON: 1, SVG: 1 }
+  var alsoSkip: any = { BUTTON: 1, SVG: 1 }
   var excludedTags: any = { NAV: 1, ASIDE: 1, HEADER: 1, FOOTER: 1, FORM: 1, SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, BUTTON: 1, SVG: 1 }
   var excludedRoles: any = { navigation: 1, banner: 1, complementary: 1, dialog: 1, menu: 1, listbox: 1, tablist: 1, toolbar: 1 }
-  var { getAttr, getTag, getParent, getChildren, containsDeep, isSidebarNode, isActionNode, normText, toMd } = pageTools()
-
-  function deepElements(root: any): any[] {
-    var out: any[] = []
-    if (!root) return out
-    var stack: any[] = [root]
-    var visited: any[] = []
-    while (stack.length > 0) {
-      var cur = stack.pop()
-      if (!cur || visited.indexOf(cur) !== -1) continue
-      visited.push(cur)
-      var isElem = cur.nodeType === 1 || Boolean(cur.tagName)
-      if (isElem) {
-        if (skipTags[getTag(cur)]) continue
-        out.push(cur)
-      }
-      var kids: any[] = []
-      if (cur.shadowRoot) {
-        var sk = getChildren(cur.shadowRoot)
-        for (var s = 0; s < sk.length; s += 1) kids.push(sk[s])
-      }
-      var lk = getChildren(cur)
-      for (var k = 0; k < lk.length; k += 1) kids.push(lk[k])
-      for (var r = kids.length - 1; r >= 0; r -= 1) stack.push(kids[r])
-    }
-    return out
-  }
+  var { getAttr, getTag, getParent, deepElements, containsDeep, isSidebarNode, isActionNode, normText, toMd } = pageTools()
 
   function isExcluded(el: any, comp: any, compRoot: any): boolean {
     if (!el) return true
@@ -661,7 +637,7 @@ export function captureGeminiWebBaseline(doc: any, serializeFn?: any): any {
   }
 
   var rootNode = doc && doc.body ? doc.body : doc
-  var allEls = deepElements(rootNode)
+  var allEls = deepElements(rootNode, alsoSkip)
 
   var mainEl: any = null
   var comp: any = null
@@ -745,7 +721,7 @@ export function captureGeminiWebBaseline(doc: any, serializeFn?: any): any {
   var last = tier1.length > 0 ? tier1[tier1.length - 1] : null
 
   var mainScope = mainEl || rootNode
-  var mainEls = deepElements(mainScope)
+  var mainEls = deepElements(mainScope, alsoSkip)
   var sigs: string[] = []
   var sigSet: any = {}
   for (var bi = 0; bi < mainEls.length; bi += 1) {
@@ -777,10 +753,12 @@ export function captureGeminiWebBaseline(doc: any, serializeFn?: any): any {
  */
 export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: any, behindDialog?: boolean): any {
   var base = baseline || null
-  var skipTags: any = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1 }
   var excludedTags: any = { NAV: 1, ASIDE: 1, HEADER: 1, FOOTER: 1, FORM: 1, SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, BUTTON: 1, SVG: 1 }
   var excludedRoles: any = { navigation: 1, banner: 1, complementary: 1, dialog: 1, menu: 1, listbox: 1, tablist: 1, toolbar: 1 }
-  var { getAttr, getTag, getParent, getChildren, containsDeep, hasAncestorMatch, isButtonLike, isSidebarNode, isActionNode, normText, toMd } = pageTools()
+  var {
+    getAttr, getTag, getParent, getChildren, deepElements, containsDeep, hasAncestorMatch,
+    isButtonLike, isSidebarNode, isActionNode, normText, getText, toMd,
+  } = pageTools()
 
   function getElementChildren(el: any): any[] {
     if (!el) return []
@@ -789,32 +767,6 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
       kids = getChildren(el.shadowRoot)
     }
     return kids
-  }
-
-  function deepElements(root: any): any[] {
-    var out: any[] = []
-    if (!root) return out
-    var stack: any[] = [root]
-    var visited: any[] = []
-    while (stack.length > 0) {
-      var cur = stack.pop()
-      if (!cur || visited.indexOf(cur) !== -1) continue
-      visited.push(cur)
-      var isElem = cur.nodeType === 1 || Boolean(cur.tagName)
-      if (isElem) {
-        if (skipTags[getTag(cur)]) continue
-        out.push(cur)
-      }
-      var kids: any[] = []
-      if (cur.shadowRoot) {
-        var sk = getChildren(cur.shadowRoot)
-        for (var s = 0; s < sk.length; s += 1) kids.push(sk[s])
-      }
-      var lk = getChildren(cur)
-      for (var k = 0; k < lk.length; k += 1) kids.push(lk[k])
-      for (var r = kids.length - 1; r >= 0; r -= 1) stack.push(kids[r])
-    }
-    return out
   }
 
   function isVisible(el: any): boolean {
@@ -838,11 +790,6 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
       guard += 1
     }
     return true
-  }
-
-  function getText(el: any): string {
-    if (!el) return ''
-    return normText(el.innerText || el.textContent || '')
   }
 
   /**
