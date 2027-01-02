@@ -48,12 +48,14 @@ interface Conversation {
  */
 const MOMENTS = readFileSync(new URL('../fixtures/web-turns.html', import.meta.url), 'utf8')
 
-interface Tab {
+export interface Tab {
   label: string
   openedBy: 'agent' | 'unknown'
   url: string
   closed: boolean
+  /** These stay the same elements, with all that scripts have marked, until the tab opens another page. */
   input: El
+  buttons: { model: El; task: El; send: El; stop: El }
   shows: Conversation | null
   /** What scripts did to it, for the tabs that are none of their business. */
   touched: string[]
@@ -66,7 +68,7 @@ interface Tab {
   menuOpen: boolean
 }
 
-interface Space {
+export interface Space {
   id: number
   name: string
   tabs: Tab[]
@@ -96,6 +98,10 @@ export class FakeEgoLite {
   goneFor = 2000
   /** The input box cannot be emptied any more. */
   keepsText = false
+  /** false: whatever is put into the input box is gone at once. */
+  takesText = true
+  /** false: there is no Send button, and only Enter sends. */
+  hasSendButton = true
   /** What lies over the page. Gemini sends nothing as long as it is open. */
   dialog: El | null = null
   /** What is there in place of the account picture, for example to sign in. There is no input box then. */
@@ -120,13 +126,24 @@ export class FakeEgoLite {
   }
   /** `unknown` is a tab that a person has opened. */
   openTab(space: Space, openedBy: Tab['openedBy'] = 'unknown', url = 'about:blank'): Tab {
-    const input = new El('div', { role: 'textbox', contenteditable: 'true', 'aria-label': 'Ask Gemini' })
     const tab: Tab = {
-      ...{ label: `p${space.tabs.length + 1}`, openedBy, url, closed: false, input, shows: null, touched: [] },
+      ...{ label: `p${space.tabs.length + 1}`, openedBy, url, closed: false, shows: null, touched: [] },
       ...{ opening: AT_ONCE, openedAt: this.clock, mode: 'chat', model: 'Carbon', menuOpen: false },
+      ...this.controls(() => tab),
     }
     space.tabs.push(tab)
     return tab
+  }
+  protected controls(tab: () => Tab): Pick<Tab, 'input' | 'buttons'> {
+    return {
+      input: new El('div', { role: 'textbox', contenteditable: 'true', 'aria-label': 'Ask Gemini' }),
+      buttons: {
+        model: new El('button', { 'data-test-id': 'bard-mode-menu-button' }, [], () => void (tab().menuOpen = true)),
+        task: new El('button', { role: 'tab' }, ['任务'], () => void (tab().mode = 'task')),
+        send: new El('button', { 'aria-label': '发送' }, [], () => this.send(tab())),
+        stop: new El('button', { 'aria-label': '停止回答' }, [], () => this.stop(tab().shows!)),
+      },
+    }
   }
   closeSpace(name: string): void {
     for (const tab of this.tabs(name)) tab.closed = true
@@ -162,22 +179,20 @@ export class FakeEgoLite {
     return this.clock - tab.openedAt >= tab.opening[part]
   }
   private draw(tab: Tab): El {
+    if (!tab.url.startsWith(HOME)) return new El('body')
     const shown = tab.shows
     // Of someone who is signed in. It leads to the same host as the one that says Sign in.
     const account = new El('a', { 'aria-label': 'Google Account', href: 'https://accounts.google.com/SignOutOptions' })
     const header = new El('header', {}, [this.accountLink ?? account])
     if (this.accountLink || !this.has(tab, 'box')) return new El('body', {}, [header])
-    const buttons = [
-      new El('button', { 'data-test-id': 'bard-mode-menu-button' }, [tab.model]),
-      new El('button', { role: 'tab', 'aria-selected': String(tab.mode === 'task') }, ['任务']),
-    ]
+    const { model, task, send, stop } = tab.buttons
+    model.textContent = tab.model
+    task.setAttribute('aria-selected', String(tab.mode === 'task'))
     const menu = ['Helium', 'Neon', 'Carbon'].map(
       (model) =>
         new El('div', { role: 'menuitemradio' }, [model], () => void Object.assign(tab, { model, menuOpen: false })),
     )
-    const button = shown?.writing
-      ? new El('button', { 'aria-label': '停止回答' }, [], () => this.stop(shown))
-      : new El('button', { 'aria-label': '发送' }, [], () => this.send(tab))
+    const button = shown?.writing ? [stop] : this.hasSendButton ? [send] : []
     const note = shown?.mode === 'task' ? stoppedNote('task', '你已停止此任务') : stoppedNote('chat', '你已让系统停止这条回答')
     const answers = shown?.turns ?? (shown?.asked ?? []).flatMap((words, turn, all) => {
       const isWriting = shown!.writing && turn === all.length - 1
@@ -191,14 +206,15 @@ export class FakeEgoLite {
       ]
     })
     const turns = this.clock < (shown?.backAt ?? 0) ? [] : answers
-    const composer = new El('form', {}, [tab.input, ...(this.has(tab, 'buttons') ? buttons : []), button])
+    const composer = new El('form', {}, [tab.input, ...(this.has(tab, 'buttons') ? [model, task] : []), ...button])
     const page = [header, new El('main', {}, [...turns, composer]), ...(tab.menuOpen ? menu : [])]
     if (!this.dialog) return new El('body', {}, page)
     // As Angular does it, for screen readers.
     for (const part of page) part.setAttribute('aria-hidden', 'true')
     return new El('body', {}, [...page, this.dialog])
   }
-  private send(tab: Tab): void {
+  /** Send or Enter was pressed. */
+  protected send(tab: Tab): void {
     const words = tab.input.textContent
     if (!words || this.dialog) return
     tab.input.textContent = ''
@@ -212,7 +228,13 @@ export class FakeEgoLite {
     tab.shows.writing = !this.answersAtOnce
   }
 
-  private page(space: Space, label: string) {
+  protected page(space: Space, label: string) {
+    const find = (tab: Tab, selector: string): El => {
+      const css = selector.match(/^loc=css:(.*)$/)?.[1]
+      const found = css && this.draw(tab).querySelector(css)
+      if (!found) throw new Error(`nothing on the page is ${selector}`)
+      return found
+    }
     const look = (what: string): Tab => {
       const tab = space.tabs.find((one) => one.label === label)
       if (tab && !tab.closed) {
@@ -234,9 +256,8 @@ export class FakeEgoLite {
         const tab = look(`goto ${url}`)
         const { opening } = this
         const show = (where: string) => {
-          Object.assign(tab, { url: where, opening, openedAt: this.clock, mode: 'chat', menuOpen: false })
+          Object.assign(tab, { url: where, opening, openedAt: this.clock, mode: 'chat', menuOpen: false }, this.controls(() => tab))
           tab.shows = this.conversations.find((one) => one.url === where) ?? null
-          tab.input.textContent = ''
         }
         if (opening.fails) {
           show('chrome-error://chromewebdata/')
@@ -265,23 +286,20 @@ export class FakeEgoLite {
         }
       },
       close: async () => void (look('close').closed = true),
-      fill: async (_selector: string, words: string) => {
-        look('fill').input.textContent = words
+      fill: async (selector: string, words: string) => {
+        const tab = look('fill')
+        find(tab, selector).textContent = this.takesText ? words : ''
         this.written.push(words)
         await this.onFilled()
       },
       click: async (selector: string) => {
-        const mark = selector.match(/^loc=css:\[([\w-]+)="1"\]$/)?.[1]
         const tab = look(`click ${selector}`)
-        if (mark === 'data-gb-task') return void (tab.mode = 'task')
-        if (mark === 'data-gb-picker') {
-          tab.menuOpen = true
-          return this.onMenu()
-        }
-        if (mark !== 'data-gb-send') throw new Error('nothing to click')
-        await this.onPress()
+        const target = find(tab, selector)
+        if (target === tab.buttons.send) await this.onPress()
         if (tab.closed) throw new Error('No target with given id found')
-        this.send(tab)
+        if (find(tab, selector) !== target) throw new Error('it was drawn anew')
+        target.click()
+        if (target === tab.buttons.model) await this.onMenu()
       },
       keyboard: {
         press: async (key: string) => {
@@ -293,7 +311,7 @@ export class FakeEgoLite {
       // The function goes to the page as text, so it cannot use anything of the script around it.
       evaluate: async (fn: unknown, arg?: unknown) => {
         const tab = look('evaluate')
-        const body = tab.url.startsWith(HOME) ? this.draw(tab) : new El('body')
+        const body = this.draw(tab)
         const location = { href: this.clock < (tab.shows?.namedAt ?? 0) ? HOME : tab.url }
         const document = {
           body,
@@ -304,9 +322,19 @@ export class FakeEgoLite {
           querySelector: (selector: string) => body.querySelector(selector),
         }
         const words = tab.input.textContent
-        const call = new Function('document', 'location', `return (${String(fn)})`)(document, location)
-        const result = await call(arg === undefined ? undefined : JSON.parse(JSON.stringify(arg)))
+        let result: unknown
+        try {
+          const call = new Function('document', 'location', `return (${String(fn)})`)(document, location)
+          result = await call(arg === undefined ? undefined : JSON.parse(JSON.stringify(arg)))
+        } catch (err) {
+          // The scripts take that for a page that cannot be looked at, and go on. It is a mistake in them, so the test fails.
+          setImmediate(() => {
+            throw err
+          })
+          throw err
+        }
         if (this.keepsText && words && !tab.input.textContent) tab.input.textContent = words
+        if (!this.takesText) tab.input.textContent = ''
         return result === undefined ? undefined : JSON.parse(JSON.stringify(result))
       },
     }
