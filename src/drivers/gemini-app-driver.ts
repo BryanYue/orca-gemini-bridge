@@ -44,6 +44,8 @@ const ALLOW_LABELS = /^(?:允许|Allow)(?:[，,].*)?$/i
 const DENY_LABELS = /^(?:取消|拒绝|不允许|不继续|Cancel|Deny|Decline|Reject|Don[’']t allow)(?:[，,].*)?$/i
 /** Buttons that only meet in one of these do not belong together. Two chats may be titled 允许 and 取消. */
 const BEYOND_A_CARD = new Set(['scroll area', 'split group', 'standard window', '列表', 'list'])
+/** What the words of a card stand in. A group may have some of its own. */
+const CARD_WORDS = new Set(['text', 'heading', 'group', 'container'])
 const CONTINUE_LABELS =/^(?:继续|Continue)(?:[，,].*)?$/i
 const SEND_LABELS = /^(?:发送|Send|提交|Submit)(?:[，,\s].*)?$/i
 const STOP_LABELS = /^(?:停止|停止回答|停止生成|Stop|Stop generating)(?:[，,\s].*)?$/i
@@ -389,125 +391,55 @@ function isDescendantOf(nodes: AxNode[], candidateIndex: number, ancestorIndex: 
   return false
 }
 
-export function findDetectedConfirmation(
-  nodes: AxNode[],
-  language: BridgeLanguage = 'zh',
-): DetectedConfirmation | null {
-  const byIdx = new Map<number, AxNode>()
-  for (const n of nodes) byIdx.set(n.index, n)
-  const allButtons = listOtherButtons(nodes)
-  const buttonsIn = (container: AxNode, labels: RegExp) =>
-    allButtons.filter((b) => !b.disabled && labels.test(b.label) && isDescendantOf(nodes, b.index, container.index))
+/** What a card asks with these words, if the bridge knows the question. `agree` is the kind of button that says yes. */
+function readQuestion(words: string, agree: RegExp): Pick<DetectedConfirmation, 'kind' | 'title' | 'toolName'> | null {
+  if (agree === CONTINUE_LABELS) {
+    return isBackupLimitText(words) ? { kind: 'backup_continue', title: words, toolName: 'backup_continue' } : null
+  }
+  const tool = extractToolConfirmationName(words)
+  if (tool) return { kind: 'tool_confirmation', title: words, toolName: tool }
+  const folder = extractFolderAccessName(words)
+  return folder ? { kind: 'folder_access', title: words, toolName: folder } : null
+}
 
-  // 1. Check tool confirmation prompt ("要运行“...”吗？" / "Do you want to run \"...\"?")
-  for (const node of nodes) {
-    if (node.role !== 'text' && node.role !== 'heading') continue
-    const toolName = extractToolConfirmationName(node.label) ?? extractToolConfirmationName(node.value ?? '')
-    if (!toolName) continue
+/**
+ * The first card that waits for an answer. Only its own words count, because the reply around it may read like the
+ * title of another. That is why the search starts at the button: a card is the smallest group around it with words in it.
+ */
+export function findDetectedConfirmation(nodes: AxNode[]): DetectedConfirmation | null {
+  const byIdx = new Map(nodes.map((n) => [n.index, n]))
+  const buttons = listOtherButtons(nodes).filter((n) => !n.disabled)
+  for (const button of buttons) {
+    const agree = [ALLOW_LABELS, CONTINUE_LABELS].find((labels) => labels.test(button.label))
+    if (!agree) continue
 
-    let ancestorIdx = node.parentIndex
-    for (let hop = 0; hop < 4 && ancestorIdx !== null; hop++) {
-      const container = byIdx.get(ancestorIdx)
-      if (!container) break
-      if (container.role === 'standard window') break
-      const buttons = buttonsIn(container, ALLOW_LABELS)
-      if (buttons.length === 1) {
-        const denyButtons = buttonsIn(container, DENY_LABELS)
-        return {
-          kind: 'tool_confirmation',
-          title: node.label || node.value || toolName,
-          toolName,
-          button: buttons[0],
-          denyButton: denyButtons.length === 1 ? denyButtons[0] : null,
-        }
-      }
-      if (buttons.length > 1) {
-        return null
-      }
-      ancestorIdx = container.parentIndex
+    let card = byIdx.get(button.parentIndex ?? -1)
+    let inside: AxNode[] = []
+    let words: string[] = []
+    while (card && !BEYOND_A_CARD.has(card.role)) {
+      const { index } = card
+      inside = nodes.filter((n) => n.index === index || isDescendantOf(nodes, n.index, index))
+      words = inside
+        .filter((n) => CARD_WORDS.has(n.role))
+        .flatMap((n) => [n.label, n.value ?? ''])
+        .map((text) => stripBidiMarks(text).trim())
+        .filter(Boolean)
+      if (words.length > 0) break
+      card = byIdx.get(card.parentIndex ?? -1)
+    }
+    const inCard = (labels: RegExp) => buttons.filter((n) => labels.test(n.label) && inside.includes(n))
+    if (inCard(agree).length > 1) continue
+
+    const deny = inCard(DENY_LABELS)
+    const denyButton = deny.length === 1 ? deny[0] : null
+    // A cell holds the whole reply, next to a card in a group of its own. Without that group, the words may be anyone's.
+    const known = card?.role === 'cell' ? null : words.map((text) => readQuestion(text, agree)).find(Boolean)
+    if (known) return { ...known, button, denyButton }
+    // Any other card with one 允许 and one 取消. What it asks is not known here, so all its words are the title.
+    if (agree === ALLOW_LABELS && denyButton) {
+      return { kind: 'unknown', title: [...new Set(words)].join(' '), toolName: null, button, denyButton }
     }
   }
-
-  // 1b. Check folder access confirmation prompt ("要授予对“...”的访问权限吗？")
-  for (const node of nodes) {
-    if (node.role !== 'text' && node.role !== 'heading') continue
-    const folderName =
-      extractFolderAccessName(node.label) ?? extractFolderAccessName(node.value ?? '')
-    if (!folderName) continue
-
-    let ancestorIdx = node.parentIndex
-    for (let hop = 0; hop < 4 && ancestorIdx !== null; hop++) {
-      const container = byIdx.get(ancestorIdx)
-      if (!container) break
-      if (container.role === 'standard window') break
-      const buttons = buttonsIn(container, ALLOW_LABELS)
-      if (buttons.length === 1) {
-        const denyButtons = buttonsIn(container, DENY_LABELS)
-        return {
-          kind: 'folder_access',
-          title: stripBidiMarks(node.label || node.value || folderName).trim(),
-          toolName: folderName,
-          button: buttons[0],
-          denyButton: denyButtons.length === 1 ? denyButtons[0] : null,
-        }
-      }
-      if (buttons.length > 1) {
-        return null
-      }
-      ancestorIdx = container.parentIndex
-    }
-  }
-
-  // 2. Check backup limit continue card
-  for (const node of nodes) {
-    if (node.role !== 'text' && node.role !== 'heading' && node.role !== 'group') continue
-    const text = `${node.label} ${node.value ?? ''}`
-    if (!isBackupLimitText(text)) continue
-
-    let ancestorIdx = node.parentIndex
-    for (let hop = 0; hop < 4 && ancestorIdx !== null; hop++) {
-      const container = byIdx.get(ancestorIdx)
-      if (!container) break
-      if (container.role === 'standard window') break
-      const buttons = buttonsIn(container, CONTINUE_LABELS)
-      if (buttons.length === 1) {
-        const denyButtons = buttonsIn(container, DENY_LABELS)
-        return {
-          kind: 'backup_continue',
-          title: node.label || reasonText(language).confirmBackup,
-          toolName: 'backup_continue',
-          button: buttons[0],
-          denyButton: denyButtons.length === 1 ? denyButtons[0] : null,
-        }
-      }
-      ancestorIdx = container.parentIndex
-    }
-  }
-
-  // 3. Any other card with one 允许 and one 取消. What it asks is not known here, so its own words are the title.
-  for (const allow of allButtons) {
-    if (allow.disabled || !ALLOW_LABELS.test(allow.label)) continue
-    let container = byIdx.get(allow.parentIndex ?? -1)
-    for (let hop = 0; hop < 4 && container && !BEYOND_A_CARD.has(container.role); hop++) {
-      const { index } = container
-      const denyButtons = buttonsIn(container, DENY_LABELS)
-      if (denyButtons.length > 1 || buttonsIn(container, ALLOW_LABELS).length > 1) break
-      if (denyButtons.length === 1) {
-        const words = nodes
-          .filter((n) => (n.role === 'heading' || n.role === 'text') && isDescendantOf(nodes, n.index, index))
-          .map((n) => stripBidiMarks(n.label || n.value || '').trim())
-        return {
-          kind: 'unknown',
-          title: [...new Set(words)].join(' ').trim() || container.label,
-          toolName: null,
-          button: allow,
-          denyButton: denyButtons[0],
-        }
-      }
-      container = byIdx.get(container.parentIndex ?? -1)
-    }
-  }
-
   return null
 }
 
@@ -1055,7 +987,7 @@ export class GeminiAppDriver implements AppDriver {
             error: snap.error ?? (isEn ? 'Unable to connect to Gemini.app' : '无法连接 Gemini.app'),
           }
         }
-        const confirmation = findDetectedConfirmation(snap.nodes, lang)
+        const confirmation = findDetectedConfirmation(snap.nodes)
         if (confirmation) {
           return {
             reachable: true,
@@ -1173,7 +1105,7 @@ export class GeminiAppDriver implements AppDriver {
         this.lastLook.set(taskId, { waiting: readWaiting(snap.nodes, validTitle ?? title), result })
       }
 
-      const confirmation = findDetectedConfirmation(snap.nodes, lang)
+      const confirmation = findDetectedConfirmation(snap.nodes)
       if (confirmation) {
         const allowedFolderNames: string[] = []
         const targetDir = (projectDir || slot.mountDir || '').trim().replace(/\/+$/, '')

@@ -16,6 +16,10 @@ export interface FakeConversation {
   folder?: string
   /** Text of a card that is not about access to a folder. */
   question?: string
+  /** Tool named in the card. No such card was ever recorded, so it is built like the one about a folder. */
+  tool?: string
+  /** What Gemini wrote before it came up with the card, as `<role> <text>`. In the real window both are in one cell. */
+  said?: string[]
 }
 
 const STATUS = { idle: '', running: '进行中', waiting: '需要注意' } as const
@@ -210,9 +214,11 @@ export class FakeGeminiApp implements OrcaComputerRunner {
         add(5, `${where} reply`, `text ${open.reply}, Secondary Actions: 显示菜单`)
       }
       if (open.state === 'waiting') {
-        const heading = open.question ? '搜索文件夹' : `要授予对“\u2068${open.folder ?? 'demo-app'}\u2069”的访问权限吗？`
+        const access = `要授予对“\u2068${open.folder ?? 'demo-app'}\u2069”的访问权限吗？`
+        const heading = open.question ? '搜索文件夹' : open.tool ? `要运行“${open.tool}”吗？` : access
         add(3, `${where} card-row`, 'table row 正在等待输入')
         add(4, `${where} card-cell`, 'cell 正在等待输入')
+        open.said?.forEach((line, i) => add(5, `${where} said ${i}`, line))
         add(5, `${where} card`, `container ${heading}`)
         add(6, `${where} card-title`, `heading ${heading}`)
         if (open.question) add(6, `${where} card-text`, `text ${open.question}`)

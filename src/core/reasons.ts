@@ -67,7 +67,6 @@ export interface ReasonText {
   eventApprovalHandled: string
 
   // Gemini.app
-  confirmBackup: string
   autoAllowed: (title: string, reason: string) => string
   appNotStarted: string
   appNotReadable: string
@@ -183,7 +182,6 @@ const ZH: ReasonText = {
   eventNeedsApproval: (title, prompt) => `等待审批：「${title}」(${prompt})`,
   eventApprovalHandled: '审批已处理，任务继续执行',
 
-  confirmBackup: '无法完成备份，是否继续',
   autoAllowed: (title, reason) => `${title}（${reason}）`,
   appNotStarted: '无法后台启动 Gemini.app',
   appNotReadable: '无法读取 Gemini.app 界面状态',
@@ -295,7 +293,6 @@ const EN: ReasonText = {
   eventNeedsApproval: (title, prompt) => `Waiting for approval: "${title}" (${prompt})`,
   eventApprovalHandled: 'Approval handled, the task goes on',
 
-  confirmBackup: 'The backup could not be completed. Continue?',
   autoAllowed: (title, reason) => `${title} (${reason})`,
   appNotStarted: 'Could not start Gemini.app in the background',
   appNotReadable: 'Could not read the Gemini.app window',
