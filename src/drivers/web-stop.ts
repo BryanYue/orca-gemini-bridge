@@ -1,6 +1,6 @@
 import type { WebTab } from '../core/types.ts'
 import { buildTaskSpaceAcquireJs, RESULT_MARKER } from './ego-browser.ts'
-import { extractGeminiWebState, inspectGeminiWebPage, isOwnConversation, readConversationNumber } from './web-page.ts'
+import { extractGeminiWebState, inspectGeminiWebPage, isOwnConversation, pageTools, readConversationNumber } from './web-page.ts'
 import type { WebStage } from './web-round-files.ts'
 
 /** How long a stop script looks. In Task mode Gemini was seen to go on for up to 6 seconds after it was told to stop. */
@@ -43,6 +43,7 @@ try {
       const isOwn = ${isOwnConversation.toString()};
       // Another conversation is not stopped, and that it is not at work says nothing about this round.
       if (!isOwn(document, readNumber(location.href), base)) return { pressed: false, busy: true };
+      const pageTools = ${pageTools.toString()};
       const inspectFn = ${inspectGeminiWebPage.toString()};
       const extractFn = ${extractGeminiWebState.toString()};
       const info = inspectFn(document, { markTargets: pressStop, behindDialog: true });

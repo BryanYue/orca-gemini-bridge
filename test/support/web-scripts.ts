@@ -17,6 +17,7 @@ import {
   readConversationNumber,
   serializeGeminiMessageElement,
 } from '../../src/drivers/gemini-web-driver.ts'
+import { pageTools } from '../../src/drivers/web-page.ts'
 
 const FILE = new URL('../fixtures/web-scripts.json', import.meta.url)
 
@@ -26,6 +27,7 @@ const PAGE_FUNCTIONS = {
   extractGeminiWebState,
   inspectGeminiWebPage,
   isOwnConversation,
+  pageTools,
   readConversationNumber,
   serializeGeminiMessageElement,
 }

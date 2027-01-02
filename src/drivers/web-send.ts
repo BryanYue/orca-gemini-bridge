@@ -15,6 +15,7 @@ import {
   extractGeminiWebState,
   inspectGeminiWebPage,
   isOwnConversation,
+  pageTools,
   readConversationNumber,
 } from './web-page.ts'
 import { makePromptAnchor } from './web-round-files.ts'
@@ -179,6 +180,7 @@ function formatDiag(inspection, url) {
 
 async function inspectPage(page, markTargets) {
   return await page.evaluate((mark) => {
+    const pageTools = ${pageTools.toString()};
     const fn = ${inspectGeminiWebPage.toString()};
     return fn(document, { markTargets: mark });
   }, Boolean(markTargets)).catch(() => null);
@@ -445,6 +447,7 @@ async function fillComposer(page, text, inShadow, anchorSnip) {
 
 async function probeSubmission(page, checkUrl, baseline, anchor) {
   return await page.evaluate(({ prevBase, prevAnchor, initialUrl }) => {
+    const pageTools = ${pageTools.toString()};
     const extractFn = ${extractGeminiWebState.toString()};
     const serFn = ${serializeGeminiMessageElement.toString()};
     const st = extractFn(document, Object.assign({}, prevBase, prevAnchor), serFn);
@@ -555,6 +558,7 @@ try {
       inspection = await inspectPage(page, true) || inspection;
 
       const baseline = await page.evaluate(() => {
+        const pageTools = ${pageTools.toString()};
         const baseFn = ${captureGeminiWebBaseline.toString()};
         const serFn = ${serializeGeminiMessageElement.toString()};
         return baseFn(document, serFn);
