@@ -90,10 +90,10 @@ export function pageTools() {
     return false
   }
 
-  function hasAncestorMatch(el: any, fn: any): boolean {
+  function hasAncestorMatch(el: any, fn: any, levels = 60): boolean {
     var cur = getParent(el)
     var guard = 0
-    while (cur && guard < 60) {
+    while (cur && guard < levels) {
       if (fn(cur)) return true
       cur = getParent(cur)
       guard += 1
@@ -161,6 +161,33 @@ export function pageTools() {
     return String(el.innerText || el.textContent || '').trim()
   }
 
+  // The replies among `els`, by the first of four signs that any of them has. `levels` is how far above a piece of Markdown
+  // the turn that it belongs to is looked for.
+  function findReplies(els: any[], levels: number): any[] {
+    var g1 = els.filter(function (e: any) {
+      return getTag(e) === 'MESSAGE-CONTENT'
+    })
+    var g2 = els.filter(function (e: any) {
+      return getAttr(e, 'data-test-id') === 'model-response' || getAttr(e, 'data-testid') === 'model-response'
+    })
+    var g3 = els.filter(function (e: any) {
+      var cls = typeof e.className === 'string' ? e.className : ''
+      if (/(?:^|\s)(?:model-response-text|response-content)(?:\s|$)/.test(cls)) return true
+      if (/(?:^|\s)markdown(?:\s|$)/.test(cls)) {
+        return hasAncestorMatch(e, function (a: any) {
+          return getTag(a) === 'MODEL-RESPONSE'
+        }, levels)
+      }
+      return false
+    })
+    var g4 = els.filter(function (e: any) {
+      var roleAttr = getAttr(e, 'data-message-author-role').toLowerCase()
+      var turnRole = getAttr(e, 'data-turn-role').toLowerCase()
+      return roleAttr === 'model' || roleAttr === 'assistant' || turnRole === 'model'
+    })
+    return g1.length > 0 ? g1 : g2.length > 0 ? g2 : g3.length > 0 ? g3 : g4
+  }
+
   return {
     stopExactRe,
     stopAriaRe,
@@ -179,6 +206,7 @@ export function pageTools() {
     normText,
     getText,
     toMd,
+    findReplies,
   }
 }
 
@@ -191,7 +219,8 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
   var behindDialog = Boolean(opts.behindDialog)
   var {
     getAttr, getTag, getParent, deepElements, containsDeep, hasAncestorMatch,
-    isButtonLike, isDisabled, isSidebarNode, getText, stopExactRe, stopAriaRe, stopLooseRe,
+    isButtonLike, isDisabled, isSidebarNode, getText,
+    stopExactRe, stopAriaRe, stopLooseRe,
   } = pageTools()
 
   function isInShadow(el: any): boolean {
@@ -617,7 +646,7 @@ export function captureGeminiWebBaseline(doc: any, serializeFn?: any): any {
   var alsoSkip: any = { BUTTON: 1, SVG: 1 }
   var excludedTags: any = { NAV: 1, ASIDE: 1, HEADER: 1, FOOTER: 1, FORM: 1, SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, BUTTON: 1, SVG: 1 }
   var excludedRoles: any = { navigation: 1, banner: 1, complementary: 1, dialog: 1, menu: 1, listbox: 1, tablist: 1, toolbar: 1 }
-  var { getAttr, getTag, getParent, deepElements, containsDeep, isSidebarNode, isActionNode, normText, toMd } = pageTools()
+  var { getAttr, getTag, getParent, deepElements, containsDeep, isSidebarNode, isActionNode, normText, toMd, findReplies } = pageTools()
 
   function isExcluded(el: any, comp: any, compRoot: any): boolean {
     if (!el) return true
@@ -636,14 +665,6 @@ export function captureGeminiWebBaseline(doc: any, serializeFn?: any): any {
     if (comp && (el === comp || containsDeep(el, comp) || containsDeep(comp, el))) return true
     if (compRoot && (el === compRoot || containsDeep(el, compRoot) || containsDeep(compRoot, el))) return true
     return false
-  }
-
-  function matchSelectorList(els: any[], matcher: any): any[] {
-    var out: any[] = []
-    for (var i = 0; i < els.length; i += 1) {
-      if (matcher(els[i])) out.push(els[i])
-    }
-    return out
   }
 
   var rootNode = doc && doc.body ? doc.body : doc
@@ -702,32 +723,8 @@ export function captureGeminiWebBaseline(doc: any, serializeFn?: any): any {
     }
   }
 
-  var group1 = matchSelectorList(allEls, function (e: any) {
-    return getTag(e) === 'MESSAGE-CONTENT'
-  })
-  var group2 = matchSelectorList(allEls, function (e: any) {
-    return getAttr(e, 'data-test-id') === 'model-response' || getAttr(e, 'data-testid') === 'model-response'
-  })
-  var group3 = matchSelectorList(allEls, function (e: any) {
-    var cls = typeof e.className === 'string' ? e.className : ''
-    if (/(?:^|\s)(?:model-response-text|response-content)(?:\s|$)/.test(cls)) return true
-    if (/(?:^|\s)markdown(?:\s|$)/.test(cls)) {
-      var cur = getParent(e)
-      var g = 0
-      while (cur && g < 10) {
-        if (getTag(cur) === 'MODEL-RESPONSE') return true
-        cur = getParent(cur)
-        g += 1
-      }
-    }
-    return false
-  })
-  var group4 = matchSelectorList(allEls, function (e: any) {
-    var roleAttr = getAttr(e, 'data-message-author-role').toLowerCase()
-    var turnRole = getAttr(e, 'data-turn-role').toLowerCase()
-    return roleAttr === 'model' || roleAttr === 'assistant' || turnRole === 'model'
-  })
-  var tier1 = group1.length > 0 ? group1 : group2.length > 0 ? group2 : group3.length > 0 ? group3 : group4
+  // extractGeminiWebState looks 60 levels up. Why this is 10 is not known: on all recorded pages both find the same.
+  var tier1 = findReplies(allEls, 10)
   var last = tier1.length > 0 ? tier1[tier1.length - 1] : null
 
   var mainScope = mainEl || rootNode
@@ -767,7 +764,8 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
   var excludedRoles: any = { navigation: 1, banner: 1, complementary: 1, dialog: 1, menu: 1, listbox: 1, tablist: 1, toolbar: 1 }
   var {
     getAttr, getTag, getParent, getChildren, deepElements, containsDeep, hasAncestorMatch,
-    isButtonLike, isDisabled, isSidebarNode, isActionNode, normText, getText, toMd, stopExactRe, stopAriaRe, stopLooseRe,
+    isButtonLike, isDisabled, isSidebarNode, isActionNode, normText, getText, toMd, findReplies,
+    stopExactRe, stopAriaRe, stopLooseRe,
   } = pageTools()
 
   function getElementChildren(el: any): any[] {
@@ -906,36 +904,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     }
   }
 
-  function filterEls(els: any[], matcher: any): any[] {
-    var out: any[] = []
-    for (var i = 0; i < els.length; i += 1) {
-      if (matcher(els[i])) out.push(els[i])
-    }
-    return out
-  }
-
-  var g1 = filterEls(allEls, function (e: any) {
-    return getTag(e) === 'MESSAGE-CONTENT'
-  })
-  var g2 = filterEls(allEls, function (e: any) {
-    return getAttr(e, 'data-test-id') === 'model-response' || getAttr(e, 'data-testid') === 'model-response'
-  })
-  var g3 = filterEls(allEls, function (e: any) {
-    var cls = typeof e.className === 'string' ? e.className : ''
-    if (/(?:^|\s)(?:model-response-text|response-content)(?:\s|$)/.test(cls)) return true
-    if (/(?:^|\s)markdown(?:\s|$)/.test(cls)) {
-      return hasAncestorMatch(e, function (a: any) {
-        return getTag(a) === 'MODEL-RESPONSE'
-      })
-    }
-    return false
-  })
-  var g4 = filterEls(allEls, function (e: any) {
-    var roleAttr = getAttr(e, 'data-message-author-role').toLowerCase()
-    var turnRole = getAttr(e, 'data-turn-role').toLowerCase()
-    return roleAttr === 'model' || roleAttr === 'assistant' || turnRole === 'model'
-  })
-  var tier1 = g1.length > 0 ? g1 : g2.length > 0 ? g2 : g3.length > 0 ? g3 : g4
+  var tier1 = findReplies(allEls, 60)
   if (tier1.length > 0) {
     var last = tier1[tier1.length - 1]
     var turn: any = last
