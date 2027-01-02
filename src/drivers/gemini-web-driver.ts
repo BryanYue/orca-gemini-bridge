@@ -2404,7 +2404,7 @@ async function probeSubmission(page, checkUrl, baseline, anchor) {
       return null;
     };
     const comp = findDeep(document);
-    const compText = comp ? String(typeof comp.value === 'string' ? comp.value : comp.innerText || comp.textContent || '').trim() : '';
+    const compText = comp ? String(typeof comp.value === 'string' ? comp.value : comp.innerText || comp.textContent || '').replace(/\\s+/g, ' ').trim() : '';
     const mainEl = document.querySelector('main, [role="main"]') || document.body;
     const mainText = mainEl ? String(mainEl.innerText || mainEl.textContent || '').replace(/\\s+/g, ' ').trim() : '';
     const snip = prevAnchor && prevAnchor.promptSnippet ? String(prevAnchor.promptSnippet).trim() : '';
