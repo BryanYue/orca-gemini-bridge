@@ -261,6 +261,17 @@ const SCENARIOS: Array<[name: string, act: (lab: Lab) => Promise<{ id: string } 
   }],
   ['App, no New chat button', async (lab) => (lab.hide(/发起新对话/), lab.startApp())],
   ['App, a text in the input box', async (lab) => ((lab.app.draft = 'where to go in May'), lab.startApp())],
+  ['App, a follow-up and a text in the input box', async (lab) => {
+    const task = await lab.finish(await lab.startApp())
+    lab.app.draft = 'where to go in May'
+    return lab.orch.startFollowup({ taskId: task.id, text: 'more' })
+  }],
+  ['App, another conversation is opened before Send', async (lab) => {
+    const setValue = lab.app.setValue.bind(lab.app)
+    lab.app.conversations = [{ name: 'chat', title: 'Lunch', sent: ['hello'], state: 'idle' }]
+    lab.app.setValue = async (...args) => ((lab.app.open = lab.app.conversation('chat')), setValue(...args))
+    return lab.startApp()
+  }],
   ['App, no input box', async (lab) => (lab.hide(/text entry area/), lab.startApp())],
   ['App, the prompt is not entered', async (lab) => ((lab.app.setValue = async () => ({ ok: false }) as never), lab.startApp())],
   ['App, no Send button', async (lab) => (lab.hide(/提交/), lab.startApp())],
@@ -365,6 +376,14 @@ const SAID: Record<string, Record<BridgeLanguage, string>> = {
   'App, nobody answered the card and it goes on': {
     zh: '等待审批超过 10 分钟，但没能确认 Gemini 已停下，槽位留着等手动释放',
     en: 'The task waited more than 10 min for approval. Could not confirm that Gemini has stopped. The slot stays held until you release it.',
+  },
+  'App, a follow-up and a text in the input box': {
+    zh: 'Gemini.app 的输入框里有没发出去的内容，所以没有写入，也没有发送。请先把它发出去或清空',
+    en: 'There is something in the input box of Gemini.app that was not sent, so nothing was written there. Send it or clear the box first.',
+  },
+  'App, another conversation is opened before Send': {
+    zh: '发送之前，Gemini.app 被切到了别的对话，所以没有发送。这次的文字留在了现在这条对话的输入框里，请先删掉',
+    en: 'Gemini.app was switched to another conversation before Send was pressed, so nothing was sent. The text is in the input box of that conversation now. Delete it there first.',
   },
   'App, its poller died': { zh: '后台轮询进程已意外退出', en: 'The background poller exited unexpectedly' },
   'App, the slot has two conversations': {

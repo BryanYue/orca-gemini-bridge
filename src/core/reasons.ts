@@ -80,6 +80,9 @@ export interface ReasonText {
   appNoNewChatButton: string
   appNewChatFailed: string
   appTextInTheWay: string
+  appDraftInTheWay: string
+  /** `textLeft`: what was written is in the input box of the other conversation now. */
+  appSwitchedAway: (textLeft: boolean) => string
   appTaskModeFailed: string
   appNoInputBox: string
   appPromptNotEntered: string
@@ -199,6 +202,9 @@ const ZH: ReasonText = {
   appNewChatFailed: '没能在 Gemini.app 换到新对话。请点开侧边栏里的任意一条对话，再点「发起新对话」',
   appTextInTheWay:
     '没能在 Gemini.app 换到新对话，输入框里有没发出去的文字。请先清空，再点开侧边栏里的任意一条对话，然后重新派发',
+  appDraftInTheWay: 'Gemini.app 的输入框里有没发出去的内容，所以没有写入，也没有发送。请先把它发出去或清空',
+  appSwitchedAway: (textLeft) =>
+    `发送之前，Gemini.app 被切到了别的对话，所以没有发送${textLeft ? '。这次的文字留在了现在这条对话的输入框里，请先删掉' : ''}`,
   appTaskModeFailed: '切换 Gemini.app 到任务模式失败',
   appNoInputBox: '未在 Gemini.app 中找到可写入的任务输入框',
   appPromptNotEntered: '向 Gemini.app 输入框写入提示词失败',
@@ -313,6 +319,10 @@ const EN: ReasonText = {
     'Could not get to a new chat in Gemini.app. Open any conversation in its sidebar, then press New chat.',
   appTextInTheWay:
     'Could not get to a new chat in Gemini.app, and its input box has a text that was not sent. Clear the box, open any conversation in the sidebar, then dispatch the task again.',
+  appDraftInTheWay:
+    'There is something in the input box of Gemini.app that was not sent, so nothing was written there. Send it or clear the box first.',
+  appSwitchedAway: (textLeft) =>
+    `Gemini.app was switched to another conversation before Send was pressed, so nothing was sent${textLeft ? '. The text is in the input box of that conversation now. Delete it there first.' : ''}`,
   appTaskModeFailed: 'Could not switch Gemini.app to Task mode',
   appNoInputBox: 'No input box was found in Gemini.app',
   appPromptNotEntered: 'Could not enter the prompt in Gemini.app',

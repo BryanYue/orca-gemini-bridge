@@ -57,6 +57,8 @@ export class FakeGeminiApp implements OrcaComputerRunner {
   library: 'opens' | 'missing' | 'stuck' = 'opens'
   /** What is in the input box. */
   draft = ''
+  /** Whether 任务 is selected on the new-chat screen. */
+  inTaskMode = true
   /** Title Gemini gives the next new conversation. */
   nextTitle = 'Untitled'
   /** How long that takes. */
@@ -184,7 +186,8 @@ export class FakeGeminiApp implements OrcaComputerRunner {
     add(3, 'composer', `text entry area (settable) ${placeholder}${this.draft ? ` ${this.draft}` : ''}`)
     add(2, 'attach', 'button 附加')
     add(2, 'model', 'button Neon，选择模型, Secondary Actions: Neon')
-    if (this.draft) add(2, 'submit', 'button 提交', () => this.send())
+    // That blanks alone do not bring it up was not seen in the real window.
+    if (this.draft.trim()) add(2, 'submit', 'button 提交', () => this.send())
     if (open?.state === 'running' && !loading) {
       add(2, 'stop', 'button 停止回答', () => {
         this.log.push(`stop:${where}`)
@@ -198,8 +201,11 @@ export class FakeGeminiApp implements OrcaComputerRunner {
       })
     }
     if (!open) {
-      add(2, 'mode-chat', 'button 对话')
-      add(2, 'mode-task', 'button (selected) 任务')
+      add(2, 'mode-chat', `button ${this.inTaskMode ? '' : '(selected) '}对话`)
+      add(2, 'mode-task', `button ${this.inTaskMode ? '(selected) ' : ''}任务`, () => {
+        this.log.push('task-mode')
+        this.inTaskMode = true
+      })
     } else if (!loading) {
       add(2, 'chat-scroll', 'scroll area, Secondary Actions: scroll up, scroll down')
       open.sent.forEach((text, turn) => {

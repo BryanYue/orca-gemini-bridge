@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { buildAppInitialPrompt } from '../core/handoff.ts'
+import { buildAppFollowupPrompt, buildAppInitialPrompt } from '../core/handoff.ts'
 import type { BridgeLanguage } from '../core/i18n.ts'
 import { withLock } from '../core/lock.ts'
 import { evaluateConfirmationPolicy } from '../core/orchestrator.ts'
@@ -120,6 +120,13 @@ export function isComposerEmpty(nodes: AxNode[], ta: AxNode): boolean {
     return false
   }
   return true
+}
+
+/** The text in the input box, or '' without one. In the real window it stands at the scroll area around the box. */
+function readComposer(nodes: AxNode[]): string {
+  const box = findComposerTextArea(nodes)
+  if (!box || isComposerEmpty(nodes, box)) return ''
+  return nodes.find((n) => n.index === box.parentIndex)?.value || box.value || box.label
 }
 
 export function findSendButton(nodes: AxNode[]): AxNode | null {
@@ -282,6 +289,17 @@ export function isTaskConversationOpen(nodes: AxNode[], taskId: string): boolean
   return nodes.some(
     (n) => n.role === 'heading' && briefs.some((brief) => `${n.label} ${n.value ?? ''}`.includes(brief)),
   )
+}
+
+/**
+ * Whether the window shows where a message goes. The user may be at work there too, so this is asked before it is
+ * written and again before it is sent. A follow-up goes by what was sent in the conversation, because titles repeat. Only
+ * one conversation is titled "Bridge Slot N", but its row may be out of view, so there the window has to say it.
+ */
+function isAtTarget(nodes: AxNode[], { isFollowup, taskId, slot }: AppDispatchInput): boolean {
+  if (isFollowup) return isTaskConversationOpen(nodes, taskId)
+  if (slot.convTitle) return extractWindowConversationTitle(nodes) === normalizeSidebarTitle(slot.convTitle)
+  return Boolean(findNewChatButton(nodes)?.selected)
 }
 
 /**
@@ -790,14 +808,22 @@ export class GeminiAppDriver implements AppDriver {
     return box && !isComposerEmpty(nodes, box) ? this.text.appTextInTheWay : this.text.appNewChatFailed
   }
 
-  /** Whether the input box holds, word for word, what the bridge wrote for a task. Anything else may be the user's. */
+  /** Whether the input box holds, word for word, what the bridge wrote for a round of a task. */
   private holdsOwnMessage(nodes: AxNode[]): boolean {
-    const box = findComposerTextArea(nodes)
-    const text = nodes.find((n) => n.index === box?.parentIndex)?.value ?? ''
-    const id = text.match(/\.gemini-bridge\/([\w-]+)\/brief\.md/)?.[1]
+    const text = readComposer(nodes)
+    const id = text.match(/\.gemini-bridge\/([\w-]+?)(?:-fu-[\w-]+)?\/brief\.md/)?.[1]
     const task = id ? loadTask(id, this.stateDir) : null
     if (!task?.projectDir) return false
-    return text === buildAppInitialPrompt(task.projectDir, task.mountDir, task.id)
+    const { projectDir, mountDir, followups } = task
+    return (
+      text === buildAppInitialPrompt(projectDir, mountDir, task.id) ||
+      followups.some((round) => text === buildAppFollowupPrompt(projectDir, mountDir, task.id, round.briefPath, round.resultPath))
+    )
+  }
+
+  /** Whether anything else is in the input box. It may be the user's. With nothing in there, there is no Send button. */
+  private holdsUserDraft(nodes: AxNode[]): boolean {
+    return (readComposer(nodes) !== '' || findSendButton(nodes) !== null) && !this.holdsOwnMessage(nodes)
   }
 
   async dispatch(input: AppDispatchInput): Promise<AppDispatchOutput> {
@@ -852,6 +878,12 @@ export class GeminiAppDriver implements AppDriver {
         }
       }
 
+      if (!isAtTarget(snap.nodes, input)) {
+        return { ok: false, error: this.text.appSwitchedAway(false) }
+      }
+      if (this.holdsUserDraft(snap.nodes)) {
+        return { ok: false, error: this.text.appDraftInTheWay }
+      }
       const composer = findComposerTextArea(snap.nodes)
       if (!composer) {
         return { ok: false, error: this.text.appNoInputBox }
@@ -865,17 +897,18 @@ export class GeminiAppDriver implements AppDriver {
       await this.sleep(300)
       const afterWrite = await this.ensureSnapshot()
       // From here to the click nothing else is waited for.
+      const isTextThere = readComposer(afterWrite.nodes).includes(input.prompt)
       if (input.isWanted?.() === false) {
-        const isCleared = await this.clearComposer(afterWrite.nodes)
-        await input.onUnsent?.(isCleared ? undefined : this.text.textLeft.app)
+        // The user may have gone on with the text, or opened a conversation with a draft of their own.
+        const isLeft = this.holdsUserDraft(afterWrite.nodes) ? isTextThere : !(await this.clearComposer(afterWrite.nodes))
+        await input.onUnsent?.(isLeft ? this.text.textLeft.app : undefined)
         return { ok: false }
       }
       if (!afterWrite.ok) {
         return { ok: false, error: afterWrite.error }
       }
-      // The user may have opened a conversation of their own meanwhile.
-      if (!title && !input.isFollowup && !findNewChatButton(afterWrite.nodes)?.selected) {
-        return { ok: false, error: this.explainNoNewChat(afterWrite.nodes) }
+      if (!isAtTarget(afterWrite.nodes, input)) {
+        return { ok: false, error: this.text.appSwitchedAway(isTextThere) }
       }
 
       const sendBtn = findSendButton(afterWrite.nodes)
