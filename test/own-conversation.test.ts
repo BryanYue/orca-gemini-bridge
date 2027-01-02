@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import type { BridgeOrchestrator } from '../src/core/orchestrator.ts'
 import { reasonText } from '../src/core/reasons.ts'
 import { readConversationNumber } from '../src/drivers/gemini-web-driver.ts'
-import type { FakeEgoLite } from './support/fake-ego-lite.ts'
+import { shownQuestion, type FakeEgoLite } from './support/fake-ego-lite.ts'
 import { El } from './support/fake-gemini-tab.ts'
 import { byHand, withOutside, type Outside } from './support/outside.ts'
 
@@ -279,8 +279,8 @@ test('a conversation without a number is read and stopped for as long as its que
   })
 })
 
-// The real page has a question twice: as it is, and cut to some 100 characters. It was only seen with up to 241.
-for (const shown of ['only the beginning', 'every line on its own'])
+// The real page has a question twice, and folds a long one: see shownQuestion().
+for (const shown of ['only the beginning', 'every line on its own', 'all of it, folded'])
   test(`a long brief is known although the page shows ${shown}`, async () => {
     await withOutside({}, async (world) => {
       const { lite, task, slot } = world
@@ -292,7 +292,8 @@ for (const shown of ['only the beginning', 'every line on its own'])
       const words = mine.asked[0].replace(/\s+/g, ' ')
       const lines = mine.asked[0].split('\n').map((line) => new El('p', {}, [line]))
       const reply = new El('model-response', {}, [new El('message-content', {}, ['Fog horns'])])
-      mine.turns = [new El('user-query', {}, shown === 'only the beginning' ? [`${words.slice(0, 100)}…`] : lines), reply]
+      const question = new El('user-query', {}, shown === 'only the beginning' ? [`${words.slice(0, 100)}…`] : lines)
+      mine.turns = [shown === 'all of it, folded' ? shownQuestion(mine.asked[0]) : question, reply]
       await orch.pollOnce(id)
       assert.equal(task(id).resultPreview, 'Fog horns\n')
       // Now it gets its number, and is known by that from then on.

@@ -1,4 +1,8 @@
+// One dispatch script on one page of Gemini. The browser and the page are those of FakeEgoLite, so what the script looks
+// for, marks and presses has to be there: each option below is something that this page lacks or does.
 import { existsSync } from 'node:fs'
+import { FakeEgoLite, type Space, type Tab } from './fake-ego-lite.ts'
+import { parse } from './fake-gemini-tab.ts'
 
 /** Points where a dispatch can be cut off, in the order the script reaches them. */
 export type CutPoint = 'before_fill' | 'marked' | 'clicked' | 'entered'
@@ -9,12 +13,13 @@ export interface FakePageOptions {
   fillWorks?: boolean
   /** false: no send button, so the script has to fall back to Enter. */
   sendFound?: boolean
-  /** false: the native click and the DOM click both fail without sending. */
+  /** false: the send button is drawn anew right before it is clicked, so what was marked is gone from the page. */
   clickWorks?: boolean
   /** false: pressing Enter fails without sending. */
   enterWorks?: boolean
   /** Probes after the first send that still see nothing. null: never visible. */
   missedProbes?: number | null
+  /** One opens when Send is clicked, or as soon as the text is in if there is no send button. */
   dialog?: boolean
   /** When given, a send action that happens while this file is missing is logged as "unmarked-…". */
   stagePath?: string
@@ -24,109 +29,94 @@ export interface FakePageOptions {
 }
 
 export interface FakePageRun {
-  /** Printed lines and send actions ("click", "dom-click", "enter") in the order they happened. */
+  /** Send actions ("click", "dom-click", "enter") in the order they happened. */
   log: string[]
+  /** Printed lines. */
   lines: string[]
 }
 
 export const SEND_ACTIONS = ['click', 'dom-click', 'enter']
 
-const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
-  ...args: string[]
-) => (...vals: unknown[]) => Promise<void>
+/** How long the script waits between two probes. */
+const PROBE_MS = 400
+const SIGN_IN = '<div><a href="https://accounts.google.com/ServiceLogin">登录</a></div>'
+const DIALOG = '<div><mat-dialog-container role="dialog"><h2>Before you go on</h2><button>OK</button></mat-dialog-container></div>'
 
-/** Executes a whole dispatch script against a stateful fake page, without real waiting. */
+class OnePage extends FakeEgoLite {
+  private readonly options: FakePageOptions
+  private readonly log: string[]
+  private pressing = 'dom-click'
+  /** What was sent is on its way, and the page shows it only after this. */
+  private sent: { after: number; show: () => void } | null = null
+
+  constructor(options: FakePageOptions, log: string[]) {
+    super()
+    this.options = options
+    this.log = log
+    if (options.needsLogin) this.accountLink = parse(SIGN_IN)
+    this.takesText = options.fillWorks !== false
+    this.hasSendButton = options.sendFound !== false
+    this.opening = { committed: 0, box: options.composerFound === false ? Infinity : 0, buttons: Infinity, loaded: 0 }
+    this.onFilled = async () => {
+      if (!this.hasSendButton) this.openDialog()
+    }
+  }
+
+  private openDialog(): void {
+    if (this.options.dialog) this.dialog = parse(DIALOG)
+  }
+
+  protected override send(tab: Tab): void {
+    const { stagePath, missedProbes = 0 } = this.options
+    this.log.push(stagePath === undefined || existsSync(stagePath) ? this.pressing : `unmarked-${this.pressing}`)
+    this.sent = { after: this.clock + (missedProbes ?? Infinity) * PROBE_MS, show: () => super.send(tab) }
+  }
+
+  protected override page(space: Space, label: string) {
+    const page = super.page(space, label)
+    const cut = (at: CutPoint) => (this.options.cutAt === at ? this.options.onCut?.() : undefined)
+    const press = async (how: string, act: () => Promise<void>) => {
+      this.pressing = how
+      await act().finally(() => (this.pressing = 'dom-click'))
+    }
+    return {
+      ...page,
+      fill: (selector: string, words: string) => cut('before_fill') ?? page.fill(selector, words),
+      click: (selector: string) => {
+        // Before the text is entered, the script also clicks in the model menu.
+        const isSend = this.written.length > 0
+        if (isSend) {
+          this.openDialog()
+          const [tab] = space.tabs
+          if (this.options.clickWorks === false) tab.buttons = this.controls(() => tab).buttons
+        }
+        return (isSend ? cut('marked') : undefined) ?? press('click', () => page.click(selector))
+      },
+      evaluate: (fn: unknown, arg?: unknown) => {
+        const last = this.log.at(-1)
+        const pending = last === 'click' ? cut('clicked') : last === 'enter' ? cut('entered') : undefined
+        if (this.sent && this.clock > this.sent.after) {
+          this.sent.show()
+          this.sent = null
+        }
+        return pending ?? page.evaluate(fn, arg)
+      },
+      keyboard: {
+        press: async (key: string) => {
+          if (key === 'Enter' && this.options.enterWorks === false) throw new Error('enter failed')
+          await press('enter', () => page.keyboard.press(key))
+        },
+      },
+    }
+  }
+}
+
+/** Executes a whole dispatch script, without real waiting. */
 export async function runDispatchScript(
   script: string,
   options: FakePageOptions,
   run: FakePageRun = { log: [], lines: [] },
 ): Promise<FakePageRun> {
-  const url = 'https://gemini.google.com/app'
-  const missedProbes = options.missedProbes === undefined ? 0 : options.missedProbes
-  let probes = 0
-  const cut = (at: CutPoint) => (options.cutAt === at ? options.onCut?.() : undefined)
-  const send = (action: string) => {
-    const marked = options.stagePath === undefined || existsSync(options.stagePath)
-    run.log.push(marked ? action : `unmarked-${action}`)
-  }
-
-  const answer = (source: string, arg: unknown): unknown => {
-    if (source.includes('markTargets')) {
-      return {
-        needsLogin: Boolean(options.needsLogin),
-        composerFound: options.composerFound !== false,
-        composerInShadow: false,
-        composerLabel: '问问 Gemini',
-        sendFound: options.sendFound !== false,
-        sendInShadow: false,
-        pickerFound: false,
-        pickerLabel: '',
-        taskFound: false,
-        taskSelected: false,
-        busy: false,
-        url,
-      }
-    }
-    if (source.includes('[role="dialog"]')) return { found: Boolean(options.dialog) }
-    if (source.includes('promptAppeared')) {
-      probes += 1
-      const submitted =
-        missedProbes !== null &&
-        probes > missedProbes &&
-        run.log.some((entry) => SEND_ACTIONS.includes(entry))
-      return { submitted, url }
-    }
-    if (source.includes('target.click')) {
-      if (arg !== 'data-gb-send' || options.clickWorks === false) return false
-      send('dom-click')
-      return true
-    }
-    if (source.includes('prevBlockSignatures')) {
-      return { prevCount: 0, prevLastText: '', prevBlockSignatures: [] }
-    }
-    if (source.includes('needle')) return { ok: options.fillWorks !== false, text: '' }
-    if (source.includes('location.href')) return url
-    return false
-  }
-
-  const page = {
-    goto: async () => {},
-    fill: () => cut('before_fill') ?? Promise.resolve(),
-    click: (selector: string) => {
-      // Before the text is entered, the script also clicks in the model menu.
-      if (!selector.includes('data-gb-send')) return Promise.reject(new Error('click failed'))
-      const pending = cut('marked')
-      if (pending) return pending
-      if (options.clickWorks === false) return Promise.reject(new Error('click failed'))
-      send('click')
-      return Promise.resolve()
-    },
-    evaluate: (fn: unknown, arg: unknown) => {
-      const last = run.log.at(-1)
-      const pending = last === 'click' ? cut('clicked') : last === 'enter' ? cut('entered') : undefined
-      return pending ?? Promise.resolve(answer(String(fn), arg))
-    },
-    keyboard: {
-      press: async (key: string) => {
-        if (key !== 'Enter') return
-        if (options.enterWorks === false) throw new Error('enter failed')
-        send('enter')
-      },
-    },
-  }
-
-  const names = ['listTaskSpaces', 'createTaskSpace', 'claimTaskSpace', 'takeOverTaskSpace', 'useTaskSpace']
-  const task = { page: () => page }
-  await new AsyncFunction(...names, 'setTimeout', 'console', script)(
-    async () => [],
-    ...names.slice(1).map(() => async () => task),
-    (fn: () => void) => setImmediate(fn),
-    {
-      log: (line: string) => {
-        run.lines.push(line)
-        run.log.push(line)
-      },
-    },
-  )
+  run.lines.push(...(await new OnePage(options, run.log).run(script)))
   return run
 }

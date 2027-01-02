@@ -88,6 +88,15 @@ export class El {
   get innerText() {
     return this.textContent
   }
+  get className() {
+    return this.attrs.class ?? ''
+  }
+  get hidden() {
+    return 'hidden' in this.attrs
+  }
+  get disabled() {
+    return 'disabled' in this.attrs
+  }
   dispatchEvent() {
     return true
   }
@@ -106,14 +115,15 @@ export class El {
   removeAttribute(name: string) {
     delete this.attrs[name]
   }
-  /** `*`, `tag`, `[name]`, `[name="value"]`, `tag[name="value"]`, one inside another, and lists of those. */
+  /** `*`, `tag`, `[name]`, `[name="value"]`, `[name^="value"]`, `tag[name="value"]`, one inside another, and lists of those. */
   querySelectorAll(selector: string): El[] {
     const paths = selector.split(',').map((path) =>
-      path.trim().split(/\s+/).map((part) => {
-        const [, tag, name, value] = part.match(/^(\*|[\w-]*)(?:\[([\w-]+)(?:="([^"]*)")?\])?$/)!
+      path.match(/(?:"[^"]*"|\S)+/g)!.map((part) => {
+        const [, tag, name, begins, value] = part.match(/^(\*|[\w-]*)(?:\[([\w-]+)(?:(\^)?="([^"]*)")?\])?$/)!
+        const fits = (has: string) => value === undefined || (begins ? has.startsWith(value) : has === value)
         return (el: El) =>
           (!tag || tag === '*' || el.tagName === tag.toUpperCase()) &&
-          (!name || (el.hasAttribute(name) && (value === undefined || el.getAttribute(name) === value)))
+          (!name || (el.hasAttribute(name) && fits(el.getAttribute(name)!)))
       }),
     )
     const isAt = (el: El | null, path: Array<(el: El) => boolean>): boolean => {
@@ -129,7 +139,7 @@ export class El {
     return this.querySelectorAll(selector)[0] ?? null
   }
   click() {
-    this.onClick?.()
+    if (!this.disabled) this.onClick?.()
   }
 }
 
