@@ -85,10 +85,12 @@ function saveBaseline(resultPath: string, state: WebBaselineState): void {
   }
 }
 
-/** The tab a round is being sent from, as its script has left it there. */
-function loadStage(resultPath: string): WebTab | null {
+/** What the script that sends a round leaves about it right before that: its tab, and its question. */
+type WebStage = WebTab & Partial<PromptAnchor>
+
+function loadStage(resultPath: string): WebStage | null {
   try {
-    return JSON.parse(readFileSync(getStagePath(resultPath), 'utf8')) as WebTab
+    return JSON.parse(readFileSync(getStagePath(resultPath), 'utf8')) as WebStage
   } catch {
     return null
   }
@@ -1953,6 +1955,22 @@ export function readConversationNumber(href: string): string | null {
   return match ? match[1] || '' : null
 }
 
+/**
+ * Injected into the scripts via .toString(). Whether the page shows the conversation of this round: nothing else is read,
+ * and nothing else is stopped. Its number tells, as soon as that is known. Until then its question has to be there.
+ * Without `base` there is no sign yet that the round was sent, so it has no conversation.
+ */
+export function isOwnConversation(doc: any, conversation: string | null, base: any): boolean {
+  if (!base) return false
+  if (base.conversation) return conversation === base.conversation
+  // The page shows a question line by line, and cuts a long one short, but not before the end of the snippet.
+  const letters = (text: any) => String(text || '').replace(/[^\p{L}\p{N}]+/gu, '')
+  const asked = letters(base.promptSnippet)
+  const questions = Array.from(doc.querySelectorAll('user-query, [data-test-id="user-query"], [data-testid="user-query"]'))
+  const places = questions.length > 0 ? questions : [doc.querySelector('main, [role="main"]') || doc.body]
+  return asked !== '' && places.some((place: any) => letters(place.textContent).includes(asked))
+}
+
 function buildTaskSpaceAcquireJs(createIfMissing: boolean): string {
   const missingBranch = createIfMissing ? 'await createTaskSpace(NAME)' : 'null'
   return `(!entry
@@ -2056,7 +2074,7 @@ async function markSending(page) {
   const isFirst = !sendStarted;
   if (isFirst) {
     try {
-      writeFileSync(STAGE_PATH, JSON.stringify({ stage: "sending", ...tab }) + "\\n", { mode: 0o600 });
+      writeFileSync(STAGE_PATH, JSON.stringify({ stage: "sending", ...tab, ...PROMPT_ANCHOR }) + "\\n", { mode: 0o600 });
     } catch (err) {
       throw new Error(TEXT.stageFileFailed.replace("{cause}", () => String((err && err.code) || err)));
     }
@@ -2385,9 +2403,12 @@ async function probeSubmission(page, checkUrl, baseline, anchor) {
     const selectorIncreased = Boolean(st && st.source === 'selector' && msgCount > (prevBase.prevCount || 0));
     const composerCleared = Boolean(comp && compText.length === 0);
     const hasStop = Boolean(st && st.busy);
+    const readNumber = ${readConversationNumber.toString()};
+    const isOwn = ${isOwnConversation.toString()};
     return {
       submitted: Boolean(hasStop || selectorIncreased || newResponse || curUrl !== initialUrl || composerCleared || promptAppeared),
-      url: curUrl,
+      // The user may have opened another one since.
+      url: isOwn(document, readNumber(curUrl), prevAnchor) ? curUrl : initialUrl,
       hasStop,
       msgCount,
       composerCleared,
@@ -2621,16 +2642,13 @@ try {
     } else {
       const state = await page.evaluate((base) => {
         const readNumber = ${readConversationNumber.toString()};
+        const isOwn = ${isOwnConversation.toString()};
         // What another conversation says is no reply to this round, which goes on until its own can be seen again.
-        if (base && base.conversation && readNumber(location.href) !== base.conversation) return { busy: true };
+        if (!isOwn(document, readNumber(location.href), base)) return { busy: true };
         const extractFn = ${extractGeminiWebState.toString()};
         const serFn = ${serializeGeminiMessageElement.toString()};
         const res = extractFn(document, base, serFn);
-        const main = document.querySelector('main, [role="main"]') || document.body;
-        const shown = String(main.innerText || main.textContent || '').replace(/\\s+/g, ' ');
-        const shows = (words) => Boolean(words) && shown.includes(words);
         return {
-          isOwn: Boolean(base) && (shows(base.promptSnippet) || (shows(base.promptFirstLine) && shows(base.promptLastLine))),
           busy: Boolean(res && (res.busy || res.handedOver)),
           responseCount: (res && res.responseCount) || 0,
           text: (res && res.text) || "",
@@ -2650,7 +2668,6 @@ try {
         hasResponseToolbar: Boolean(state.hasResponseToolbar),
         gaveUp: Boolean(state.gaveUp),
         convUrl: state.url,
-        isOwn: Boolean(state.isOwn),
       });
     }
   }
@@ -2673,7 +2690,7 @@ const UNSENT_WAIT_MS = 10_000
 export function buildWebStopScript(
   taskSpaceName: string,
   marker = RESULT_MARKER,
-  baseline?: WebBaselineState | null,
+  baseline?: WebStage | null,
   tab: WebTab = baseline ?? {},
   limitMs = WEB_STOP_MS,
 ): string {
@@ -2696,8 +2713,9 @@ try {
     // Says what the page shows. Either presses Stop, if it is there, or answers the dialog that Stop has opened.
     const look = (pressStop) => page.evaluate(({ pressStop, base }) => {
       const readNumber = ${readConversationNumber.toString()};
+      const isOwn = ${isOwnConversation.toString()};
       // Another conversation is not stopped, and that it is not at work says nothing about this round.
-      if (base && base.conversation && readNumber(location.href) !== base.conversation) return { pressed: false, busy: true };
+      if (!isOwn(document, readNumber(location.href), base)) return { pressed: false, busy: true };
       const inspectFn = ${inspectGeminiWebPage.toString()};
       const extractFn = ${extractGeminiWebState.toString()};
       const info = inspectFn(document, { markTargets: pressStop, behindDialog: true });
@@ -2803,11 +2821,6 @@ export class GeminiWebDriver implements WebDriver {
     // Only a file: that is what the script writes there.
     const sendStarted = statSync(stagePath, { throwIfNoEntry: false })?.isFile() ?? false
     const stage = loadStage(input.resultPath)
-    try {
-      rmSync(stagePath, { force: true })
-    } catch {
-      // the next dispatch on this path clears it
-    }
     const parsed = parseEgoFromStreams<
       Omit<WebDispatchOutput, 'textLeft'> & {
         textLeft?: boolean
@@ -2837,6 +2850,12 @@ export class GeminiWebDriver implements WebDriver {
         writtenText: undefined,
         unreachableStreak: 0,
       })
+    }
+    // Only now: a cancel that finds neither file takes the round for one that was not sent.
+    try {
+      rmSync(stagePath, { force: true })
+    } catch {
+      // the next dispatch on this path clears it
     }
     if (parsed) {
       return {
@@ -2883,9 +2902,8 @@ export class GeminiWebDriver implements WebDriver {
       source?: 'selector' | 'structural'
       hasResponseToolbar?: boolean
       gaveUp?: boolean
+      /** Only of its own conversation. */
       convUrl?: string | null
-      /** The page shows the question of this round. */
-      isOwn?: boolean
       error?: string | null
     }>(res.stdout, res.stderr)
 
@@ -2962,9 +2980,8 @@ export class GeminiWebDriver implements WebDriver {
       }
     }
     this.unreachableStreaks.delete(resultPath)
-    // The address names a new conversation only after some seconds. The user may have opened another one by then, so the
-    // question has to be there as well.
-    if (baseline && !baseline.conversation && parsed.isOwn) {
+    // The address names a new conversation only after some seconds.
+    if (baseline && !baseline.conversation) {
       baseline.conversation = readConversationNumber(parsed.convUrl ?? '') || undefined
       if (baseline.conversation) saveBaseline(resultPath, baseline)
     }
@@ -3021,22 +3038,18 @@ export class GeminiWebDriver implements WebDriver {
       }
     }
     if (isUnsent?.()) return 'not_sent'
+    // The first of these files is there once the round has been sent or may have been, the second while it is being sent.
     const baseline = loadBaseline(resultPath)
-    const script = buildWebStopScript(
-      spaceName,
-      RESULT_MARKER,
-      baseline,
-      baseline ?? loadStage(resultPath) ?? slot,
-      left,
-    )
+    const sent = baseline ?? loadStage(resultPath)
+    const script = buildWebStopScript(spaceName, RESULT_MARKER, sent, sent ?? slot, left)
     const res = await this.runner.runScript(script, egoServerName, left + 5000)
     const parsed = parseEgoFromStreams<{ stopped?: boolean; pressed?: boolean; spaceMissing?: boolean }>(
       res.stdout,
       res.stderr,
     )
-    // The first of these files is there while this round is being sent, the second once it has been or may have been.
     const isSent = [getStagePath(resultPath), getBaselinePath(resultPath)].some((file) => existsSync(file))
-    if (!isSent) return parsed?.stopped || parsed?.spaceMissing ? 'not_sent' : false
+    // Then nothing was pressed. Without a tab there is nothing to stop, and else the dispatch has yet to say what it did.
+    if (!isSent) return parsed?.spaceMissing ? 'not_sent' : false
     // Closing the tab does not stop Gemini. And if there was no second file yet, what stood still may be the question or
     // the task before, so only pressing Stop tells.
     return Boolean(parsed?.stopped && (baseline || parsed.pressed))

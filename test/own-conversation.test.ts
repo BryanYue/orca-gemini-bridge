@@ -1,30 +1,17 @@
 // The user can look at the tab of the bridge, and open a conversation of their own in it. That one is not written to, is
 // not read, and is not stopped. Scripts, pollers and commands are the real ones: see outside.ts.
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { test } from 'node:test'
-import { BridgeOrchestrator } from '../src/core/orchestrator.ts'
+import type { BridgeOrchestrator } from '../src/core/orchestrator.ts'
 import { reasonText } from '../src/core/reasons.ts'
-import { GeminiWebDriver, readConversationNumber } from '../src/drivers/gemini-web-driver.ts'
+import { readConversationNumber } from '../src/drivers/gemini-web-driver.ts'
 import type { FakeEgoLite } from './support/fake-ego-lite.ts'
 import { El } from './support/fake-gemini-tab.ts'
-import { withOutside, type Outside } from './support/outside.ts'
+import { byHand, withOutside, type Outside } from './support/outside.ts'
 
 const SPACE = 'gemini-bridge-web-1'
-
-/** Every look at the page is made by the test. What the bridge waits for takes no time. */
-const byHand = ({ lite, stateDir }: Outside) => {
-  const sleep = async (ms: number) => void (lite.clock += ms)
-  return new BridgeOrchestrator({
-    stateDir,
-    appDriver: {} as never,
-    webDriver: new GeminiWebDriver({
-      runner: { runScript: async (script) => ({ ok: true, stdout: (await lite.run(script)).join('\n'), stderr: '' }) },
-      sleep,
-    }),
-    now: () => lite.clock,
-    sleep,
-  })
-}
+const HOME = 'https://gemini.google.com/app'
 
 test('the address tells a new chat from a conversation, and both from any other page', () => {
   const at = (path: string) => readConversationNumber(`https://gemini.google.com${path}`)
@@ -77,7 +64,7 @@ for (const before of ['stays', 'has a look at another one'])
       const mine = lite.conversations[0]
       if (before !== 'stays') {
         lite.open(tab)
-        assert.equal(await look(), 'running')
+        for (let n = 0; n < 3; n += 1) assert.equal(await look(), 'running')
         lite.open(tab, mine)
       }
       assert.equal(await look(), 'running')
@@ -131,6 +118,154 @@ const ENDINGS = {
   'a cancel': (orch: BridgeOrchestrator, id: string) => orch.cancel(id),
   'the time limit': (orch: BridgeOrchestrator, id: string) => orch.pollUntilSettled(id, 1),
 }
+
+/** What the user may open before the conversation of the task has a number. They stay for more than two looks. */
+const OTHERS = { 'that is finished': false, 'that Gemini is writing': true }
+for (const [what, writing] of Object.entries(OTHERS)) {
+  const openOther = ({ lite }: Outside) => lite.open(lite.tabs(SPACE)[0], { url: `${HOME}/own`, asked: ['What is for dinner?'], writing })
+
+  /** The task is sent, and for 16 seconds, the longest ever seen, its conversation has no number. */
+  const goOff = async (world: Outside) => {
+    const { lite, slot, task } = world
+    const orch = byHand(world)
+    lite.answersAtOnce = false
+    lite.namedAfter = 16_000
+    const { id } = await orch.startTask({ briefText: 'Lighthouses', target: 'web' })
+    const look = async () => (await orch.pollOnce(id))?.status
+    const other = openOther(world)
+    const { run } = lite
+    for (let n = 1; n <= 7; n += 1) {
+      lite.clock += 2000
+      // One of the looks finds nothing at all.
+      lite.run = n === 4 ? async () => [] : run
+      assert.equal(await look(), 'running')
+    }
+    const { resultPath, resultPreview, convId } = task(id)
+    assert.deepEqual([existsSync(resultPath), resultPreview, convId, slot('web-1').status], [false, '', HOME, 'busy'])
+    return { orch, id, look, other, mine: lite.conversations[0] }
+  }
+
+  for (const isLate of [false, true])
+    test(`another conversation ${what} is not read while that of the task has no number (the user is back ${isLate ? 'after it got one' : 'before'})`, async () => {
+      await withOutside({}, async (world) => {
+        const { lite, slot, task } = world
+        const { look, id, mine } = await goOff(world)
+        const [tab] = lite.tabs(SPACE)
+        if (isLate) lite.clock += lite.namedAfter
+        lite.open(tab, mine)
+        assert.equal(await look(), 'running')
+        assert.match(task(id).resultPreview, /^The answer 1 so far/)
+        mine.writing = false
+        assert.deepEqual([await look(), await look()], ['running', 'done'])
+        assert.match(task(id).resultPreview, /^The answer 1 to its end/)
+        assert.equal(slot('web-1').status, 'idle')
+      })
+    })
+
+  for (const [ending, end] of Object.entries(ENDINGS))
+    test(`${ending} leaves another conversation ${what} alone while that of the task has no number, and does not say that Gemini has stopped`, async () => {
+      await withOutside({}, async (world) => {
+        const { slot, task, call } = world
+        const { orch, id, other, mine } = await goOff(world)
+        await end(orch, id)
+        assert.deepEqual([other.writing, mine.writing, slot('web-1').status], [writing, true, 'error'])
+        assert.deepEqual([existsSync(task(id).resultPath), task(id).convId], [false, HOME])
+        const { attention } = await call('status', { task_id: id })
+        assert.equal(attention.code, ending === 'a cancel' ? 'stop_unconfirmed' : 'timed_out')
+      })
+    })
+
+  test(`a cancel before anything was sent leaves another conversation ${what} alone`, async () => {
+    await withOutside({}, async (world) => {
+      const { lite, slot, task } = world
+      const orch = byHand(world)
+      let other: ReturnType<FakeEgoLite['open']>
+      lite.onFilled = async () => {
+        other = openOther(world)
+        // The dispatch does not go on before the cancel is done, so it cannot say yet that it did not send.
+        await orch.cancel(slot('web-1').currentTaskId!)
+        assert.deepEqual([other.writing, slot('web-1').status], [writing, 'error'])
+      }
+      const { id } = await orch.startTask({ briefText: 'Lighthouses', target: 'web' })
+      assert.deepEqual([other!.writing, lite.conversations.length], [writing, 0])
+      assert.deepEqual([task(id).status, task(id).notSent, task(id).error, slot('web-1').status], ['cancelled', true, null, 'idle'])
+    })
+  })
+
+  test(`a cancel while the message goes out leaves another conversation ${what} alone, and stops that of the task`, async () => {
+    await withOutside({}, async (world) => {
+      const { lite, slot, task } = world
+      const orch = byHand(world)
+      lite.answersAtOnce = false
+      let other: ReturnType<FakeEgoLite['open']>
+      lite.onPress = async () => {
+        const [tab] = lite.tabs(SPACE)
+        other = openOther(world)
+        await orch.cancel(slot('web-1').currentTaskId!)
+        assert.deepEqual([other.writing, slot('web-1').status], [writing, 'error'])
+        Object.assign(tab, { shows: null, url: HOME })
+      }
+      const { id } = await orch.startTask({ briefText: 'Lighthouses', target: 'web' })
+      assert.deepEqual([other!.writing, lite.conversations.map((one) => one.writing)], [writing, [false]])
+      assert.deepEqual([task(id).status, task(id).error, slot('web-1').status], ['cancelled', null, 'idle'])
+    })
+  })
+
+  test(`another conversation ${what} is not taken for that of the task if it is opened right after the message was sent`, async () => {
+    await withOutside({}, async (world) => {
+      const { lite, task } = world
+      const orch = byHand(world)
+      lite.onPress = async () => void setImmediate(() => openOther(world))
+      const { id, status } = await orch.startTask({ briefText: 'Lighthouses', target: 'web' })
+      assert.deepEqual([status, lite.conversations.length, lite.tabs(SPACE)[0].url], ['running', 1, `${HOME}/own`])
+      assert.equal(task(id).convId, HOME)
+    })
+  })
+}
+
+test('a conversation without a number is read and stopped for as long as its question is there', async () => {
+  await withOutside({}, async (world) => {
+    const { lite, slot, task } = world
+    const orch = byHand(world)
+    lite.answersAtOnce = false
+    lite.namedAfter = Infinity
+    const { id } = await orch.startTask({ briefText: 'Lighthouses', target: 'web' })
+    for (let n = 0; n < 3; n += 1) assert.equal((await orch.pollOnce(id))?.status, 'running')
+    assert.match(task(id).resultPreview, /^The answer 1 so far/)
+    await orch.cancel(id)
+    assert.deepEqual([lite.conversations[0].writing, slot('web-1').status], [false, 'idle'])
+  })
+})
+
+// The real page has a question twice: as it is, and cut to some 100 characters. It was only seen with up to 241.
+for (const shown of ['only the beginning', 'every line on its own'])
+  test(`a long brief is known although the page shows ${shown}`, async () => {
+    await withOutside({}, async (world) => {
+      const { lite, task, slot } = world
+      const orch = byHand(world)
+      const briefText = `# Lighthouses\n\n- **Where** they are\n- who pays for them\n\n${'Some more about each of these. '.repeat(65)}`
+      assert.ok(briefText.length > 2000)
+      const { id } = await orch.startTask({ briefText, target: 'web' })
+      const [mine] = lite.conversations
+      const words = mine.asked[0].replace(/\s+/g, ' ')
+      const lines = mine.asked[0].split('\n').map((line) => new El('p', {}, [line]))
+      const reply = new El('model-response', {}, [new El('message-content', {}, ['Fog horns'])])
+      mine.turns = [new El('user-query', {}, shown === 'only the beginning' ? [`${words.slice(0, 100)}…`] : lines), reply]
+      await orch.pollOnce(id)
+      assert.equal(task(id).resultPreview, 'Fog horns\n')
+      // Now it gets its number, and is known by that from then on.
+      lite.clock += lite.namedAfter
+      await orch.pollOnce(id)
+      lite.open(lite.tabs(SPACE)[0])
+      for (let n = 0; n < 3; n += 1) assert.equal((await orch.pollOnce(id))?.status, 'running')
+      assert.equal(task(id).convId, mine.url)
+      reply.append(new El('message-actions'))
+      lite.open(lite.tabs(SPACE)[0], mine)
+      for (let n = 0; n < 2; n += 1) await orch.pollOnce(id)
+      assert.deepEqual([task(id).status, task(id).resultPreview, slot('web-1').status], ['done', 'Fog horns\n', 'idle'])
+    })
+  })
+
 for (const [ending, end] of Object.entries(ENDINGS)) {
   test(`${ending} does not stop another conversation, and does not say that Gemini has stopped`, async () => {
     await withOutside({}, async (world) => {
