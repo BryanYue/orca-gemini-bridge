@@ -1523,6 +1523,20 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     return normText(el.innerText || el.textContent || '')
   }
 
+  /**
+   * A reply that was stopped has a line about that in a chat, and a message in Task mode. Once the page is loaded again,
+   * Task mode has the state of the whole task instead: that of one step or sub-agent is no reason to stop looking. Without
+   * a word it says nothing, as the page keeps some such lines empty.
+   */
+  function saysStopped(el: any): boolean {
+    var classes = getAttr(el, 'class').split(/\s+/)
+    var isNote =
+      getTag(el) === 'RESPONSE-INFO-LINE' ||
+      classes.indexOf('stopped-task-message') >= 0 ||
+      (classes.indexOf('status-cancelled') >= 0 && getTag(getParent(el)) === 'REMY-GOAL-STATUS-FOOTER')
+    return isNote && getText(el) !== ''
+  }
+
   function toMd(el: any): string {
     if (!el) return ''
     if (typeof serializeFn === 'function') return String(serializeFn(el) || '').trim()
@@ -1666,7 +1680,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
     // The toolbar comes when a turn is written to its end. A turn that hands the work to sub-agents gets its toolbar as
     // well, but also a row that says how they are doing. Its text is no more than an opening: once they are done the page
     // begins another turn by itself, and the report is in there. A turn that Gemini gives up gets a notice that says so.
-    // A reply that was stopped has no toolbar, but a line that says so. The page keeps other such lines without a word.
+    // A reply that was stopped has no toolbar.
     var hasResponseToolbar = false
     var handedOver = false
     var gaveUp = false
@@ -1679,7 +1693,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
       if (partTag === 'RESPONSE-FAILURE-NOTICE') gaveUp = true
       if (
         partTag === 'MESSAGE-ACTIONS' ||
-        (partTag === 'RESPONSE-INFO-LINE' && getText(partEl)) ||
+        saysStopped(partEl) ||
         getAttr(partEl, 'role').toLowerCase() === 'toolbar' ||
         partDt === 'chat-response-action-bar' ||
         partDt === 'response-copy-button'

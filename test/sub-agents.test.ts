@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { BridgeOrchestrator } from '../src/core/orchestrator.ts'
 import { reasonText } from '../src/core/reasons.ts'
 import { GeminiWebDriver } from '../src/drivers/gemini-web-driver.ts'
+import { El } from './support/fake-gemini-tab.ts'
 import { withOutside, type Outside } from './support/outside.ts'
 
 const AT_WORK = 'research, the sub-agents are at work'
@@ -252,31 +253,81 @@ test('an ordinary reply is done at the second look after it is written to its en
   })
 })
 
-test('a reply that the user stops in the browser is done, with what there is of it, and the slot is free', async (t) => {
-  await withOutside({}, async ({ lite, cli, slot, task }) => {
-    lite.answersAtOnce = false
-    const { task_id: id } = await cli(t, 'dispatch', '--target', 'web', '--brief-text', 'Fog signals', '--background')
-    while (!task(id).resultPreview) await new Promise((resolve) => setTimeout(resolve, 20))
-    lite.stop()
-    const { status, result } = await cli(t, 'wait', '--task-id', id, '--wait-seconds', '10')
-    assert.deepEqual([status, result, slot('web-1').status], ['done', 'The answer 1 so far.\n', 'idle'])
+for (const mode of ['readonly_text', 'web_task'])
+  test(`a reply that the user stops in the browser is done, with what there is of it, and the slot is free (${mode})`, async (t) => {
+    await withOutside({}, async ({ lite, cli, slot, task }) => {
+      lite.answersAtOnce = false
+      const { task_id: id } = await cli(t, 'dispatch', '--target', 'web', '--mode', mode, '--brief-text', 'Fog signals', '--background')
+      while (!task(id).resultPreview) await new Promise((resolve) => setTimeout(resolve, 20))
+      let looks = 0
+      const { run } = lite
+      lite.run = (script) => run.call(lite, script).finally(() => (looks += 1))
+      lite.stop()
+      if (mode === 'web_task') {
+        while (looks < 4 && task(id).status === 'running') await new Promise((resolve) => setTimeout(resolve, 20))
+        assert.deepEqual([task(id).status, task(id).resultPreview], ['running', 'The answer 1 so far.\n'], 'gone from the page')
+        lite.clock += lite.goneFor
+      }
+      const { status, result } = await cli(t, 'wait', '--task-id', id, '--wait-seconds', '10')
+      assert.deepEqual([status, result, slot('web-1').status], ['done', 'The answer 1 so far.\n', 'idle'])
+    })
   })
-})
 
-// The page keeps some of its lines without a word in them, so the name alone does not say that this one is in use.
-test('a reply has been stopped if the line about that says something, in whatever language', async () => {
-  await withOutside({}, async (world) => {
-    const { lite, slot } = world
-    const orch = byHand(world)
-    const { id } = await orch.startTask({ briefText: 'Fog signals', target: 'web' })
-    const look = async () => (await orch.pollOnce(id))?.status
-    lite.showMoment('a chat, the user has stopped the reply', 'response-info-line span')
-    assert.deepEqual([await look(), await look(), await look()], ['running', 'running', 'running'])
-    lite.showMoment('a chat, the user has stopped the reply')
-    await look()
-    assert.deepEqual([await look(), slot('web-1').status], ['done', 'idle'])
+/** And where it says so. */
+const STOPPED_AGAIN = 'a task, the user has stopped it and loaded the page again'
+const STOPPED = {
+  'a chat, the user has stopped the reply': 'response-info-line span',
+  'a task, the user has stopped it': '[class="stopped-task-message"] span',
+  [STOPPED_AGAIN]: 'remy-goal-status-footer div div',
+}
+// The page keeps some of its lines without a word in them, so that there is one does not yet say that it is in use.
+for (const [moment, words] of Object.entries(STOPPED))
+  test(`a reply has been stopped if the page says so, in whatever words, which are not in the result (${moment})`, async () => {
+    await withOutside({}, async (world) => {
+      const { lite, slot, task } = world
+      const orch = byHand(world)
+      const { id } = await orch.startTask({ briefText: 'Fog signals', target: 'web' })
+      const look = async () => (await orch.pollOnce(id))?.status
+      lite.showMoment(moment, words)
+      assert.deepEqual([await look(), await look(), await look()], ['running', 'running', 'running'])
+      lite.showMoment(moment)
+      assert.deepEqual([await look(), await look(), slot('web-1').status], ['running', 'done', 'idle'])
+      assert.equal(task(id).resultPreview, 'A horn that is heard when the light\n')
+    })
   })
-})
+
+const NOT_STOPPED: Record<string, (turns: El[]) => El[]> = {
+  'its sub-agents are still there': (turns) => {
+    turns.at(-1)!.append(new El(ROW))
+    return turns
+  },
+  'the task is in another state': (turns) => {
+    turns.at(-1)!.querySelector('remy-goal-status-footer div')!.setAttribute('class', 'animate-in status-working')
+    return turns
+  },
+  'only a step of it is cancelled': (turns) => {
+    const state = turns.at(-1)!.querySelector('remy-goal-status-footer div')!
+    state.remove()
+    turns.at(-1)!.querySelector('spark-thinking-steps')!.append(state)
+    return turns
+  },
+  'it was the one before that was stopped': (turns) => [
+    ...turns,
+    ...[new El('user-query', {}, ['Go on.']), new El('model-response', {}, [new El('message-content', {}, ['It is'])])],
+  ],
+}
+for (const [what, change] of Object.entries(NOT_STOPPED))
+  test(`a reply without a toolbar has not been stopped if ${what}`, async () => {
+    await withOutside({}, async (world) => {
+      const { lite } = world
+      const orch = byHand(world)
+      const { id } = await orch.startTask({ briefText: 'Fog signals', target: 'web', mode: 'web_task' })
+      lite.showMoment(STOPPED_AGAIN)
+      const [mine] = lite.conversations
+      mine.turns = change(mine.turns!)
+      for (let look = 0; look < 4; look += 1) assert.equal((await orch.pollOnce(id))?.status, 'running')
+    })
+  })
 
 for (const moment of [AT_WORK, THEY_ARE_DONE])
   test(`a cancel says that it has not seen Gemini stop, and holds the slot (${moment})`, async (t) => {
