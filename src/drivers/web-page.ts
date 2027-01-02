@@ -101,6 +101,13 @@ export function pageTools() {
     return tag === 'BUTTON' || role === 'button'
   }
 
+  function isDisabled(el: any): boolean {
+    if (!el) return true
+    if (el.disabled) return true
+    if (getAttr(el, 'aria-disabled') === 'true') return true
+    return false
+  }
+
   function isSidebarNode(el: any): boolean {
     if (!el) return false
     var t = getTag(el)
@@ -157,6 +164,7 @@ export function pageTools() {
     containsDeep,
     hasAncestorMatch,
     isButtonLike,
+    isDisabled,
     isSidebarNode,
     isActionNode,
     normText,
@@ -172,7 +180,10 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
   var markTargets = Boolean(opts.markTargets)
   // An open dialog marks the page behind it as hidden, but only for screen readers. With this, what is there counts.
   var behindDialog = Boolean(opts.behindDialog)
-  var { getAttr, getTag, getParent, deepElements, containsDeep, hasAncestorMatch, isButtonLike, isSidebarNode, getText } = pageTools()
+  var {
+    getAttr, getTag, getParent, deepElements, containsDeep, hasAncestorMatch,
+    isButtonLike, isDisabled, isSidebarNode, getText,
+  } = pageTools()
 
   function isInShadow(el: any): boolean {
     var cur = el
@@ -228,13 +239,6 @@ export function inspectGeminiWebPage(doc: any, options?: any): any {
     ]
     var joined = parts.join(' ').replace(/\s+/g, ' ').trim()
     return joined
-  }
-
-  function isDisabled(el: any): boolean {
-    if (!el) return true
-    if (el.disabled) return true
-    if (getAttr(el, 'aria-disabled') === 'true') return true
-    return false
   }
 
   function isMainOrBody(el: any): boolean {
@@ -757,7 +761,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
   var excludedRoles: any = { navigation: 1, banner: 1, complementary: 1, dialog: 1, menu: 1, listbox: 1, tablist: 1, toolbar: 1 }
   var {
     getAttr, getTag, getParent, getChildren, deepElements, containsDeep, hasAncestorMatch,
-    isButtonLike, isSidebarNode, isActionNode, normText, getText, toMd,
+    isButtonLike, isDisabled, isSidebarNode, isActionNode, normText, getText, toMd,
   } = pageTools()
 
   function getElementChildren(el: any): any[] {
@@ -865,7 +869,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
   var compScopeEls = compRoot ? deepElements(compRoot) : []
   for (var sb = 0; sb < compScopeEls.length; sb += 1) {
     var sbEl = compScopeEls[sb]
-    if (!isButtonLike(sbEl) || sbEl.disabled || getAttr(sbEl, 'aria-disabled') === 'true' || !isVisible(sbEl)) continue
+    if (!isButtonLike(sbEl) || isDisabled(sbEl) || !isVisible(sbEl)) continue
     if (stopLooseRe.test(getAttr(sbEl, 'aria-label')) || stopLooseRe.test(getText(sbEl))) {
       busy = true
       break
@@ -879,7 +883,7 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
         busy = true
         break
       }
-      if (!isButtonLike(bEl) || bEl.disabled || getAttr(bEl, 'aria-disabled') === 'true' || !isVisible(bEl)) continue
+      if (!isButtonLike(bEl) || isDisabled(bEl) || !isVisible(bEl)) continue
       // Unlike inspectGeminiWebPage this also takes a button in a sidebar, if that is in here: the look at isSidebarNode
       // was added there and not here.
       if (
