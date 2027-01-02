@@ -66,7 +66,7 @@ function fakeDrivers() {
       return { ok: true }
     },
     async poll() {
-      return { reachable: true, busy: true, done: false }
+      return { reachable: true }
     },
     async stopTask() {
       return true

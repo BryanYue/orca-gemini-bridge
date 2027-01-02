@@ -37,9 +37,10 @@ description: 通过 gemini-bridge MCP 按三档分诊规则将合适的个人任
   - 投递完成后默认再短等 `45s`（上限 `160s`），整次调用还要加上等空槽和投递的时间。返回 `status: "running"` 时**切勿重派**，用 `status(task_id, wait_seconds)` 等结果。
   - 返回 `status: "needs_approval"` 时提醒用户在 Orca 侧边栏点击「切去 Gemini 审批」。
   - 返回 `reason: "maybe_sent"` 表示发送时中断或没能确认，Gemini 可能已经收到。**不要直接重派**，先请用户按 `attention.next_steps` 说的地方看一眼（网页版还没写完的对话，在别的标签页里可能看不到）；槽位留在 `error`，确认后再释放。
+  - 返回 `status: "cancelled"`、`reason: "stopped_in_browser"` 表示这一轮在浏览器里被人手动停掉了，槽位已经空出来，没有要处理的事。`result` 是停下前写的部分，不完整，**不要当结论用**；一个字没写时是空的。把 `message` 转告用户，不要自己重派。
   - 任务需要用户处理时，返回里有 `attention`。`attention.retry_safe` 为 `false` 时**不要自己重发**，把 `next_steps` 转告用户。为 `true` 只表示再发一次不会在 Gemini 里多出一条，不代表再发一次就会成功：先按 `next_steps` 解决原因。
   - `dispatch` / `followup` 直接报错时没有 `retry_safe`。参数错误（`-32602`）一定没发出，改好再发；其他报错看文字里列出的下一步，没有明说这次没发给 Gemini，就按 `false` 处理。
-  - Orca 插件启用且通知开着时，待审批、完成、失败会通知用户（取消不通知）。通知发给用户，不会回到本会话，结果仍用 `status` 取。
+  - Orca 插件启用且通知开着时，待审批、完成、失败会通知用户（取消和在浏览器里停掉的不通知）。通知发给用户，不会回到本会话，结果仍用 `status` 取。
 - 追问：`followup(task_id, text, work_type?, model?, effort?, permission_cap?, timeout_min?, wait_seconds?, background?)`（网页版新开会话，只带任务标题和最近一次回答的前 4000 字符，避免多轮卡转；原任务书里的要求需要时请在追问里重述）。
 - 等结果：`status(task_id, wait_seconds)` 会等到任务结束、需要审批或到时间再返回，**不要反复调 `status` 查询**。`wait_seconds` 最大 `160`，到时间仍是 `running` 就再调一次。返回带 `[new_round]` 表示等的过程中任务已开始新一轮追问。命令行对应 `orca-gemini-bridge wait --task-id <id>`。
 - 取消：`cancel(task_id)`，网页版最长约 20 秒才返回。还没发出去就取消的不会再发，返回的 `message` 会说明，槽位直接空出来；这时如果带 `error`，是输入框里的文字没清掉，转告用户。已经发出去的，确认停下后才释放槽位；关掉标签页停不下 Gemini；确认不了时槽位置为 `error`，把 `attention.next_steps` 转告用户：先到里面说的地方看它停了没有，再用里面的命令（或在面板里）释放。超时后槽位留在 `error` 的也一样，先释放再追问。

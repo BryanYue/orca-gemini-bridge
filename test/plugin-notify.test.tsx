@@ -51,7 +51,7 @@ async function withWorker(
           if (next.send instanceof Error) throw next.send
           return next.send
         },
-        poll: async () => ({ reachable: true, busy: false, done: true, responseText: ANSWER }),
+        poll: async () => ({ reachable: true, ending: 'written', responseText: ANSWER }),
         stopTask: async () => true,
       },
     })

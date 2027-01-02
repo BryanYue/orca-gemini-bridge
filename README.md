@@ -214,7 +214,7 @@ orca-gemini-bridge --version
 | 1 | Failed, or the command itself could not do its job (unknown task, a new round started) |
 | 2 | Invalid parameters |
 | 3 | Waiting for your approval |
-| 4 | Cancelled |
+| 4 | Cancelled, or stopped in the browser |
 | 124 | `--wait-seconds` ran out; the task is still going |
 
 When a task fails, waits for your approval, or is cancelled without Gemini confirming that it stopped, the output says what to do next. In `--json` and over MCP the task then has an `attention` field:
@@ -232,14 +232,15 @@ An error of `dispatch` or `followup` that comes without a task has the same fiel
 
 - **Modes.** `--mode workspace` works in a folder through Gemini.app, `readonly_text` is a plain Web chat, and `web_task` is the Web page's own Task mode.
 - **Routing.** Without `--dir`, a task goes to the Web. With `--dir`, it goes to Gemini.app unless `--mode` is `readonly_text` or `web_task`. `--target app` cannot be combined with those two modes. The App and the Web do not back each other up. The one exception: an auto-routed `--dir` task may use the Web when no App slot is available (each one is in use, or the free ones are bound to another directory), if you passed `--allow-web-fallback` and the overflow setting (on by default) is on. It then gets the brief text only.
-- **Follow-ups.** On the Web, a new chat gets the task title and up to 4,000 characters of the last answer there is, also when the round after it failed. If the last round failed, timed out or was cancelled, Gemini is told that this may be incomplete. In Gemini.app, the task continues in its own conversation.
+- **Follow-ups.** On the Web, a new chat gets the task title and up to 4,000 characters of the last answer there is, also when the round after it failed. If that answer was not written to its end, Gemini is told that it may be incomplete. In Gemini.app, the task continues in its own conversation.
 - **Model settings (Web only).** `--model auto|fast|thinking|pro` and `--effort low|medium|high|xhigh`, or a `--work-type` preset: `extract` (fast, medium), `implement` (fast, high), `code` and `review` (pro, xhigh). `xhigh` selects the page's High option. Gemini.app ignores all three. If your account's model menu uses other names, map them with `orca-gemini-bridge config --set-model-keywords "fast=2.5 Flash,pro=2.5 Pro"`, putting in your menu's names (keys: `fast`, `thinking`, `pro`).
 - **Slots.** 5 App and 5 Web by default, 1–10 each.
-- **The tab of a Web task.** You can look at it while the task runs. If you open another conversation in it, the bridge does not write to that one, read its answer or stop it. Go back to the conversation of the task, and the bridge reads on. Stay there for the first 20 seconds or so after a task was sent: until Gemini has given the conversation its own address, the bridge cannot tell it from others.
+- **The tab of a Web task.** You can look at it while the task runs. If you open another conversation in it, the bridge does not write to that one, read its answer or stop it. Go back to the conversation of the task, and the bridge reads on. For the first 20 seconds or so after a task was sent, Gemini has not given the conversation its own address yet, and the bridge knows it by the beginning of the question. It cannot tell it from another one then if that question begins with the same words.
 - **Stopping a Web task.** If you cancel a task before it is sent, it is not sent at all. Otherwise, after a cancel or a timeout, the bridge presses Stop, confirms when Gemini asks, and watches until Gemini has stopped, which can take up to 20 seconds. If it does not see that, it leaves the tab on the conversation, and the slot stays in `error`. If there is a Stop button, press it. If not, wait until Gemini has finished. Then release the slot. Once Task mode has handed the work to sub-agents, the page has no Stop button, and all you can do is wait. That tab is in ego lite, in the Space named after the slot, such as `gemini-bridge-web-1`. A chat that Gemini is still writing opens empty in any other tab. Closing the tab does not stop Gemini.
+- **Stopping it in the browser yourself.** If you press Stop in that tab while the task runs, the task is cancelled, with the reason `stopped_in_browser`, and its slot is free. What Gemini had written by then stays in `result.md`, and the bridge says that it is incomplete.
 - **Results.** Web answers are written to `result.md` as they arrive, keeping tables and code blocks.
 - **Focus.** The bridge brings Gemini.app to the front only when you ask, with **Open Gemini to Approve** in the plugin.
-- **Orca notifications.** The plugin notifies you when a task needs approval, finishes or fails, but not when you cancel it, nor about tasks that had already ended when it started.
+- **Orca notifications.** The plugin notifies you when a task needs approval, finishes or fails, but not when you cancel it or stop it in the browser, nor about tasks that had already ended when it started.
 - **Retention.** While the Orca plugin runs, it removes finished tasks older than 14 days or beyond 200, with their result folders, every 6 hours. Without the plugin, run `orca-gemini-bridge prune`.
 
 ```text

@@ -93,19 +93,23 @@ export interface WebDispatchOutput extends WebTab {
   needsLogin?: boolean
 }
 
+/**
+ * How Gemini has ended a round: its answer is written, someone has stopped it in the browser, or it says itself that it
+ * has failed. Only the first is a whole answer. After the others there may be a part of one, or nothing.
+ */
+export type WebEnding = 'written' | 'stopped' | 'gave_up'
+
 export interface WebPollOutput {
   reachable: boolean
-  busy: boolean
-  done: boolean
-  /** Gemini has ended the round without a word, and says itself that it failed. */
-  gaveUp?: boolean
+  /** Absent as long as the round goes on, and as long as nobody can tell. */
+  ending?: WebEnding
   responseText?: string | null
   convUrl?: string | null
   needsLogin?: boolean
   error?: string | null
 }
 
-/** Whether Gemini was seen to stop. `not_sent`: it is not at work, and there is no sign that the round was sent. */
+/** Whether Gemini was seen to stop. `not_sent`: there is no tab, and no sign that the round was sent. */
 export type StopOutcome = boolean | 'not_sent'
 
 export interface WebDriver {

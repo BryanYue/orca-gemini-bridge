@@ -69,7 +69,7 @@ for (const ended of ['ran out of time', 'was cancelled'])
         else await bridge.orch.pollUntilSettled(id, 1)
         assert.deepEqual([bridge.slot('web-1').status, bridge.slot('web-1').currentTaskId], ['busy', id])
 
-        bridge.gemini.look = async () => ({ reachable: true, busy: false, done: true, responseText: 'the new answer' })
+        bridge.gemini.look = async () => ({ reachable: true, ending: 'written', responseText: 'the new answer' })
         await bridge.orch.pollOnce(id)
         const { status, error, result } = JSON.parse(await bridge.call('status', { task_id: id }))
         assert.deepEqual([status, error, result?.trim()], ['done', undefined, 'the new answer'])

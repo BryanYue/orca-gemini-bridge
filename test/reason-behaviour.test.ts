@@ -25,12 +25,11 @@ for (const language of ['zh', 'en'] as const) {
 
       // The page helper has no task spaces, so this is what the real script says about a lost one.
       const gone = await look(async (script) => (await runDispatchScript(script, {})).lines.join('\n'))()
-      assert.deepEqual([gone.reachable, gone.busy, gone.done, Boolean(gone.error)], [false, false, false, true])
+      assert.deepEqual([gone.reachable, gone.ending, Boolean(gone.error)], [false, undefined, true])
 
       const failing = look(async () => '__GEMINI_BRIDGE_JSON__:{"reachable":false,"error":"boom"}')
-      const waiting = { reachable: true, busy: true, done: false }
-      assert.deepEqual([await failing(), await failing()], [waiting, waiting])
-      assert.deepEqual(await failing(), { reachable: false, busy: false, done: false, error: 'boom' })
+      assert.deepEqual([await failing(), await failing()], [{ reachable: true }, { reachable: true }])
+      assert.deepEqual(await failing(), { reachable: false, error: 'boom' })
     })
   })
 }

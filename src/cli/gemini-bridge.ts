@@ -33,7 +33,7 @@ import {
   pruneHistoryLocked,
   reapDeadLeasesLocked,
 } from '../core/store.ts'
-import { buildTaskListPayload, buildTaskPayload, publicSlot } from '../core/task-payload.ts'
+import { buildTaskListPayload, buildTaskPayload, publicSlot, stoppedNote } from '../core/task-payload.ts'
 import type { PermissionLevel, TargetRequest, TaskMode, TaskRecord, TaskStatus } from '../core/types.ts'
 import { GeminiAppDriver } from '../drivers/gemini-app-driver.ts'
 import { GeminiWebDriver } from '../drivers/gemini-web-driver.ts'
@@ -188,7 +188,8 @@ function printProblem(out: NodeJS.WriteStream, error: string | null, attention: 
 }
 
 function printTaskProblem(out: NodeJS.WriteStream, task: TaskRecord, problem = task.error): void {
-  printProblem(out, problem, taskAttention(task, loadConfig().language, loadSlots()))
+  const { language } = loadConfig()
+  printProblem(out, problem ?? stoppedNote(task, language) ?? null, taskAttention(task, language, loadSlots()))
 }
 
 /** What `status --task-id` prints, and `wait` with it. */

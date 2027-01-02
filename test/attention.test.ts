@@ -114,6 +114,7 @@ const REASONS = [
   'web_unreachable',
   'slot_missing',
   'no_reply',
+  'stopped_in_browser',
   'something_newer',
   null,
 ]

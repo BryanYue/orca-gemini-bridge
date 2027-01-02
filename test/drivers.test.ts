@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -212,7 +212,7 @@ test('detects Chinese/English confirmation cards and enforces bound-slot isolati
   assert.deepEqual(clicked, [6])
 })
 
-test('GeminiWebDriver uses ego-browser API safely and requires two stable reads to finish', async () => {
+test('GeminiWebDriver uses ego-browser API safely and requires two stable reads to finish', async (t) => {
   const script = buildWebDispatchScript({
     taskSpaceName: 'gemini-bridge-web-1',
     prompt: 'hello',
@@ -240,7 +240,7 @@ test('GeminiWebDriver uses ego-browser API safely and requires two stable reads 
         calls += 1
         return {
           ok: true,
-          stdout: '__GEMINI_BRIDGE_JSON__:{"reachable":true,"busy":false,"responseText":"最终结论"}',
+          stdout: '__GEMINI_BRIDGE_JSON__:{"reachable":true,"ending":"written","responseText":"最终结论"}',
           stderr: '',
         }
       },
@@ -262,10 +262,17 @@ test('GeminiWebDriver uses ego-browser API safely and requires two stable reads 
     updatedAt: 0,
   }
 
-  const p1 = await driver.poll(slot, '/tmp/r.md', '')
-  assert.equal(p1.done, false)
-  const p2 = await driver.poll(slot, '/tmp/r.md', '')
-  assert.equal(p2.done, true)
+  // What a dispatch leaves. Without it there is no round whose reply this could be.
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'gb-web-stable-'))
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }))
+  const resultPath = path.join(tmpDir, 'result.md')
+  const sent = () => writeFileSync(path.join(tmpDir, '.web-baseline.json'), '{"prevCount":0,"prevLastText":""}')
+
+  sent()
+  const p1 = await driver.poll(slot, resultPath, '')
+  assert.equal(p1.ending, undefined)
+  const p2 = await driver.poll(slot, resultPath, '')
+  assert.equal(p2.ending, 'written')
   assert.equal(p2.responseText, '最终结论')
   assert.equal(calls, 2)
 
@@ -276,15 +283,16 @@ test('GeminiWebDriver uses ego-browser API safely and requires two stable reads 
         return {
           ok: true,
           stdout: '',
-          stderr: '[ego-browser:notice] update\n__GEMINI_BRIDGE_JSON__:{"reachable":true,"busy":false,"responseText":"来自stderr"}\n[1 "s" ready]',
+          stderr: '[ego-browser:notice] update\n__GEMINI_BRIDGE_JSON__:{"reachable":true,"ending":"written","responseText":"来自stderr"}\n[1 "s" ready]',
         }
       },
     },
   })
-  const sp1 = await stderrDriver.poll(slot, '/tmp/nonexistent-baseline-r.md', '')
-  assert.equal(sp1.done, false)
-  const sp2 = await stderrDriver.poll(slot, '/tmp/nonexistent-baseline-r.md', '')
-  assert.equal(sp2.done, true)
+  sent()
+  const sp1 = await stderrDriver.poll(slot, resultPath, '')
+  assert.equal(sp1.ending, undefined)
+  const sp2 = await stderrDriver.poll(slot, resultPath, '')
+  assert.equal(sp2.ending, 'written')
   assert.equal(sp2.responseText, '来自stderr')
 })
 
@@ -1591,7 +1599,7 @@ test('Route 1 guards thinking placeholders, never ends a task on structural sour
       async runScript() {
         return {
           ok: true,
-          stdout: '__GEMINI_BRIDGE_JSON__:{"reachable":true,"busy":false,"source":"structural","responseText":"结构化结果"}',
+          stdout: '__GEMINI_BRIDGE_JSON__:{"reachable":true,"source":"structural","responseText":"结构化结果"}',
           stderr: '',
         }
       },
@@ -1599,8 +1607,8 @@ test('Route 1 guards thinking placeholders, never ends a task on structural sour
   })
   // What it can read goes into the result, but on a page it does not know it cannot tell whether that is all.
   for (let read = 0; read < 6; read += 1) {
-    const { busy, done, responseText } = await structDriver.poll(slot, '/tmp/nonexistent-struct-r.md', '')
-    assert.deepEqual({ busy, done, responseText }, { busy: true, done: false, responseText: '结构化结果' })
+    const { ending, responseText } = await structDriver.poll(slot, '/tmp/nonexistent-struct-r.md', '')
+    assert.deepEqual([ending, responseText], [undefined, '结构化结果'])
   }
 
   // Verify generated browser-side scripts compile with zero SyntaxError
@@ -1814,7 +1822,7 @@ test('v0.1.3 hardening: CSP-safe scripts, side-nav exclusion inside main, toolba
       async runScript() {
         return {
           ok: true,
-          stdout: '__GEMINI_BRIDGE_JSON__:{"reachable":true,"busy":false,"source":"selector","hasResponseToolbar":false,"responseText":"部分正文"}',
+          stdout: '__GEMINI_BRIDGE_JSON__:{"reachable":true,"ending":null,"source":"selector","responseText":"部分正文"}',
           stderr: '',
         }
       },
@@ -1838,27 +1846,30 @@ test('v0.1.3 hardening: CSP-safe scripts, side-nav exclusion inside main, toolba
     })
 
     // Fresh GeminiWebDriver instance per poll (simulating separate CLI poll processes)
-    // hasResponseToolbar: false is not done, however often the same text is read
+    // As long as the page does not say that it has ended, it has not, however often the same text is read
     for (let read = 0; read < 6; read += 1) {
-      const { busy, done, responseText } = await new GeminiWebDriver({ runner: runnerNoToolbar }).poll(slot, resultPath, '')
-      assert.deepEqual({ busy, done, responseText }, { busy: true, done: false, responseText: '部分正文' })
+      const { ending, responseText } = await new GeminiWebDriver({ runner: runnerNoToolbar }).poll(slot, resultPath, '')
+      assert.deepEqual([ending, responseText], [undefined, '部分正文'])
     }
 
-    // With hasResponseToolbar: true -> completes on 2nd identical read across fresh instances
+    // Once it does -> completes on 2nd identical read across fresh instances
     const runnerWithToolbar = {
       async runScript() {
         return {
           ok: true,
-          stdout: '__GEMINI_BRIDGE_JSON__:{"reachable":true,"busy":false,"source":"selector","hasResponseToolbar":true,"responseText":"完整正文"}',
+          stdout: '__GEMINI_BRIDGE_JSON__:{"reachable":true,"ending":"written","source":"selector","responseText":"完整正文"}',
           stderr: '',
         }
       },
     }
     const t1 = await new GeminiWebDriver({ runner: runnerWithToolbar }).poll(slot, resultPath, '')
     const t2 = await new GeminiWebDriver({ runner: runnerWithToolbar }).poll(slot, resultPath, '')
-    assert.equal(t1.done, false)
-    assert.equal(t2.done, true)
+    assert.equal(t1.ending, undefined)
+    assert.equal(t2.ending, 'written')
     assert.equal(t2.responseText, '完整正文')
+    // A poller of 0.3.1 that goes on after an update does not find the tab without these two.
+    const { prevCount, prevLastText } = JSON.parse(readFileSync(path.join(tmpDir, '.web-baseline.json'), 'utf8'))
+    assert.deepEqual([prevCount, prevLastText], [0, ''])
   } finally {
     rmSync(tmpDir, { recursive: true, force: true })
   }
@@ -1874,12 +1885,12 @@ test('an answer that was on the page before a round was sent is not the reply to
     const driver = new GeminiWebDriver({ runner: { runScript } })
     await driver.dispatch({ taskId: 'w-earlier', slot, prompt: 'hi', resultPath, egoServerName: '', timeoutSec: 30 })
     const look = async (responseCount: number, responseText: string) => {
-      said = { reachable: true, busy: false, source: 'selector', hasResponseToolbar: true, responseCount, responseText }
+      said = { reachable: true, ending: 'written', source: 'selector', responseCount, responseText }
       const seen = await driver.poll(slot, resultPath, '')
-      return [seen.done, seen.responseText]
+      return [seen.ending, seen.responseText]
     }
-    for (let read = 0; read < 3; read += 1) assert.deepEqual(await look(1, 'an earlier answer'), [false, ''])
-    assert.deepEqual([await look(2, 'the reply'), await look(2, 'the reply')], [[false, 'the reply'], [true, 'the reply']])
+    for (let read = 0; read < 3; read += 1) assert.deepEqual(await look(1, 'an earlier answer'), [undefined, ''])
+    assert.deepEqual([await look(2, 'the reply'), await look(2, 'the reply')], [[undefined, 'the reply'], ['written', 'the reply']])
   } finally {
     rmSync(tmpDir, { recursive: true, force: true })
   }

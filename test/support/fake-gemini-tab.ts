@@ -4,7 +4,7 @@
 // stopped before it began gets its element all the same, but no word. Leaving the page stops nothing. The dialog is the
 // real one, in fixtures/stop-dialog-*.html, without its styling.
 import { readFileSync, writeFileSync } from 'node:fs'
-import type { EgoCommandRunner } from '../../src/drivers/gemini-web-driver.ts'
+import { makePromptAnchor, type EgoCommandRunner } from '../../src/drivers/gemini-web-driver.ts'
 
 const WORDS = {
   zh: { stop: '停止回答', ended: { chat: '你已让系统停止这条回答', task: '你已停止此任务' } },
@@ -338,7 +338,7 @@ export function openGeminiTab(time: { clock: number }, options: FakeTabOptions =
         if (tab.open) goHome()
         await tab.beforeSend()
         const stagePath = constant('STAGE_PATH')
-        if (stagePath) writeFileSync(stagePath, '{"stage":"sending"}\n')
+        if (stagePath) writeFileSync(stagePath, `${JSON.stringify({ stage: 'sending', ...makePromptAnchor(prompt) })}\n`)
         send(prompt)
         await tab.afterSend()
         const sent = tab.sendSeen

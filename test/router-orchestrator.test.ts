@@ -81,7 +81,7 @@ function createMockEnv() {
       }
     },
     async poll() {
-      return { reachable: true, busy: false, done: true, responseText: 'done' }
+      return { reachable: true, ending: 'written', responseText: 'done' }
     },
     async stopTask() {
       return true
@@ -432,7 +432,7 @@ test('followup preserves round-1 permission_cap, updates tier on workType change
           return { ok: true, done: true, responseText: 'web reply' }
         },
         async poll() {
-          return { reachable: true, busy: false, done: true, responseText: 'done' }
+          return { reachable: true, ending: 'written', responseText: 'done' }
         },
         async stopTask() {
           return true
@@ -515,7 +515,7 @@ test('delayed pollOnce after cancel and slot reuse never overwrites cancelled ta
         },
         async poll() {
           await pollGate
-          return { reachable: true, busy: false, done: true, responseText: 'REPLY-OF-B' }
+          return { reachable: true, ending: 'written', responseText: 'REPLY-OF-B' }
         },
         async stopTask() {
           return true
@@ -642,7 +642,7 @@ test('pollOnce skips no-op saveTask writes when state, title, and preview are un
           return { ok: true, done: false, taskSpaceName: 'gemini-bridge-web-1' }
         },
         async poll() {
-          return { reachable: true, busy: true, done: false, convUrl: 'https://gemini.google.com/app/x' }
+          return { reachable: true, convUrl: 'https://gemini.google.com/app/x' }
         },
         async stopTask() {
           return true
@@ -916,7 +916,7 @@ test('startTask + pollOnce passes projectDir so safe_auto allows child project d
         return { ok: false, error: 'unused' }
       },
       async poll() {
-        return { reachable: false, busy: false, done: false }
+        return { reachable: false }
       },
       async stopTask() {
         return true
@@ -976,7 +976,7 @@ test('web pollOnce writes streaming partial responseText to result.md while busy
         return { ok: true, done: false, taskSpaceName: 'gemini-bridge-web-1' }
       },
       async poll() {
-        return { reachable: true, busy: true, done: false, responseText: partialReply }
+        return { reachable: true, responseText: partialReply }
       },
       async stopTask() {
         return true
@@ -1167,7 +1167,7 @@ test('web maybeSent marks slot error, failed app stopTask marks slot error, and 
           return { ok: false, maybeSent: true, error: 'WEB_MAYBE_SENT' }
         },
         async poll() {
-          return { reachable: true, busy: false, done: false }
+          return { reachable: true }
         },
         async stopTask() {
           return true
@@ -1225,7 +1225,7 @@ test('web maybeSent marks slot error, failed app stopTask marks slot error, and 
           throw new Error('simulated followup crash')
         },
         async poll() {
-          return { reachable: true, busy: false, done: false }
+          return { reachable: true }
         },
         async stopTask() {
           return true

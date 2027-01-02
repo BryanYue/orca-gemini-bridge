@@ -73,6 +73,8 @@ export interface BridgeTaskView {
   reason: string | null
   /** Only there when the task needs the user. */
   attention?: TaskAttention
+  /** What the user should know about it, although there is nothing to do. */
+  note?: string
   overflowedFromApp: boolean
   routedReason: string
   /** null: not an App task, not ended, or not known. */

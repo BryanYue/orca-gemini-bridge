@@ -1,6 +1,7 @@
 import { t, type BridgeLanguage, type StepsAbout } from './i18n.ts'
 import type { GeminiModel, ThinkingLevel, WebMode, WorkType } from './model-tier.ts'
 import type {
+  BridgeEvent,
   PermissionLevel,
   SlotRecord,
   TargetKind,
@@ -9,7 +10,14 @@ import type {
   TaskMode,
   TaskRecord,
 } from './types.ts'
-import type { AppDriver, StopOutcome, WebDispatchInput, WebDispatchOutput, WebDriver } from '../drivers/driver.ts'
+import type {
+  AppDriver,
+  StopOutcome,
+  WebDispatchInput,
+  WebDispatchOutput,
+  WebDriver,
+  WebEnding,
+} from '../drivers/driver.ts'
 import { existsSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { atomicWriteFile, loadConfig, resolveEffectivePermission } from './config.ts'
@@ -102,6 +110,13 @@ export interface OrchestratorDeps {
 }
 
 const FOLLOWUP_TEXT_MAX_CHARS = 500
+
+/** What becomes of a Web task when its round has ended by itself. */
+const WEB_ENDINGS: Record<WebEnding, Pick<TaskRecord, 'status' | 'reason'> & Pick<BridgeEvent, 'kind'>> = {
+  written: { status: 'done', reason: null, kind: 'task_done' },
+  stopped: { status: 'cancelled', reason: 'stopped_in_browser', kind: 'task_cancelled' },
+  gave_up: { status: 'failed', reason: 'no_reply', kind: 'task_failed' },
+}
 
 function normalizeDirNoSlash(dir: string): string {
   const trimmed = dir.trim()
@@ -1115,15 +1130,14 @@ export class BridgeOrchestrator {
           ...fresh,
           followups: fresh.followups.map((item) => ({ ...item })),
         }
-        // A round that failed may have brought nothing, or no more than an opening, and then an answer before it is the
-        // better one to go on from.
-        const latest = [readResultText(fresh.resultPath), fresh.resultPreview]
+        // The latest round that has brought something. What Gemini had written when it gave up may be no more than an
+        // opening, and then an answer before it is the better one to go on from.
+        const latest = { text: readResultText(fresh.resultPath).trim() || fresh.resultPreview, status: fresh.status, reason: fresh.reason }
         const earlier = fresh.followups
           .filter((round) => round.resultPath !== fresh.resultPath)
-          .map((round) => readResultText(round.resultPath))
-          .reverse()
-        const prevResultText =
-          (fresh.reason === 'no_reply' ? [...earlier, ...latest] : [...latest, ...earlier]).find((answer) => answer?.trim()) ?? ''
+          .map(({ resultPath, status, reason }) => ({ text: readResultText(resultPath), status, reason }))
+        const answers = [...earlier, latest].filter(({ text }) => text.trim()).reverse()
+        const quoted = answers.find(({ reason }) => reason !== 'no_reply') ?? answers[0]
         const prevResultPath = fresh.resultPath
         const prevBriefPath = fresh.briefPath
 
@@ -1179,7 +1193,7 @@ export class BridgeOrchestrator {
           slot: { ...picked },
           task: fresh,
           prevTaskState,
-          prevResultText,
+          quoted,
           prevResultPath,
           prevBriefPath,
           resolvedTier,
@@ -1188,7 +1202,7 @@ export class BridgeOrchestrator {
       { stateDir: this.stateDir, label: `followup-reserve-${req.taskId}` },
     )
 
-    const { slot, task: activeTask, prevTaskState, prevResultText, prevResultPath, prevBriefPath, resolvedTier } = reserved
+    const { slot, task: activeTask, prevTaskState, quoted, prevResultPath, prevBriefPath, resolvedTier } = reserved
 
     try {
       const followupId = `fu-${activeTask.followups.length + 1}-${this.now()}`
@@ -1206,6 +1220,9 @@ export class BridgeOrchestrator {
           createdAt: activeTask.createdAt,
         })
       }
+      // The record goes on to the next round, so how this one ended is kept with it.
+      const ended = activeTask.followups.at(-1)
+      if (ended) Object.assign(ended, { status: prevTaskState.status, reason: prevTaskState.reason })
       activeTask.followups.push({
         id: followupId,
         text: truncateFollowupText(text),
@@ -1309,7 +1326,7 @@ export class BridgeOrchestrator {
       }
 
       // Web followup ALWAYS opens a fresh clean session with prior context to avoid Gemini Web multi-turn SPA stalls.
-      const webPrompt = buildWebFollowupPrompt(activeTask.title, prevResultText, text, prevTaskState.status === 'done')
+      const webPrompt = buildWebFollowupPrompt(activeTask.title, quoted?.text ?? '', text, quoted?.status === 'done')
       const res = await this.dispatchWeb({
         taskId: activeTask.id,
         slot,
@@ -1725,32 +1742,22 @@ export class BridgeOrchestrator {
           saveSlots(freshSlots, this.stateDir)
           return freshTask
         }
-        if (webRes.done) {
-          if (typeof webRes.responseText === 'string' && webRes.responseText.trim()) {
-            atomicWriteFile(freshTask.resultPath, `${webRes.responseText.trim()}\n`, 0o600)
-          }
+        if (webRes.ending) {
+          const { status, reason, kind } = WEB_ENDINGS[webRes.ending]
+          const message = {
+            written: this.text.eventTaskDone(freshTask.title, 'web'),
+            stopped: this.text.eventTaskCancelled(freshTask.title),
+            gave_up: this.text.webNoReply,
+          }[webRes.ending]
+          // Also if it is empty: before there is a reply, something else on the page may have been taken for one.
+          const answer = webRes.responseText?.trim()
+          atomicWriteFile(freshTask.resultPath, answer ? `${answer}\n` : '', 0o600)
           freshTask.resultPreview = this.readPreview(freshTask.resultPath)
-          freshTask.status = 'done'
-          freshTask.finishedAt = now
+          Object.assign(freshTask, { status, reason, error: status === 'failed' ? message : null, finishedAt: now })
           saveTask(freshTask, this.stateDir)
           endLease(freshSlot, now)
           saveSlots(freshSlots, this.stateDir)
-          appendEvent(
-            { ts: now, taskId, kind: 'task_done', message: this.text.eventTaskDone(freshTask.title, 'web') },
-            this.stateDir,
-          )
-          return freshTask
-        }
-        if (webRes.gaveUp) {
-          freshTask.resultPreview = this.readPreview(freshTask.resultPath)
-          freshTask.status = 'failed'
-          freshTask.reason = 'no_reply'
-          freshTask.error = this.text.webNoReply
-          freshTask.finishedAt = now
-          saveTask(freshTask, this.stateDir)
-          endLease(freshSlot, now)
-          saveSlots(freshSlots, this.stateDir)
-          appendEvent({ ts: now, taskId, kind: 'task_failed', message: freshTask.error }, this.stateDir)
+          appendEvent({ ts: now, taskId, kind, message }, this.stateDir)
           return freshTask
         }
         if (webRes.error && !webRes.reachable) {

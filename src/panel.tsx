@@ -921,6 +921,8 @@ function renderTaskCard(task: BridgeTaskView, approvalTimeoutMin: number, s: UiS
           </Callout>
         ) : null}
 
+        {task.note ? <Text muted size="xs">{task.note}</Text> : null}
+
         {loadState?.status === 'loading' ? (
           <Box padding="sm" border radius="md" background="card">
             <Skeleton shape="text" lines={3} label={s.loadingFullResultLabel} />

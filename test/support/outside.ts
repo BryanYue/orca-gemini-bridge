@@ -118,3 +118,18 @@ function createWorld(stateDir: string, language: BridgeLanguage) {
   }
 }
 export type Outside = ReturnType<typeof createWorld>
+
+/** Every look at the page is made by the test. What the bridge waits for takes no time. */
+export function byHand({ lite, stateDir }: Outside): BridgeOrchestrator {
+  const sleep = async (ms: number) => void (lite.clock += ms)
+  return new BridgeOrchestrator({
+    stateDir,
+    appDriver: {} as never,
+    webDriver: new GeminiWebDriver({
+      runner: { runScript: async (script) => ({ ok: true, stdout: (await lite.run(script)).join('\n'), stderr: '' }) },
+      sleep,
+    }),
+    now: () => lite.clock,
+    sleep,
+  })
+}

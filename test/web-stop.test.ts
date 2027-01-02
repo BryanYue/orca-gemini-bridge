@@ -92,6 +92,7 @@ const CASES: Array<[name: string, page: FakeTabOptions, pressed: string[], slot:
   ['the Stop button is not known, and there is no word yet', { reply: 'thinking', stopLabel: '■' }, [], 'error'],
   ['neither Stop nor anything else on the page is known, and there is no word yet', { reply: 'thinking', stopLabel: '■', plain: true }, [], 'error'],
   ['the reply has just been finished', { reply: 'finished' }, [], 'idle'],
+  ['the reply has just been finished, and another dialog is open', { reply: 'finished', openBefore: OFFER }, [], 'idle'],
 ]
 for (const [name, page, pressed, slot] of CASES)
   test(`a cancel when ${name}: ${slot}`, async () => {
@@ -130,7 +131,7 @@ test('while Gemini stops and shows no reply, what was read of it before stays', 
       assert.equal((await orch.pollOnce(id))?.status, 'running')
       assert.equal(readFileSync(resultPath, 'utf8'), before)
     }
-    assert.equal((await orch.pollUntilSettled(id, 1)).status, 'done')
+    assert.equal((await orch.pollUntilSettled(id, 1)).reason, 'stopped_in_browser')
     const after = readFileSync(resultPath, 'utf8')
     assert.match(after, /^The first words\.x+\n$/)
     assert.ok(after.length > before.length, after)
@@ -273,7 +274,7 @@ for (const [name, page, held] of PAGES)
     await withTab(page, async (world) => {
       const { id, goOn } = await beginRound(world, 'follow-up')
       // What the driver says of a page it could not read.
-      world.orch.webDriver.poll = async () => ({ reachable: true, busy: true, done: false })
+      world.orch.webDriver.poll = async () => ({ reachable: true })
       assert.equal((await world.orch.pollUntilSettled(id, 1)).reason, 'timeout')
       assert.equal(world.slot('web-1').status, 'idle')
       await goOn()

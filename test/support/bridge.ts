@@ -24,7 +24,7 @@ export function createBridge(stateDir: string, { language = 'zh' as BridgeLangua
     clock: Date.now(),
     asks: false,
     send: async (_prompt: string): Promise<WebDispatchOutput> => ({ ok: true }),
-    look: async (): Promise<WebPollOutput> => ({ reachable: true, busy: true, done: false }),
+    look: async (): Promise<WebPollOutput> => ({ reachable: true }),
     stop: async () => false,
   }
   const orch = new BridgeOrchestrator({
