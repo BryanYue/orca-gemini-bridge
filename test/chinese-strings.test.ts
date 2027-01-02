@@ -15,10 +15,10 @@ const ON_SCREEN: Record<string, string[]> = {
   'drivers/gemini-app-driver.ts': [
     '列表', '库', '图片', '已排定', '自定义', '视频', '笔记本', '新建笔记本', '全部', '新对话',
   ],
-  'drivers/gemini-web-driver.ts': [
+  'drivers/orca-computer.ts': ['列表'],
+  'drivers/web-send.ts': [
     '打开模式选择器', '思考等级', '思考層級', '描述任务', '描述任務',
   ],
-  'drivers/orca-computer.ts': ['列表'],
   'core/model-tier.ts': ['快速', '思考', '深度', '自动', '低', '中', '高', '极高'],
 }
 /** What Gemini is told, by the function that words it. */
@@ -132,7 +132,7 @@ test('Chinese that is on its own is found, wherever it is added', () => {
   for (const source of alone) assert.notDeepEqual(unpaired('panel.tsx', source), [], source)
 
   // The words a driver looks for do not let it say anything, and neither do the prompts.
-  const driver = 'drivers/gemini-web-driver.ts'
+  const driver = 'drivers/web-send.ts'
   assert.deepEqual(unpaired(driver, `const stop = /停止/; page.click('text=思考等级')`), [])
   assert.notDeepEqual(unpaired(driver, 'const script = `throw new Error("思考等级没有找到")`'), [])
   assert.notDeepEqual(unpaired('core/handoff.ts', `function readResultPreview() { return '内容已截断' }`), [])
