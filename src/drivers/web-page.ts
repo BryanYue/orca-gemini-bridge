@@ -1163,6 +1163,31 @@ export function extractGeminiWebState(doc: any, baseline?: any, serializeFn?: an
   }
 }
 
+// Injected into the scripts via .toString(). The element that inspectGeminiWebPage has put this mark on, if it is still there.
+export function findMarked(root: any, mark: string): any {
+  const list: any[] = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : []
+  for (const el of list) {
+    if (el.getAttribute && el.getAttribute(mark) === '1') return el
+    if (el.shadowRoot) {
+      const hit = findMarked(el.shadowRoot, mark)
+      if (hit) return hit
+    }
+  }
+  return null
+}
+
+// Injected into the scripts via .toString(). Takes all marks of inspectGeminiWebPage off the page.
+export function clearMarks(root: any): void {
+  const marks = ['data-gb-composer', 'data-gb-send', 'data-gb-picker', 'data-gb-task', 'data-gb-stop']
+  const list: any[] = root.querySelectorAll ? Array.from(root.querySelectorAll('*')) : []
+  for (const el of list) {
+    for (const mark of marks) {
+      if (el.getAttribute && el.getAttribute(mark)) el.removeAttribute(mark)
+    }
+    if (el.shadowRoot) clearMarks(el.shadowRoot)
+  }
+}
+
 // Injected into the scripts via .toString(). Which conversation is open at this address: its number, '' at a new chat,
 // and null at any other page.
 export function readConversationNumber(href: string): string | null {
